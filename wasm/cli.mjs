@@ -55,5 +55,5 @@ try {
   process.exitCode = codes[result.status] ?? 255;
 } catch (e) {
   console.log(JSON.stringify({ status: 'setup-error', message: e.message }));
-  process.exit(150);
+  process.exit(e.kind === 'config' ? 151 : 150);
 }
