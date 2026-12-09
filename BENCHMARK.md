@@ -13,6 +13,85 @@ must report the same generated and distinct state counts for a row to count.
 Earlier measurements, the optimisation notes and the design notes that went with them are in
 [docs/history/performance.md](docs/history/performance.md); their raw runs are in `bench/history/`.
 
+## Against the checkers of the FuzzTLA list (2026-12-09)
+
+The checkers that tlaplus/model-checker-hardening ([issue 435](https://github.com/tlaplus/model-checker-hardening/issues/435)) runs FuzzTLA against, on 10 models from 44 thousand to 14 million distinct states, with everystate at main after [#161](https://github.com/mattzcarey/everystate/pull/161):
+
+| Checker | Version | How it runs a model |
+|---|---|---|
+| [manyan](https://github.com/soasme/manyan) | 7d0b682 | interpreter |
+| [tla-ts](https://github.com/aidenybai/tla-ts) | 0.0.17 (66e7f84), run by bun | interpreter |
+| [tlc-rs](https://github.com/samuraisatoshi/tlc-rs) | 860448a | interpreter |
+| [tla-rs](https://github.com/fabracht/tla-rs) | 9438572 | interpreter |
+| [tlx](https://github.com/tlaplus-x/tlx) | 1140ecb, with `-tlc` | compiles the model to machine code as it runs |
+| [warpspec](https://github.com/praveenperera/warpspec) | 6ba9097, `--cpu` | generates a Rust program per model and compiles it |
+| Java TLC | 2026.11.06 | interpreter |
+
+Notes on the runs:
+- tlx needs `-tlc`. Its default mode reduces the state space, and gives other counts (Philosophers 39,597, Commit 836).
+- warpspec's times leave out its build of the program for each model, which was cached beforehand. That build took:
+
+  | Models | Build |
+  |---|---:|
+  | Commit, Philosophers | 2.3 s |
+  | philo7 | 2.9 s |
+  | LamportMutex | 6.3 s |
+  | PaxosCommit | 6.8 s |
+  | EWD840 | 11.1 s |
+  | GameOfLife | 11.5 s |
+  | Bakery | 94.5 s |
+- [bboxy450-tlc](https://github.com/bboxy450/bboxy450-tlc) (8424120) is missing because it cannot read a .tla file. It is a library plus an example that runs its own corpus written in Rust.
+- tla-rs has no worker option, and tlc-rs used one core however many workers it was given.
+
+Method:
+- Wall-clock seconds for the whole process, best of 3 runs; a single run where the first took over 60 s.
+- A 4-core, 16 GB Linux machine that other jobs shared, with a load average of 1.1 to 8.7. Differences under about 15 % are noise.
+- Every checker that finished a model reported TLC's distinct count. "fails" means the checker stopped with a parse or evaluation error, ran out of time (600 s, or 900 s for philo7), or, for warpspec, was killed at 12.9 GB while generating its program.
+
+One worker:
+
+| Model | Distinct states | everystate | manyan | tla-ts | tlc-rs | tla-rs | TLC | tlx | warpspec |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Queue | 44,044 | 0.12 | 0.12 | 0.37 | 0.17 | 0.47 | 1.67 | 0.12 | 0.21 |
+| GameOfLife | 65,536 | 4.81 | 5.11 | 1.92 | 30.66 | fails | 13.14 | 0.32 | 0.27 |
+| Philosophers | 128,889 | 0.27 | 0.62 | 0.67 | 1.12 | 12.87 | 3.44 | 0.21 | 0.52 |
+| Commit | 282,251 | 0.82 | 2.73 | 1.78 | 6.46 | 27.59 | 8.13 | 0.42 | 0.92 |
+| MCbtree | 374,727 | 2.03 | fails | fails | fails | fails | 35.53 | 2.93 | fails |
+| MCBakery | 655,200 | 6.12 | 4.54 | 3.54 | 10.97 | fails | 11.63 | 1.17 | 1.47 |
+| MCLamportMutex | 724,274 | 12.79 | 8.76 | 4.88 | 19.56 | 256.25 | 16.77 | 4.07 | 1.52 |
+| PaxosCommit | 1,321,761 | 51.57 | 53.51 | 31.86 | 175.63 | fails | 149.79 | 9.80 | 2.48 |
+| EWD840 with liveness (N=7) | 172,286 | 2.23 | 3.53 | 5.41 | 15.38 | 37.36 | 19.48 | 1.32 | 0.82 |
+| Philosophers (Count=7) | 14,267,241 | 54.41 | 104.73 | 56.78 | 220.80 | fails | 222.57 | 38.99 | 8.86 |
+
+Four workers:
+
+| Model | everystate | manyan | tla-ts | tlc-rs | TLC | tlx | warpspec |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Queue | 0.11 | 0.06 | 0.47 | 0.17 | 1.74 | 0.12 | 0.37 |
+| GameOfLife | 2.38 | 2.12 | 1.73 | 9.10 | 6.22 | 0.37 | 0.27 |
+| Philosophers | 0.22 | 0.32 | 0.72 | 0.52 | 3.59 | 0.12 | 1.12 |
+| Commit | 0.62 | 1.17 | 1.93 | 2.78 | 8.46 | 0.32 | 1.63 |
+| MCbtree | 1.38 | fails | fails | fails | 17.40 | 1.93 | fails |
+| MCBakery | 4.59 | 2.12 | 3.25 | 9.10 | 9.61 | 0.87 | 1.17 |
+| MCLamportMutex | 4.29 | 3.33 | 4.54 | 7.14 | 10.89 | 1.52 | 2.83 |
+| PaxosCommit | 21.15 | 18.88 | 30.99 | 64.31 | 49.63 | 3.73 | 2.83 |
+| EWD840 with liveness | 1.02 | 1.58 | 5.44 | 17.61 | 10.44 | 0.62 | 0.67 |
+| Philosophers (Count=7) | 21.9 | 40.98 | 60.76 | 73.11 | 182.48 | 14.77 | 5.43 |
+
+The philo7 four-worker time for everystate is the best of a rerun at a load of 2.2 to 3.5. The first series ran at a load of 2 to 8 and gave 42.7 s.
+
+What it shows:
+- **MCbtree:** everystate is the fastest, and only TLC and tlx also run it.
+- **Against the other interpreters (manyan, tla-ts, tlc-rs, tla-rs, TLC):**
+  - everystate is faster on Philosophers, Commit and EWD840.
+  - On philo7 it is level with tla-ts with one worker (54.4 s against 56.8 s) and faster with four.
+  - tla-ts is faster on GameOfLife, Bakery, LamportMutex and PaxosCommit with one worker.
+  - manyan is faster on Bakery and LamportMutex, and with four workers on PaxosCommit.
+- **tlx** is faster on every model except MCbtree (slower) and Queue (level), by 1.3 to 15 times with one worker.
+- **warpspec** is faster on GameOfLife, Bakery, LamportMutex, PaxosCommit, EWD840 and philo7, by up to 21 times. On PaxosCommit and philo7 it stays ahead even with its build counted. It is slower on Queue, Philosophers and Commit.
+
+everystate interprets the model, by choice, so it needs no compiler and the same engine runs in the browser through WebAssembly. Work on the models where another interpreter is ahead is in progress. Raw runs and the exact commands are in [bench/2026-12-09](bench/2026-12-09/README.md).
+
 ## Against tla-ts, tlc-rs and Java TLC (2026-11-29, everystate 0.4.2)
 
 - [tla-ts](https://github.com/aidenybai/tla-ts) is a TLC-compatible model checker written in TypeScript:

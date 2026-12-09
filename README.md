@@ -388,30 +388,33 @@ Checked against it:
 
 ## Speed
 
-Wall-clock seconds for the whole process on a 4-core Linux machine, median of 3, against
-[tlc-rs](https://github.com/polvi/tlc-rs) (a Rust port of TLC's safety checking),
-[tla-ts](https://github.com/aidenybai/tla-ts) 0.0.10 (run by Node) and Java TLC. The first three
-models are tla-ts's own benchmarks. A dash means the checker does not support the model or the worker
-option. Every checker that completes a model reports the same state counts.
+Wall-clock seconds for the whole process, 1 worker, best of 3, on a shared 4-core Linux machine (2026-12-09). Every checker that finishes a model reports TLC's distinct count; "fails" means it does not run the model.
 
-| Model | Distinct states | everystate | tlc-rs | tla-ts | TLC |
-|---|---:|---:|---:|---:|---:|
-| Commit | 282,251 | 4.14 | 13.44 | 6.76 | 7.20 |
-| Philosophers | 128,889 | 0.83 | 3.64 | 2.12 | 2.33 |
-| Queue | 44,044 | 0.08 | 0.27 | 0.55 | 0.94 |
-| Paxos | 1,207 | 0.95 | - | 6.47 | 2.25 |
-| MCBakery | 655,200 | 8.29 | - | 20.86 | 13.26 |
-| MCLamportMutex | 724,274 | 13.78 | 41.26 | 27.80 | 17.31 |
-| MCbtree | 374,727 | 12.47 | - | 17.95 | 34.86 |
-| MCLamportMutex, 4 workers | 724,274 | 3.66 | - | 25.15 | 10.70 |
-| MCbtree, 4 workers | 374,727 | 4.34 | - | 17.43 | 12.78 |
-| 122 tlaplus/Examples models: total seconds | | 46.8 | - | 180.1 | 203.3 |
-| 122 tlaplus/Examples models: correct | | 122 | 39 | 116 | 122 |
+| Model | Distinct states | everystate | manyan | tla-ts | tlc-rs | tla-rs | TLC | tlx | warpspec |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Queue | 44,044 | 0.12 | 0.12 | 0.37 | 0.17 | 0.47 | 1.67 | 0.12 | 0.21 |
+| GameOfLife | 65,536 | 4.81 | 5.11 | 1.92 | 30.66 | fails | 13.14 | 0.32 | 0.27 |
+| Philosophers | 128,889 | 0.27 | 0.62 | 0.67 | 1.12 | 12.87 | 3.44 | 0.21 | 0.52 |
+| Commit | 282,251 | 0.82 | 2.73 | 1.78 | 6.46 | 27.59 | 8.13 | 0.42 | 0.92 |
+| MCbtree | 374,727 | 2.03 | fails | fails | fails | fails | 35.53 | 2.93 | fails |
+| MCBakery | 655,200 | 6.12 | 4.54 | 3.54 | 10.97 | fails | 11.63 | 1.17 | 1.47 |
+| MCLamportMutex | 724,274 | 12.79 | 8.76 | 4.88 | 19.56 | 256.25 | 16.77 | 4.07 | 1.52 |
+| PaxosCommit | 1,321,761 | 51.57 | 53.51 | 31.86 | 175.63 | fails | 149.79 | 9.80 | 2.48 |
+| EWD840 with liveness | 172,286 | 2.23 | 3.53 | 5.41 | 15.38 | 37.36 | 19.48 | 1.32 | 0.82 |
+| Philosophers, 14M states | 14,267,241 | 54.41 | 104.73 | 56.78 | 220.80 | fails | 222.57 | 38.99 | 8.86 |
 
-With one worker everystate is the fastest of the four on every model that runs long enough to measure:
-3.0x to 11.4x faster than tlc-rs, 1.4x to 6.8x faster than tla-ts and 1.2x to 11.3x faster than TLC.
-tlc-rs uses the least memory on the models it supports. All 15 models, four-worker results, memory and
-the method are in [BENCHMARK.md](BENCHMARK.md).
+How the checkers differ:
+- everystate, [manyan](https://github.com/soasme/manyan), [tla-ts](https://github.com/aidenybai/tla-ts), [tlc-rs](https://github.com/samuraisatoshi/tlc-rs), [tla-rs](https://github.com/fabracht/tla-rs) and TLC interpret the model.
+- [tlx](https://github.com/tlaplus-x/tlx) compiles it to machine code as it runs.
+- [warpspec](https://github.com/praveenperera/warpspec) generates and compiles a Rust program per model. Its times leave out that build, which took 2 to 95 s per model.
+
+Results:
+- everystate is the fastest checker on MCbtree.
+- Among the interpreters it is the fastest on Philosophers, Commit and EWD840.
+- tla-ts or manyan is faster on GameOfLife, Bakery, LamportMutex and PaxosCommit. We are working on those.
+- The two compiling checkers are faster on most models.
+
+everystate stays an interpreter so that it needs no compiler and runs in the browser through WebAssembly. Four-worker results, versions and the method are in [BENCHMARK.md](BENCHMARK.md).
 
 Memory: a safety check does not keep a state once it has been expanded, so beyond the values that
 states share it holds 40 to 65 bytes per distinct state (the fingerprint twice, the parent and the
