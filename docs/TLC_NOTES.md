@@ -628,7 +628,11 @@ Detecting the assigned variable:
 the `s0` value; if assigned and equal, continue; if assigned and different => only a **warning**
 `TLC_UNCHANGED_VARIABLE_CHANGED` and the branch is dropped. Tuple `<<a, b>>` => each component as an
 UNCHANGED item. Zero-arity operator => its body / lazy expression. Anything else => `verifyUnchanged`:
-continue iff `eval(e, s0) == eval(e, s1)` (no assignment is synthesized).
+continue iff `eval(e, s0) == eval(e, s1)` (no assignment is synthesized). So a LET is looked through
+only by `getVar` (`UNCHANGED (LET y == x IN y)` assigns `x`, `LET y == x IN <<y>>` is evaluated), an
+operator with arguments is evaluated (`UNCHANGED Op(x)`), and so is an instance's operator `I!T` that
+is not a variable, whose body is a substitution (`T == <<w>>`); with `x` not yet assigned, evaluating
+fails. Measured with TLC (test/regress/cases.mjs, `unchanged-*`).
 
 Incomplete successor: reported by the caller (4.3 step 2 / 4.5), not by `Tool`.
 

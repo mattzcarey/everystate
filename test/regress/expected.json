@@ -2748,5 +2748,105 @@
   "exit": 0,
   "generated": 4,
   "distinct": 2
+ },
+ "unchanged-let": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-let-nested": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-let-of-name": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-let-of-instance": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-let-in-tuple": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-let-in-subscript": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-let-as-argument": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-tuple-as-argument": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-name": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-instance": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-inside-instance": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-let-inside-instance": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unchanged-operator-call": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unchanged-operator-call-in-tuple": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unchanged-instance-tuple": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unchanged-let-of-tuple": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unchanged-let-of-call": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unchanged-if": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unchanged-case": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unchanged-if-assigned": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
  }
 }

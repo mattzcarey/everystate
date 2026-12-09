@@ -3784,7 +3784,10 @@ impl Evaluator {
                 }
             }
         }
-        if let E::App { .. } = &e.e {
+        // As TLC's processUnchanged: a variable, also behind a LET, a name or a substitution, is assigned; a
+        // name without arguments is expanded; anything else (an operator with arguments, a LET or an
+        // instance's operator that is not a variable) is compared with its value in the next state.
+        if let E::App { .. } | E::Let { .. } = &e.e {
             let idx = self.as_var(e, ctx)?;
             if idx >= 0 {
                 let idx = idx as usize;
@@ -3809,8 +3812,13 @@ impl Evaluator {
                 }
                 return Ok(());
             }
-            if let Some((b, c)) = self.expand_app(e, ctx)? {
-                return self.enum_unchanged(b, &c, k);
+        }
+        if let E::App { args, r, .. } = &e.e {
+            let inst = matches!(r.get(), Res::Def(d) if d.over.get().unwrap_or(d).inst.is_some());
+            if args.is_empty() && !inst {
+                if let Some((b, c)) = self.expand_app(e, ctx)? {
+                    return self.enum_unchanged(b, &c, k);
+                }
             }
         }
         if self.unchanged_val(e, ctx)? {

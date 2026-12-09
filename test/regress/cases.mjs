@@ -449,4 +449,24 @@ Spec == Init /\\ [][Next]_<<x, y>> /\\ Fair
 P1 == []<>(x = 3)
 P2 == []<>(y = 1)
 P3 == <>[](y = 0)`) })),
+  // UNCHANGED e with x not yet assigned (FuzzTLA): TLC assigns x where e is x behind LETs, names without
+  // arguments, an instance's substitution or a tuple of such, and evaluates e in the next state otherwise
+  // (an operator with arguments, an instance's operator that is a tuple, IF, a LET of a tuple), which fails
+  ...Object.entries({
+    let: 'UNCHANGED (LET y == x IN y)', 'let-nested': 'UNCHANGED (LET y == x IN LET q == y IN q)',
+    'let-of-name': 'UNCHANGED (LET y == Z IN y)', 'let-of-instance': 'UNCHANGED (LET y == M!V IN y)',
+    'let-in-tuple': 'UNCHANGED <<LET y == x IN y, Z>>', 'let-in-subscript': '[FALSE]_(LET y == x IN y)',
+    'let-as-argument': 'Op2(LET y == x IN y)', 'tuple-as-argument': 'Op2(<<x>>)', name: 'UNCHANGED Z3',
+    instance: 'UNCHANGED M!V', 'inside-instance': 'M!N', 'let-inside-instance': 'M!L',
+    'operator-call': 'UNCHANGED Op(x)', 'operator-call-in-tuple': 'UNCHANGED <<Op(x)>>', 'instance-tuple': 'UNCHANGED M!T',
+    'let-of-tuple': 'UNCHANGED (LET y == x IN <<y>>)', 'let-of-call': 'UNCHANGED (LET y == x IN Op(y))',
+    if: 'UNCHANGED (IF TRUE THEN x ELSE x)', case: 'UNCHANGED (CASE TRUE -> x)', 'if-assigned': "x' = 0 /\\ UNCHANGED (IF TRUE THEN x ELSE x)",
+  }).map(([n, e]) => ({ name: 'unchanged-' + n, cfg: 'INIT Init\nNEXT Next\n', also: ['UnchangedInner.tla'], tla: m('T', 'Naturals', `VARIABLES x, z
+Init == x = 0 /\\ z = 0
+Op(a) == a
+Op2(a) == UNCHANGED a
+Z == x
+Z3 == LET y == x IN y
+M == INSTANCE UnchangedInner WITH w <- x
+Next == z' = z /\\ ${e}`) })),
 ];
