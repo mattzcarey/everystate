@@ -623,6 +623,25 @@ pub fn ev() -> &'static Evaluator {
     EV.with(|e| e.get()).expect("evaluator not initialised")
 }
 
+/// What a name stands for in `Evaluator::sany`: a level, the level of what an instance substitutes for a
+/// declaration, or a LET operator with the names around its definition
+#[derive(Clone)]
+enum SanyB {
+    Lv(i8),
+    Decl(i8),
+    Op(&'static DefNode, Rc<Vec<(Name, SanyB)>>),
+}
+type SanyMemo = HashMap<(usize, Vec<i8>), i8>;
+fn sany_memo(memo: &mut SanyMemo, at: usize, key: &[i8], f: impl FnOnce(&mut SanyMemo) -> i8) -> i8 {
+    let key = (at, key.to_vec());
+    if let Some(v) = memo.get(&key) {
+        return *v;
+    }
+    memo.insert(key.clone(), 0);
+    let v = f(memo);
+    memo.insert(key, v);
+    v
+}
 enum Looked {
     Val(Value),
     LetLazy(Rc<Ctx>, Rc<Ctx>),
@@ -718,6 +737,8 @@ pub struct Evaluator {
     pub stats: Stats,
     pub registers: RefCell<HashMap<RegKey, Value>>,
     pub tlc_cache: RefCell<HashMap<(usize, String), Value>>,
+    /// TLCCache: by occurrence, the level SANY gives the expression and whether it may have an effect
+    pub tlc_cache_kind: RefCell<HashMap<usize, (i8, bool)>>,
     pub host: RefCell<crate::host::HostRef>,
     /// while set, `eval` records the chain of expressions being evaluated (for TLC's message 2103)
     pub tracing: Cell<bool>,
@@ -780,6 +801,7 @@ impl Evaluator {
             stats: Stats::default(),
             registers: RefCell::new(HashMap::new()),
             tlc_cache: RefCell::new(HashMap::new()),
+            tlc_cache_kind: RefCell::new(HashMap::new()),
             host: RefCell::new(Rc::new(crate::host::NullHost)),
             tracing: Cell::new(false),
             trace_stack: RefCell::new(Vec::new()),
@@ -991,6 +1013,118 @@ impl Evaluator {
         } else {
             l
         }
+    }
+    /// The level SANY gives `n` in the module it is written in, which is what TLCCache is scoped by
+    /// (TLC_NOTES 15): an operator's parameter and a constant are constant whatever they stand for, and
+    /// an operator applied has the level its definition has with its parameters at the levels of the
+    /// arguments, so an argument the definition does not use, or uses only where SANY does not count it
+    /// (`a * b == TRUE` in TLC's Naturals), does not count. `ctx` is where `n` is evaluated: its LET
+    /// definitions are looked up there.
+    pub fn sany_level(&self, n: N, ctx: &C) -> i8 {
+        self.sany(n, &mut Vec::new(), Some(ctx), &mut HashMap::new())
+    }
+    /// `env`: what names stand for inside a definition being looked into; `top`: the context the names
+    /// that are not in `env` are bound in (None inside a definition of a module); `memo`: definitions by
+    /// the levels of their arguments, also while they are being looked into (a recursive one meets itself).
+    fn sany(&self, n: N, env: &mut Vec<(Name, SanyB)>, top: Option<&C>, memo: &mut SanyMemo) -> i8 {
+        let mut l = 0;
+        match &n.e {
+            E::App { name, args, r, .. } => {
+                let al: Vec<i8> = args.iter().map(|a| self.sany(a, env, top, memo)).collect();
+                let all = al.iter().copied().max().unwrap_or(0);
+                return match r.get() {
+                    Res::Local => match env.iter().rev().find(|(x, b)| x == name && !matches!(b, SanyB::Decl(_))) {
+                        Some((_, SanyB::Lv(v))) => all.max(*v),
+                        Some((_, SanyB::Op(d, e))) => {
+                            let (d, mut e) = (*d, (**e).clone());
+                            e.extend(d.params.iter().zip(&al).map(|(p, v)| (p.name, SanyB::Lv(*v))));
+                            sany_memo(memo, d as *const DefNode as usize, &al, |memo| self.sany(&d.body, &mut e, top, memo))
+                        }
+                        _ => match top.and_then(|c| self.lookup(c, *name).ok()) {
+                            Some(Looked::LetLazy(node, head)) => match &node.val {
+                                Bind::LetLazy { body, .. } => sany_memo(memo, Rc::as_ptr(&node) as usize, &[], |memo| self.sany(body, &mut Vec::new(), Some(&Some(head)), memo)),
+                                _ => 0,
+                            },
+                            Some(Looked::LetOp(d, head)) => {
+                                let mut e: Vec<(Name, SanyB)> = d.params.iter().zip(&al).map(|(p, v)| (p.name, SanyB::Lv(*v))).collect();
+                                sany_memo(memo, d as *const DefNode as usize, &al, |memo| self.sany(&d.body, &mut e, Some(&Some(head)), memo))
+                            }
+                            Some(Looked::LetInst(..)) => crate::modules::level_of(n),
+                            // a parameter, or a name bound inside the expression
+                            _ => all,
+                        },
+                    },
+                    Res::Decl(d) => all.max(match env.iter().rev().find(|(x, b)| *x == d.name && matches!(b, SanyB::Decl(_))) {
+                        Some((_, SanyB::Decl(v))) => *v,
+                        _ => d.is_var as i8,
+                    }),
+                    Res::Def(d) => {
+                        let decls: Vec<(Name, SanyB)> = env.iter().filter(|(_, b)| matches!(b, SanyB::Decl(_))).cloned().collect();
+                        self.sany_def(d, &al, decls, memo)
+                    }
+                    Res::None => all,
+                };
+            }
+            E::Op(k, _) => match k {
+                K::Prime | K::Unchanged | K::BoxAct | K::AngleAct | K::Cdot => return 2,
+                K::Enabled => return 1,
+                K::Always | K::Eventually | K::LeadsTo | K::Guarantee | K::Wf | K::Sf => return 3,
+                _ => {}
+            },
+            E::TQuant { .. } => return 3,
+            E::Let { defs, body } => {
+                let k = env.len();
+                for d in defs.iter() {
+                    if let LetDef::Def(d) = d {
+                        let b = if d.params.is_empty() { SanyB::Lv(self.sany(&d.body, env, top, memo)) } else { SanyB::Op(d, Rc::new(env.clone())) };
+                        env.push((d.name, b));
+                    }
+                }
+                l = self.sany(body, env, top, memo);
+                env.truncate(k);
+                return l;
+            }
+            _ => {}
+        }
+        // the names bound here are constant, and are not found in `env` or `top`
+        crate::modules::for_children(n, &mut |c| l = l.max(self.sany(c, env, top, memo)));
+        l
+    }
+    /// `sany` of `d` applied to arguments of levels `al`, inside an instance whose declarations stand
+    /// for expressions of the levels in `decls`.
+    fn sany_def(&self, d: &'static Def, al: &[i8], decls: Vec<(Name, SanyB)>, memo: &mut SanyMemo) -> i8 {
+        if let Some(inst) = &d.inst {
+            // the substitutions are written where the instance is, with its parameters
+            let np = inst.nparams.min(al.len());
+            let mut e = decls;
+            e.extend(d.params[..np].iter().zip(al).map(|(p, v)| (p.name, SanyB::Lv(*v))));
+            let inner: Vec<(Name, SanyB)> = inst.substs.iter().map(|s| (s.name, SanyB::Decl(self.sany(s.e, &mut e, None, memo)))).collect();
+            return self.sany_def(inst.orig, &al[np..], inner, memo);
+        }
+        let Some(body) = d.body.get() else {
+            // TLC's standard modules, whose definitions SANY reads from the stubs in
+            // tla2sany/StandardModules: the arguments those do not use
+            let skip: &[usize] = match (name_str(d.module).as_ref(), name_str(d.name).as_ref()) {
+                ("Naturals", "*") => &[0, 1],
+                ("TLC", "Print") => &[0],
+                ("TLC", "Assert") | ("TLCExt", "AssertError" | "TLCCache") => &[1],
+                ("TLC", "PrintT" | "TLCGet" | "TLCSet") => &[0, 1],
+                ("TLCExt", "TLCGetOrDefault" | "TLCGetAndSet" | "ToTrace" | "TLCDefer" | "TLCFP" | "TLCEvalDefinition") => &[0, 1, 2, 3],
+                ("Randomization", "RandomSetOfSubsets" | "TestRandomSetOfSubsets") => &[1],
+                _ => &[],
+            };
+            return al.iter().enumerate().filter(|(i, _)| !skip.contains(i)).map(|(_, v)| *v).max().unwrap_or(0);
+        };
+        let mut key = al.to_vec();
+        for (x, b) in &decls {
+            if let SanyB::Decl(v) = b {
+                key.extend(x.0.to_le_bytes().map(|b| b as i8));
+                key.push(*v);
+            }
+        }
+        let mut e = decls;
+        e.extend(d.params.iter().zip(al).map(|(p, v)| (p.name, SanyB::Lv(*v))));
+        sany_memo(memo, d as *const Def as usize, &key, |memo| self.sany(body, &mut e, None, memo))
     }
     /// The binding of a local name as a value (LET definitions become thunks / closures).
     /// The LET definition that a local name stands for, if it is one.
@@ -1471,7 +1605,7 @@ impl Evaluator {
             };
             if bi.lazy {
                 for i in 0..na {
-                    slots[i] = self.mk_arg(&args[i], ctx)?;
+                    slots[i] = if bi.raw { Lazy::new(&args[i], ctx.clone()) } else { self.mk_arg(&args[i], ctx)? };
                 }
             } else if bi.ops != 0 {
                 for i in 0..na {

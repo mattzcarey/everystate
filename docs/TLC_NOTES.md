@@ -1208,3 +1208,25 @@ Read from the code and then run (TLC of 6 November 2026); `test/simulate.test.ts
   is not uniform: of five, index 2 or 4 follows index 0 two times in three.
 - The actions are tried as in `-simulate`: from a random one on by a random prime stride, until one has kept a
   successor (`T/SimulationWorker.java:677-691`); "Deadlock reached" when none has (`:692-697`).
+
+## 15. `TLCExt!TLCCache(expr, closure)` (`tlc2/module/TLCExt.java` `tlcEval2`, :333-408)
+
+Read from the code and then run (TLC of 6 November 2026, with CommunityModules-deps.jar); the cases are in
+`test/regress/TLCCache.tla` and in `test/cli.test.ts`.
+
+- The scope is decided by `expr.getLevel()`, the level SANY gives the argument where it is written:
+  - constant (:341-392): one map per occurrence (`expr.getToolObject`), from the value of the closure to the
+    value, for the whole run. SANY's level is that of the expression in its own module: a parameter of an
+    operator, a bound name and a constant of an instantiated module are constant whatever they stand for
+    (`Op(p) == TLCCache(p, {})` keeps the first value of `Op(x)`, and so does `TLCCache(c, {})` under
+    `INSTANCE M WITH c <- x`), and an operator applied counts an argument only where its definition uses
+    the parameter. TLC's standard modules are to SANY the stubs in `tla2sany/StandardModules`, so
+    `a * b == TRUE` makes `TLCCache(2 * x, {})` constant too, and so do `PrintT`, `TLCGet`, `TLCSet`
+    and the first argument of `Print`.
+  - state level (:394-404): the key is a hash of the expression, the closure and its value, kept on the state
+    `s0` (`getCached`/`setCached`). A state of model checking, `TLCStateMut`, keeps nothing
+    (`T/TLCState.java:212-218` return null), so `tlcEval2` returns null and `EvaluatingValue.eval`
+    (`V/EvaluatingValue.java:86-89`) evaluates the TLA+ definition, `expression`, again: the closure is
+    evaluated, then `expr` twice, at every use. The states of the simulator (`TLCStateMutExt`, chosen in
+    `TI/Tool.java:216-223`) keep a map per state, so there `expr` is evaluated once per state.
+  - action or temporal level (:406-407): null, so `expr` is evaluated once, the closure not at all.

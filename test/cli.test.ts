@@ -1090,3 +1090,30 @@ test('sets that TLC cannot count or will not build: its error, exception class a
   assert.ok(r.stdout.includes('\n3 states generated, 2 distinct states found, 0 states left on queue.\n'), r.stdout);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// Issue 139: TLCCache kept the first value of a state-level expression for the whole run. TLC keeps one
+// only for an expression of constant level (per value of the closure); it evaluates a state-level one
+// twice where it is used (the closure, the expression, then its TLA+ definition) and an action-level one
+// once, which is what an expression that prints shows. The lines are those TLC prints.
+test('TLCCache evaluates an expression where TLC does', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-cache-'));
+  fs.writeFileSync(path.join(dir, 'CachePrints.tla'), `---- MODULE CachePrints ----
+EXTENDS Naturals, TLC, TLCExt
+VARIABLE x
+Cached == TLCCache(IF PrintT(<<"state", x>>) THEN x ELSE 0, {})
+C(k) == TLCCache(IF PrintT(<<"constant", k>>) THEN k ELSE 0, k % 2)
+Init == x = 0
+Next == x < 2 /\\ x' = x + 1 /\\ Cached' >= 0 /\\ TLCCache(IF PrintT(<<"step", x'>>) THEN x' ELSE 0, {}) > x
+Inv == Cached >= 0 /\\ C(x) >= 0
+====
+`);
+  fs.writeFileSync(path.join(dir, 'CachePrints.cfg'), 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n');
+  const r = spawnSync(bin, ['CachePrints.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout);
+  const st = (x: number) => `<<"state", ${x}>>`;
+  assert.deepEqual(r.stdout.split('\n').filter(l => l.startsWith('<<')),
+    [st(0), st(0), '<<"constant", 0>>', st(1), st(1), '<<"step", 1>>', st(1), st(1), '<<"constant", 1>>', st(2), st(2), '<<"step", 2>>', st(2), st(2)]);
+  assert.ok(r.stdout.includes('\n3 states generated, 3 distinct states found, 0 states left on queue.\n'), r.stdout);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

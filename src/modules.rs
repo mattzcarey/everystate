@@ -29,6 +29,9 @@ pub struct Builtin {
     pub f: BFn,
     pub ops: u32,   // bit i set: argument i is operator-valued
     pub lazy: bool, // receives unevaluated thunks
+    /// with `lazy`: each thunk is the argument as written, never what a name in it is bound to (TLCCache
+    /// scopes its cache by the level of the expression it is given)
+    pub raw: bool,
     /// integer operators the evaluator computes inline: 1 +, 2 -, 3 <, 4 >, 5 <=, 6 >= (0: none)
     pub arith: u8,
 }

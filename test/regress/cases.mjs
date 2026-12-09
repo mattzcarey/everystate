@@ -401,6 +401,11 @@ Next == x < 3 /\\ x' = x + 1`) })),
   { name: 'mixed-answers', cfg: MIXED_CFG, tla: MIXED(MIXED_ANSWERS.map(e => `/\\ (${e})`).join('\n       ')) },
   ...MIXED_REFUSALS.map((e, i) => ({ name: 'mixed-refusal-' + (i + 1), cfg: MIXED_CFG, tla: MIXED('x < 1 \\/ ' + e) })),
   ...MIXED_STATES.map(([init, next], i) => ({ name: 'mixed-state-' + (i + 1), cfg: MIXED_CFG, tla: MIXED('TRUE', init, next) })),
+  // issue 139: TLCCache kept the first value of a state-level expression for the whole run (a missed and
+  // a false violation), and the levels it is scoped by (see the module)
+  ...[['missed', 'x', 'Cached = 0'], ['false', 'x + 1', 'Cached = x + 1']].map(([k, e, inv]) => ({ name: 'tlccache-state-level-' + k, cfg: INV,
+    tla: m('Cache', 'Naturals, TLCExt', `VARIABLE x\nCached == TLCCache(${e}, {})\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\nInv == ${inv}`) })),
+  { name: 'tlccache-levels', file: 'TLCCache.tla', also: ['TLCCacheInner.tla'] },
   // Operators of a LET as actions: Next is taken apart through them (L(1), L(2), the two parts of Op for
   // M, T), and the fairness conditions name the same actions through a LET of their own and directly
   ...['P1', 'P2', 'P3'].map(p => ({ name: 'let-operator-actions-' + p.toLowerCase(), cfg: `SPECIFICATION Spec\nPROPERTY ${p}\n`, tla: m('LetLive', 'Naturals', `VARIABLES x, y

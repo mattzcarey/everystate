@@ -1215,7 +1215,9 @@ A module TLC implements in Java (or that should be fast) is implemented in Rust:
 
 - **A standard module** is built in `stdlib::build_stdlib` with the `MB` builder: `m.op(name, arity,
   |ev, args| ...)`, `op_ops` when some arguments are operators (bit mask), `op_lazy` when the operator must
-  receive unevaluated thunks, `val` for a constant. Arguments arrive evaluated unless `lazy`.
+  receive unevaluated thunks (`op_raw`: thunks of the arguments as written, not of what a name in them
+  stands for; TLCCache is scoped by the level SANY gives the expression), `val` for a
+  constant. Arguments arrive evaluated unless `lazy`.
 - **An operator of a bundled TLA+ module** (CommunityModules) keeps its TLA+ definition in `lib/*.tla`
   and gets a native override: add a tuple `(module, operator, operator-argument mask, lazy, function)` to
   `overrides()` in `stdlib.rs` (hot operators) or `community.rs`. `apply_overrides` replaces the

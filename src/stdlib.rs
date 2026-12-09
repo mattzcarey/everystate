@@ -102,16 +102,19 @@ impl MB {
         self.info.own_defs.push(def);
     }
     fn op(&mut self, n: &str, arity: usize, f: NativeFn) {
-        self.add(n, arity, Builtin { f: BFn::Native(f), ops: 0, lazy: false, arith: 0 });
+        self.add(n, arity, Builtin { f: BFn::Native(f), ops: 0, lazy: false, raw: false, arith: 0 });
     }
     fn op_ops(&mut self, n: &str, arity: usize, ops: u32, f: NativeFn) {
-        self.add(n, arity, Builtin { f: BFn::Native(f), ops, lazy: false, arith: 0 });
+        self.add(n, arity, Builtin { f: BFn::Native(f), ops, lazy: false, raw: false, arith: 0 });
     }
     fn op_lazy(&mut self, n: &str, arity: usize, f: NativeFn) {
-        self.add(n, arity, Builtin { f: BFn::Native(f), ops: 0, lazy: true, arith: 0 });
+        self.add(n, arity, Builtin { f: BFn::Native(f), ops: 0, lazy: true, raw: false, arith: 0 });
+    }
+    fn op_raw(&mut self, n: &str, arity: usize, f: NativeFn) {
+        self.add(n, arity, Builtin { f: BFn::Native(f), ops: 0, lazy: true, raw: true, arith: 0 });
     }
     fn val(&mut self, n: &str, v: Value) {
-        self.add(n, 0, Builtin { f: BFn::Const(v), ops: 0, lazy: false, arith: 0 });
+        self.add(n, 0, Builtin { f: BFn::Const(v), ops: 0, lazy: false, raw: false, arith: 0 });
     }
     fn done(self) -> Rc<ModuleInfo> {
         Rc::new(self.info)
@@ -861,13 +864,39 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
     });
     m.op("PickSuccessor", 1, |_, _| Ok(Value::Bool(true)));
     m.op("TLCNoOp", 1, |_, a| Ok(a[0].clone()));
-    // TLCCache(expr, closure): expr is evaluated once per (occurrence, closure value)
-    m.op_lazy("TLCCache", 2, |ev, a| {
+    // TLCCache(expr, closure), scoped as TLC scopes it, by the level SANY gives expr (`sany_level`): a
+    // constant expr is evaluated once per (occurrence, closure value), any other where it is used
+    // (TLC_NOTES 15)
+    m.op_raw("TLCCache", 2, |ev, a| {
         worker_impure("TLCCache");
-        let node = match &a[0] {
-            Value::Thunk(t) => t.e as *const crate::ast::Node as usize,
+        let t = match &a[0] {
+            Value::Thunk(t) => t,
             _ => return ev.unthunk(&a[0]),
         };
+        let node = t.e as *const crate::ast::Node as usize;
+        let known = ev.tlc_cache_kind.borrow().get(&node).copied();
+        let (level, effect) = match known {
+            Some(k) => k,
+            None => {
+                let k = (ev.sany_level(t.e, &t.ctx), crate::compile::may_have_effect(t.e));
+                ev.tlc_cache_kind.borrow_mut().insert(node, k);
+                k
+            }
+        };
+        match level {
+            0 => {}
+            1 => {
+                // TLC's states in model checking keep no cache: it evaluates the closure, expr, and then
+                // expr again as the operator's TLA+ definition, which shows when expr prints or counts.
+                // Its simulator keeps one per state; here expr is evaluated once per use there.
+                ev.unthunk(&a[1])?;
+                if effect && ev.stats.sim.get().is_none() {
+                    ev.eval(t.e, &t.ctx)?;
+                }
+                return ev.unthunk(&a[0]);
+            }
+            _ => return ev.unthunk(&a[0]),
+        }
         let key = (node, fmt(&ev.unthunk(&a[1])?));
         if let Some(v) = ev.tlc_cache.borrow().get(&key) {
             return Ok(v.clone());
@@ -1980,7 +2009,7 @@ pub fn apply_overrides(loader: &Loader) {
     for (mname, op, ops, lazy, f) in overrides().into_iter().chain(crate::community::overrides()) {
         if let Some(m) = loader.modules.get(&name(mname)) {
             if let Some(Sym::Def(d)) = m.syms.get(name(op)) {
-                d.builtin.set(Some(leak(Builtin { f: BFn::Native(f), ops, lazy, arith: 0 })));
+                d.builtin.set(Some(leak(Builtin { f: BFn::Native(f), ops, lazy, raw: false, arith: 0 })));
             }
         }
     }

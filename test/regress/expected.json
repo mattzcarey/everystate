@@ -2568,5 +2568,20 @@
   "exit": 255,
   "generated": null,
   "distinct": null
+ },
+ "tlccache-state-level-missed": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "tlccache-state-level-false": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "tlccache-levels": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
  }
 }

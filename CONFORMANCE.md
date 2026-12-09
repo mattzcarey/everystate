@@ -105,6 +105,10 @@ from the Java implementation, and the community-module operators (21 of 21 runna
     when it prints the behaviour; everystate those up to that one.
   - An intermediate state of `A \cdot B` is not counted for an action, and after a stack overflow
     nothing is added for the behaviour printed; neither was compared with TLC.
+- `TLCCache` in simulation: TLC's simulator keeps the value of a state-level expression on each state,
+  so an expression that prints does so once per state there; everystate evaluates it at each use, as
+  TLC's model checking does (once, where TLC's model checking evaluates it twice). The values, and so the
+  verdicts, are the same.
 - Periodic liveness checking (TLC's default, `-lncheck default`): TLC checks the partial state graph 3 s
   after the search starts and then once a minute, by the clock; everystate when 65536 states have been
   expanded and then at every fourfold growth. When such a check finds a violation, the run stops with
