@@ -392,6 +392,10 @@ Next == x < 3 /\\ x' = x + 1`) })),
     'named-instance': ['EXTENDS Naturals\nI == INSTANCE Issue143Lib', 'I!'], 'local-instance': ['LOCAL INSTANCE Issue143Lib', ''], 'local-stays-local': ['EXTENDS Issue143Lib', '', ' + H'] })
     .map(([n, [head, p, more = '']]) => ({ name: 'issue143-recursive-local-' + n, cfg: 'INIT Init\nNEXT Next\n', also: ['Issue143Lib.tla', 'Issue143Mid.tla'],
       tla: `---- MODULE T ----\n${head}\nVARIABLE x\nInit == x = ${p}F(2) + ${p}G(3) + ${p}f[4]${more}\nNext == x' = x\n====\n` })),
+  // issue 144: [{} -> S] is {<<>>} whatever S is: enumerated, counted, compared and in a state
+  ...[['nat', 'Nat'], ['string', 'STRING'], ['seq', 'Seq({1})'], ['int', 'Int']].map(([n, r]) => ({ name: 'issue144-empty-domain-' + n, cfg: INV0,
+    tla: m('T', 'Integers, Sequences, FiniteSets', `VARIABLES x, y\nS == [{} -> ${r}]\nInit == x \\in S /\\ y \\in {S, {<<>>}, {}}\nNext == y' \\in {S, {<<>>}} /\\ UNCHANGED x\n`
+      + `Inv == Cardinality(S) = 1 /\\ S = {<<>>} /\\ Cardinality({S, {<<1>>}}) = 2 /\\ x \\in S /\\ \\A f \\in S : f = x /\\ (y # {} => y = S)`) })),
   { name: 'issue63-many-combinations', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y") },
   { name: 'issue63-many-combinations-quiet', cfg: WIDE_CFG, tla: WIDE("x' > x /\\ y >= 0", 'x') },
   { name: 'issue63-many-combinations-violated', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y /\\ ~(x = 39 /\\ y = 37 /\\ x' = 40)") },

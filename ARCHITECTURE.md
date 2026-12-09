@@ -150,7 +150,8 @@ constructor not yet enumerated) and `Thunk` (a delayed argument, `eval::Lazy`).
 - A set (`SetV`) is either `SetK::Enum` (a sorted, duplicate-free vector) or symbolic: an interval,
   `SUBSET S`, `[S -> T]`, a record set, a product, `Seq(S)`, `Nat` / `Int` / `STRING`, and TLC's lazy
   union, intersection, difference and filter. `elems()` enumerates a symbolic set once and caches the
-  result; `contains()` answers membership without enumerating where it can.
+  result; `contains()` answers membership without enumerating where it can. `[S -> T]` can be
+  enumerated when S and T can, and when S is empty whatever T is: it is then `{<<>>}`, as in TLC.
 - `walk()` gives the elements for one pass, in the order of `elems()`. `SUBSET S` with more than 20
   elements in S (2^20 subsets take 0.3 GB built) and a `kSubset(k, S)` kept symbolic are not built for
   it: the subsets are made one at a time, by size and then by position in S, by the generator that

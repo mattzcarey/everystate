@@ -2728,5 +2728,25 @@
   "exit": 150,
   "generated": null,
   "distinct": null
+ },
+ "issue144-empty-domain-nat": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue144-empty-domain-string": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue144-empty-domain-seq": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue144-empty-domain-int": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
  }
 }

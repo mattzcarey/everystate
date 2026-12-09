@@ -289,7 +289,8 @@ impl SetV {
         match &self.k {
             SetK::Enum(_) | SetK::Raw(_) | SetK::Interval(..) => true,
             SetK::Subset(b) => b.enumerable(),
-            SetK::FcnSet(d, r) => d.enumerable() && r.enumerable(),
+            // ([{} -> S] is {<<>>}, whatever S is)
+            SetK::FcnSet(d, r) => d.enumerable() && (r.enumerable() || d.size().map_or(false, |n| n == 0)),
             SetK::RecSet(_, s) | SetK::Cross(s) => s.iter().all(|x| x.enumerable()),
             SetK::Seq(_) | SetK::Inf(_) | SetK::Any => false,
             SetK::KSubset(k, _) => *k == 0, // kSubset(0, S) = {{}} whatever S is
@@ -309,6 +310,7 @@ impl SetV {
                 let n = b.size()?;
                 if n >= 62 { i64::MAX } else { 1i64 << n }
             }
+            SetK::FcnSet(d, _) if d.enumerable() && d.size()? == 0 => 1,
             SetK::FcnSet(d, r) => {
                 let (r, d) = (r.size()?, d.size()?);
                 r.checked_pow(d.min(u32::MAX as i64) as u32).unwrap_or(i64::MAX)
@@ -807,7 +809,7 @@ impl SetV {
             SetK::FcnSet(dom, rng) => {
                 self.enum_size()?;
                 let d = dom.elems()?;
-                if d.is_empty() && rng.enumerable() {
+                if d.is_empty() {
                     // (the one function with no argument, whatever the range, which may be too large to build)
                     return Ok(vec![dom.fcn_shape()?.make(vec![])]);
                 }

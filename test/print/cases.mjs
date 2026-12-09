@@ -565,4 +565,32 @@ Next == UNCHANGED x
 ====
 `,
   },
+  // issue 144: [{} -> S] is {<<>>} whatever S is, also when S cannot be enumerated: printed, compared,
+  // counted, enumerated and kept in a state as that set
+  {
+    name: 'empty-domain-function-sets',
+    cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\n',
+    tla: String.raw`---- MODULE T ----
+EXTENDS Integers, Sequences, FiniteSets, TLC
+VARIABLES x, y, n
+S == [{} -> Nat]
+ASSUME PrintT(<<S, [{} -> STRING], [{} -> Seq({1})], [{} -> Int], [{} -> SUBSET Nat], [{} -> [{} -> Nat]]>>)
+ASSUME PrintT(<<Cardinality(S), Cardinality([{} -> STRING]), ToString(S), CHOOSE f \in S : TRUE>>)
+ASSUME PrintT(<<S \cup {<<1>>}, S \ {<<>>}, SUBSET S, UNION {S}, S \X {1}, [a : S], [S -> {1, 2}]>>)
+ASSUME PrintT(<<{f : f \in S}, {f \in S : TRUE}, S = {<<>>}, {<<>>} = S, S = [{} -> Int], S = [{} -> {}], S = [{1} -> Nat], S = {}>>)
+ASSUME PrintT(<<S \subseteq {<<>>}, {<<>>} \subseteq S, S \in SUBSET S, S \in {{<<>>}}, {<<>>} \in {S}, <<>> \in S, <<1>> \in S>>)
+ASSUME PrintT({[{} -> Nat], [{1} -> {0, 1}]} \cup {{<<0>>, <<1>>, <<2>>}, [{} -> Nat]})
+Init == /\ x \in S
+        /\ y \in {[{} -> Nat], {<<>>}, [{} -> STRING], [{} -> Seq({1})], [{} -> Int]}
+        /\ n = 0
+Next == /\ n < 3
+        /\ n' = n + 1
+        /\ x' = RandomElement([{} -> Nat])
+        /\ y' \in {{<<>>}, [{} -> Nat]}
+Inv == /\ Cardinality(S) = 1 /\ S = {<<>>} /\ Cardinality({S, {<<1>>}}) = 2
+       /\ x \in S /\ y = S /\ \A f \in S : DOMAIN f = {}
+       /\ n < 2
+====
+`,
+  },
 ];
