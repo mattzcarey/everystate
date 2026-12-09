@@ -83,7 +83,7 @@ the string table and the settings as well as for the memory.
 |---|---|
 | `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). |
 | `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. |
-| `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. |
+| `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. The graph merged on one variable (`projected_graph`), which `-dump projected:VAR` writes and the `graph` option of the JavaScript API returns. |
 | `src/host.rs` | The `Host` trait (files, environment, processes, printing, clock), `NullHost` and `NativeHost`. |
 | `src/lexer.rs` | Tokens for one source file, as SANY reads them: after a backslash the longest word SANY knows (`\inS` is `\in` and `S`), else the backslash alone (set difference). |
 | `src/parser.rs` | Recursive descent with precedence climbing and column-sensitive junction lists. Reports SANY's precedence conflicts. Proofs are parsed and dropped. A label is not a node: it is recorded on the node it labels (`Node::wraps`). Nor are parentheses: an expression keeps its own position inside them and where the outermost one opens (`Node::paren`), and an expression whose first operand is in parentheses begins at that parenthesis, as in SANY (TLC locates the action `(A) /\ B` there). |
@@ -112,7 +112,7 @@ the string table and the settings as well as for the memory.
 | `src/tlcstrings.rs` | The strings TLC has in its table besides a specification's own, in its order: its built-in tables and the tokens of its standard modules (see "String order"). |
 | `src/tshash.rs` | The node identifiers of `-dump dot`, kept bit-identical to the earlier TypeScript engine. |
 | `src/pcal/` | Port of the Java PlusCal translator, class by class (`tokenize`, `parse`, `symtab`, `explode`, `gen`, `trans`); output is byte-identical, including layout and checksums. |
-| `src/wasm.rs` | The exported WebAssembly functions (`es_check`, `es_check_stored`, `es_simulate`, `es_conform`, `es_pcal`), and the state store's SQL run by JavaScript (`JsSql`). |
+| `src/wasm.rs` | The exported WebAssembly functions (`es_check`, `es_check_stored`, `es_check_graph`, `es_simulate`, `es_conform`, `es_pcal`), and the state store's SQL run by JavaScript (`JsSql`). |
 | `wasm/everystate.mjs`, `.d.ts` | The JavaScript API over the module; every call runs in a fresh instance (see "One check per process"), and `checkAsync` in a worker thread that is handed the compiled module. `wasm/cli.mjs` is the command built on it (JSON output only). `wasm/everystate.wasm` is a tracked build output of `wasm/build.sh`. |
 | `bin/everystate.mjs` | What npm installs as `everystate`: runs `native/<platform>-<arch>/everystate` (put there by the release workflow), or `EVERYSTATE_BINARY`, or falls back to `wasm/cli.mjs`. |
 
@@ -596,7 +596,8 @@ So unless something else will read the states, the search does not keep them (`C
   next state's fingerprint. That is the state the search stored, because it stored the first state it
   met with that fingerprint; a state is told apart from another with the same VIEW or under SYMMETRY
   by coming first, and from one outside a CONSTRAINT by being inside it.
-- **When states are kept instead.** With the recorded graph of `-dump`, and of temporal properties
+- **When states are kept instead.** With the recorded graph of `-dump` (every form, `projected:VAR` and
+  the `graph` option of the JavaScript API too), and of temporal properties
   unless the search evaluates their predicates itself (`Checker::bits`, "Liveness checking": then the
   states are released as in a safety check, and the graph is recorded with the values of the
   predicates); with a state store; when the initial predicate, an action, a constraint or the VIEW may

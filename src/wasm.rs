@@ -122,7 +122,7 @@ pub unsafe extern "C" fn es_check(root: *mut u8, root_len: usize, cfg: *mut u8, 
     let (root, cfg_text) = (take_str(root, root_len), take_str(cfg, cfg_len));
     // The shadow stack is 64 MiB (see .cargo/config.toml); stop cleanly before it is exhausted.
     crate::eval::set_stack_limit(56 << 20);
-    let json = run(&root, &cfg_text, deadlock != 0, None, false);
+    let json = run(&root, &cfg_text, deadlock != 0, None, false, None);
     RESULT.with(|r| {
         *r.borrow_mut() = json.into_bytes();
         r.borrow().as_ptr()
@@ -134,7 +134,20 @@ pub unsafe extern "C" fn es_check(root: *mut u8, root_len: usize, cfg: *mut u8, 
 pub unsafe extern "C" fn es_check_stored(root: *mut u8, root_len: usize, cfg: *mut u8, cfg_len: usize, deadlock: i32) -> *const u8 {
     let (root, cfg_text) = (take_str(root, root_len), take_str(cfg, cfg_len));
     crate::eval::set_stack_limit(56 << 20);
-    let json = run(&root, &cfg_text, deadlock != 0, None, true);
+    let json = run(&root, &cfg_text, deadlock != 0, None, true, None);
+    RESULT.with(|r| {
+        *r.borrow_mut() = json.into_bytes();
+        r.borrow().as_ptr()
+    })
+}
+
+/// `es_check` (`stored`: `es_check_stored`) that also returns the state graph merged on the values of
+/// the variable `var`, as `-dump projected:VAR` writes it, in the field `graph` of the result.
+#[no_mangle]
+pub unsafe extern "C" fn es_check_graph(root: *mut u8, root_len: usize, cfg: *mut u8, cfg_len: usize, deadlock: i32, stored: i32, var: *mut u8, var_len: usize) -> *const u8 {
+    let (root, cfg_text, var) = (take_str(root, root_len), take_str(cfg, cfg_len), take_str(var, var_len));
+    crate::eval::set_stack_limit(56 << 20);
+    let json = run(&root, &cfg_text, deadlock != 0, None, stored != 0, Some(&var));
     RESULT.with(|r| {
         *r.borrow_mut() = json.into_bytes();
         r.borrow().as_ptr()
@@ -160,7 +173,7 @@ pub unsafe extern "C" fn es_simulate(root: *mut u8, root_len: usize, cfg: *mut u
         trace_file: None,
         generate: false,
     };
-    let json = run(&root, &cfg_text, deadlock != 0, Some(opts), false);
+    let json = run(&root, &cfg_text, deadlock != 0, Some(opts), false, None);
     RESULT.with(|r| {
         *r.borrow_mut() = json.into_bytes();
         r.borrow().as_ptr()
@@ -223,10 +236,15 @@ fn setup(root: &str, cfg_text: &str) -> R<crate::model::Model> {
     crate::model::build_model(root, resolve, &cfg, Rc::new(WasmHost))
 }
 
-fn run(root: &str, cfg_text: &str, deadlock: bool, sim: Option<crate::simulate::SimOptions>, stored: bool) -> String {
+fn run(root: &str, cfg_text: &str, deadlock: bool, sim: Option<crate::simulate::SimOptions>, stored: bool, graph: Option<&str>) -> String {
     let model = match setup(root, cfg_text) {
         Ok(m) => m,
         Err(e) => return setup_error_json(&e).0,
+    };
+    let graph = match graph.map(|g| crate::cli::projected_var(&model, g)) {
+        None => None,
+        Some(Ok(v)) => Some(v),
+        Some(Err(e)) => return setup_error_json(&Fail::Tla(TlaError { msg: format!("graph: {}.", e), loc: None, module: None, kind: "config" })).0,
     };
     if let Some(mut opts) = sim {
         opts.check_deadlock = deadlock && model.check_deadlock;
@@ -235,10 +253,15 @@ fn run(root: &str, cfg_text: &str, deadlock: bool, sim: Option<crate::simulate::
         return crate::simulate::sim_json(&model, &out, &opts, true);
     }
     let store: Option<Box<dyn crate::store::StateStore>> = if stored { crate::store::sql::SqlStore::new(JsSql).ok().map(|s| Box::new(s) as _) } else { None };
-    let (res, _checker) = crate::liveness::model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: false, lncheck: Default::default(), par: None, store, coverage: false }, &mut NoEvents);
+    let (res, checker) = crate::liveness::model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: graph.is_some(), lncheck: Default::default(), par: None, store, coverage: false }, &mut NoEvents);
     // (a postcondition after a violation is evaluated for what it does; the result is the violation)
     crate::liveness::postconditions_after(&model, &res);
-    result_json(&model, &res, true)
+    let json = result_json(&model, &res, true);
+    match graph {
+        // (the result is an object: the graph goes in before its closing brace)
+        Some(v) => format!("{},\"graph\":{}}}", &json[..json.len() - 1], crate::cli::projected_graph(&model, &checker, v).trim_end()),
+        None => json,
+    }
 }
 
 /// Trace conformance: is `trace` (JSON Lines or a JSON array of observations) a behaviour of `root`

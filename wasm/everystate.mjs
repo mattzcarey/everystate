@@ -101,14 +101,18 @@ const STACK_MESSAGE = 'Stack overflow while evaluating the specification (recurs
  * random behaviours are generated and checked instead of the whole state space, as TLC's -simulate does:
  * by default 1000 behaviours of at most 100 steps; `result.seed` repeats the run. With `store` (an object
  * with `exec(query, ...bindings)`, such as a Durable Object's `ctx.storage.sql`) the states found are kept
- * in that SQLite database instead of memory; the result is the same.
- * @param {{root: string, modules: Record<string,string>, config: string, deadlock?: boolean, simulate?: boolean | {traces?: number, depth?: number, seed?: number, aril?: number}, store?: {exec: (query: string, ...bindings: any[]) => Iterable<any>}, print?: (line: string) => void}} input
+ * in that SQLite database instead of memory; the result is the same. With `graph` (the name of a variable)
+ * the state graph merged on that variable comes back as `graph`, as `-dump projected:VAR` writes it.
+ * @param {{root: string, modules: Record<string,string>, config: string, deadlock?: boolean, simulate?: boolean | {traces?: number, depth?: number, seed?: number, aril?: number}, store?: {exec: (query: string, ...bindings: any[]) => Iterable<any>}, graph?: string, print?: (line: string) => void}} input
  */
 export function check(input) {
   if (input.store && input.simulate) throw new TypeError('everystate: `store` keeps the states of an exhaustive check and a simulation keeps none; pass one or the other.');
   if (input.store && typeof input.store.exec !== 'function') throw new TypeError('everystate: `store` must have an exec(query, ...bindings) method.');
   const { ex, put, result: read } = instantiate(input);
   if (input.store && !ex.es_check_stored) throw new Error('everystate: this everystate.wasm was built before the state store; rebuild it (sh wasm/build.sh).');
+  if (input.graph !== undefined && typeof input.graph !== 'string') throw new TypeError('everystate: `graph` is the name of a variable.');
+  if (input.graph !== undefined && input.simulate) throw new TypeError('everystate: `graph` is the state graph of an exhaustive check and a simulation records none; pass one or the other.');
+  if (input.graph !== undefined && !ex.es_check_graph) throw new Error('everystate: this everystate.wasm was built before the `graph` option; rebuild it (sh wasm/build.sh).');
   let json;
   try {
     const deadlock = (input.deadlock ?? true) ? 1 : 0;
@@ -116,7 +120,9 @@ export function check(input) {
     const num = v => (typeof v === 'number' ? Math.trunc(v) : NaN);
     json = read(sim
       ? ex.es_simulate(...put(input.root), ...put(input.config), deadlock, num(sim.traces) || 0, Number.isNaN(num(sim.depth)) ? -1 : Math.max(0, Math.min(num(sim.depth), 2 ** 31 - 1)), num(sim.seed), num(sim.aril))
-      : (input.store ? ex.es_check_stored : ex.es_check)(...put(input.root), ...put(input.config), deadlock));
+      : input.graph !== undefined
+        ? ex.es_check_graph(...put(input.root), ...put(input.config), deadlock, input.store ? 1 : 0, ...put(input.graph))
+        : (input.store ? ex.es_check_stored : ex.es_check)(...put(input.root), ...put(input.config), deadlock));
   } catch (e) {
     if (isStackOverflow(e)) {
       return {
@@ -136,7 +142,7 @@ export function check(input) {
     ...(json.mode === 'simulate' ? { mode: json.mode, traces: json.traces, seed: json.seed, aril: json.aril } : {}),
     trace: json.trace?.map(t => ({ action: act(t.action), state: vars.map(v => t.state[v]) })),
   };
-  return { result, model: { vars: vars.map(name => ({ name })) } };
+  return { result, model: { vars: vars.map(name => ({ name })) }, ...(json.graph ? { graph: json.graph } : {}) };
 }
 
 const PCAL_FLAGS = ['label', 'termination', 'noDoneDisjunct', 'reportLabels'];

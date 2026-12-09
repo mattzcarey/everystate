@@ -1141,3 +1141,154 @@ Inv == Cached >= 0 /\\ C(x) >= 0
   assert.ok(r.stdout.includes('\n3 states generated, 3 distinct states found, 0 states left on queue.\n'), r.stdout);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// Issue 154: -dump projected:VAR writes the state graph merged on the values of one variable, as JSON.
+// There is nothing like it in TLC; the expected graphs are worked out by hand from the specifications.
+const pfs = (await import('node:fs')).default, pos = (await import('node:os')).default;
+const LIFE = `---- MODULE Life ----
+EXTENDS Naturals
+VARIABLES lifecycle, version
+Init == lifecycle = "Draft" /\\ version = 0
+Activate == lifecycle = "Draft" /\\ lifecycle' = "Active" /\\ UNCHANGED version
+Retire == lifecycle \\in {"Draft", "Active"} /\\ lifecycle' = "Retired" /\\ UNCHANGED version
+Bump == version < 2 /\\ version' = version + 1 /\\ UNCHANGED lifecycle
+Redraft == lifecycle = "Retired" /\\ version < 2 /\\ lifecycle' = "Draft" /\\ version' = version + 1
+Next == Activate \\/ Retire \\/ Bump \\/ Redraft
+====
+`;
+// rows that share one lifecycle, and a step (Restart) that changes every slot
+const ROWS = `---- MODULE Rows ----
+EXTENDS Naturals
+VARIABLES lifecycle, ver, n
+Rows == 1..3
+Init == lifecycle = [i \\in Rows |-> "Draft"] /\\ ver = [i \\in Rows |-> 0] /\\ n = 0
+Set(i, s) == lifecycle' = [lifecycle EXCEPT ![i] = s]
+Activate(i) == lifecycle[i] = "Draft" /\\ Set(i, "Active") /\\ UNCHANGED <<ver, n>>
+Suspend(i) == lifecycle[i] = "Active" /\\ Set(i, "Suspended") /\\ UNCHANGED <<ver, n>>
+Resume(i) == lifecycle[i] = "Suspended" /\\ Set(i, "Active") /\\ UNCHANGED <<ver, n>>
+Retire(i) == lifecycle[i] \\in {"Active", "Suspended"} /\\ Set(i, "Retired") /\\ UNCHANGED <<ver, n>>
+Restart == lifecycle = [i \\in Rows |-> "Retired"] /\\ lifecycle' = [i \\in Rows |-> "Draft"] /\\ UNCHANGED <<ver, n>>
+Bump(i) == ver[i] < 1 /\\ ver' = [ver EXCEPT ![i] = @ + 1] /\\ UNCHANGED <<lifecycle, n>>
+Tick == n' = (n + 1) % 2 /\\ UNCHANGED <<lifecycle, ver>>
+Next == Tick \\/ Restart \\/ \\E i \\in Rows : Activate(i) \\/ Suspend(i) \\/ Resume(i) \\/ Retire(i) \\/ Bump(i)
+====
+`;
+// tuples of two lengths, and a variable that holds a tuple in some states only: both are taken whole
+const MIXED = `---- MODULE Mixed ----
+VARIABLES x, y
+Init == x = <<"a">> /\\ y = "none"
+A == x = <<"a">> /\\ x' = <<"a", "b">> /\\ y' = <<1>>
+B == x = <<"a", "b">> /\\ x' = <<"c", "b">> /\\ y' = <<2>>
+Next == A \\/ B
+====
+`;
+function projectDir() {
+  const dir = pfs.mkdtempSync(path.join(pos.tmpdir(), 'everystate-projected-'));
+  for (const [name, text] of [['Life', LIFE], ['Rows', ROWS], ['Mixed', MIXED]]) {
+    pfs.writeFileSync(path.join(dir, name + '.tla'), text);
+    pfs.writeFileSync(path.join(dir, name + '.cfg'), 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n');
+  }
+  return dir;
+}
+const project = (dir: string, spec: string, v: string, file: string, args: string[] = [], env: Record<string, string> = {}) => {
+  const r = spawnSync(bin, [...args, '-dump', 'projected:' + v, file, spec + '.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+  assert.equal(r.status, 0, r.stdout);
+  return pfs.readFileSync(path.join(dir, file.endsWith('.json') ? file : file + '.json'), 'utf8');
+};
+const edge = (from: string, to: string, ...actions: string[]) => ({ from, to, actions });
+
+test('-dump projected:VAR: a variable that holds one value', () => {
+  const dir = projectDir();
+  // .json is appended to the file name unless it has it; Bump leaves lifecycle as it is
+  const text = project(dir, 'Life', 'lifecycle', 'life');
+  assert.equal(text, [
+    '{',
+    '  "variable": "lifecycle",',
+    '  "initial": ["\\"Draft\\""],',
+    '  "edges": [',
+    '    {"from": "\\"Active\\"", "to": "\\"Retired\\"", "actions": ["Retire"]},',
+    '    {"from": "\\"Draft\\"", "to": "\\"Active\\"", "actions": ["Activate"]},',
+    '    {"from": "\\"Draft\\"", "to": "\\"Retired\\"", "actions": ["Retire"]},',
+    '    {"from": "\\"Retired\\"", "to": "\\"Draft\\"", "actions": ["Redraft"]}',
+    '  ]',
+    '}',
+    '',
+  ].join('\n'));
+  assert.equal(project(dir, 'Life', 'lifecycle', 'life2.json'), text);
+  assert.deepEqual(JSON.parse(project(dir, 'Life', 'version', 'version')), { variable: 'version', initial: ['0'], edges: [edge('0', '1', 'Bump', 'Redraft'), edge('1', '2', 'Bump', 'Redraft')] });
+  pfs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('-dump projected:VAR: each slot of a tuple merges on its own', () => {
+  const dir = projectDir();
+  const s = (x: string) => `"${x}"`;
+  assert.deepEqual(JSON.parse(project(dir, 'Rows', 'lifecycle', 'rows')), {
+    variable: 'lifecycle',
+    initial: [s('Draft')],
+    edges: [
+      edge(s('Active'), s('Retired'), 'Retire'),
+      edge(s('Active'), s('Suspended'), 'Suspend'),
+      edge(s('Draft'), s('Active'), 'Activate'),
+      edge(s('Retired'), s('Draft'), 'Restart'),
+      edge(s('Suspended'), s('Active'), 'Resume'),
+      edge(s('Suspended'), s('Retired'), 'Retire'),
+    ],
+  });
+  assert.deepEqual(JSON.parse(project(dir, 'Rows', 'ver', 'ver')), { variable: 'ver', initial: ['0'], edges: [edge('0', '1', 'Bump')] });
+  assert.deepEqual(JSON.parse(project(dir, 'Mixed', 'x', 'x')), { variable: 'x', initial: ['<<"a">>'], edges: [edge('<<"a", "b">>', '<<"c", "b">>', 'B'), edge('<<"a">>', '<<"a", "b">>', 'A')] });
+  assert.deepEqual(JSON.parse(project(dir, 'Mixed', 'y', 'y')), { variable: 'y', initial: ['"none"'], edges: [edge('"none"', '<<1>>', 'A'), edge('<<1>>', '<<2>>', 'B')] });
+  pfs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('-dump projected:VAR: an unknown variable is a bad argument', () => {
+  const dir = projectDir();
+  const r = spawnSync(bin, ['-dump', 'projected:state', 'g', 'Life.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /\nError: -dump projected: the specification has no variable state \(its variables are lifecycle, version\)\.\n/);
+  assert.doesNotMatch(r.stdout, /Finished computing initial states/);
+  const j = spawnSync(bin, ['-json', '-dump', 'projected:state', 'g', 'Life.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(j.status, 1);
+  assert.deepEqual(JSON.parse(j.stdout), { status: 'setup-error', kind: 'config', message: '-dump projected: the specification has no variable state (its variables are lifecycle, version).' });
+  assert.ok(!pfs.existsSync(path.join(dir, 'g.json')));
+  pfs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('-dump projected:VAR: the same file with any number of workers, and the merge of -dump dot,actionlabels', () => {
+  const dir = projectDir();
+  const one = { lifecycle: project(dir, 'Rows', 'lifecycle', 'one'), n: project(dir, 'Rows', 'n', 'n1') };
+  assert.equal(project(dir, 'Rows', 'lifecycle', 'four', ['-workers', '4'], { EVERYSTATE_PAR_MIN: '1' }), one.lifecycle);
+  assert.equal(project(dir, 'Rows', 'n', 'n4', ['-workers', '4'], { EVERYSTATE_PAR_MIN: '1' }), one.n);
+  // the graph merged here from the dot file: the value of the variable from each node's label, the
+  // action of each edge without its arguments
+  assert.equal(spawnSync(bin, ['-dump', 'dot,actionlabels', 'all', 'Rows.tla'], { cwd: dir, encoding: 'utf8' }).status, 0);
+  const label = (line: string) => JSON.parse('"' + /label="((?:[^"\\]|\\.)*)"/.exec(line)![1] + '"') as string;
+  const nodes = new Map<string, string>(), initial = new Set<string>(), steps: [string, string, string][] = [];
+  for (const line of pfs.readFileSync(path.join(dir, 'all.dot'), 'utf8').split('\n')) {
+    const e = /^(-?\d+) -> (-?\d+) /.exec(line), n = /^(-?\d+) \[label=/.exec(line);
+    if (e) steps.push([e[1], e[2], label(line).replace(/\(.*$/, '')]);
+    else if (n) {
+      nodes.set(n[1], label(line));
+      if (line.includes('style = filled')) initial.add(n[1]);
+    }
+  }
+  const value = (id: string, v: string) => new RegExp(`/\\\\ ${v} = (.*)`).exec(nodes.get(id)!)![1];
+  const merge = (v: string, slots: (t: string) => string[]) => {
+    const edges = new Map<string, Set<string>>();
+    for (const [a, b, act] of steps) {
+      const [x, y] = [slots(value(a, v)), slots(value(b, v))];
+      x.forEach((s, i) => {
+        if (s !== y[i]) edges.set(JSON.stringify([s, y[i]]), (edges.get(JSON.stringify([s, y[i]])) ?? new Set<string>()).add(act));
+      });
+    }
+    const keys = [...edges.keys()].map(k => JSON.parse(k) as [string, string]).sort((p, q) => (p[0] < q[0] ? -1 : p[0] > q[0] ? 1 : p[1] < q[1] ? -1 : p[1] > q[1] ? 1 : 0));
+    return {
+      variable: v,
+      initial: [...new Set([...initial].flatMap(i => slots(value(i, v))))].sort(),
+      edges: keys.map(([from, to]) => ({ from, to, actions: [...edges.get(JSON.stringify([from, to]))!].sort() })),
+    };
+  };
+  assert.ok(steps.length > 1000);
+  assert.deepEqual(JSON.parse(one.lifecycle), merge('lifecycle', t => t.match(/"[^"]*"/g)!));
+  assert.deepEqual(JSON.parse(one.n), merge('n', t => [t]));
+  pfs.rmSync(dir, { recursive: true, force: true });
+});

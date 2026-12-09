@@ -441,7 +441,7 @@ impl Events for CliEvents<'_> {
     }
 }
 
-const USAGE: &str = concat!("everystate ", env!("CARGO_PKG_VERSION"), " - a TLA+ model checker (TLC-compatible command line)\n\nUsage: everystate [options] SPEC[.tla]\n\n  -config FILE        configuration file (default: SPEC.cfg)\n  -deadlock           do not check for deadlock\n  -simulate [num=N][,file=PREFIX]   random simulation: generate N behaviors instead of all states\n                      (without num=N it runs until an error is found; with -json the default is 1000)\n  -generate [num=N]   like -simulate, but each step makes one successor by random choices instead of\n                      all successors of an action (TLC's generator, for statistics over behaviors)\n  -depth N            simulation: maximal length of a behavior (default 100)\n  -seed N, -aril N    simulation: seed of the random choices (the same seed repeats the run)\n  -tool               machine-readable output (TLC's -tool message framing)\n  -dump [dot[,actionlabels]] FILE   write the reachable state graph\n  -json               print a single JSON result object instead of TLC-style output\n  -workers N|auto     search with N threads (auto: one per core); the result is the same as with 1\n  -store sqlite:FILE  keep the states found in the SQLite database FILE instead of in memory\n                      (one worker; needs a build with the sqlite feature)\n  -lncheck default|final|off   when temporal properties are checked: during the search and at the\n                      end (default), at the end only (final), never (off)\n  -DTLA-Library=DIR[:DIR...]   more directories to look for modules in (TLC's java option)\n  -fp N, -metadir DIR, ...   accepted for compatibility\n\n       everystate conform [options] -trace TRACE SPEC[.tla]\n\n  checks that a recorded run of the real system (JSON Lines) is a behaviour of the spec;\n  exit status 0 conforms, 20 does not conform (see: everystate conform -help)\n\nExit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 14 Assert, 75 evaluation error, 150 parse error, 151 config error.\n");
+const USAGE: &str = concat!("everystate ", env!("CARGO_PKG_VERSION"), " - a TLA+ model checker (TLC-compatible command line)\n\nUsage: everystate [options] SPEC[.tla]\n\n  -config FILE        configuration file (default: SPEC.cfg)\n  -deadlock           do not check for deadlock\n  -simulate [num=N][,file=PREFIX]   random simulation: generate N behaviors instead of all states\n                      (without num=N it runs until an error is found; with -json the default is 1000)\n  -generate [num=N]   like -simulate, but each step makes one successor by random choices instead of\n                      all successors of an action (TLC's generator, for statistics over behaviors)\n  -depth N            simulation: maximal length of a behavior (default 100)\n  -seed N, -aril N    simulation: seed of the random choices (the same seed repeats the run)\n  -tool               machine-readable output (TLC's -tool message framing)\n  -dump [dot[,actionlabels]] FILE   write the reachable state graph\n  -dump projected:VAR FILE   write the state graph merged on the values of variable VAR, as JSON\n                      (FILE.json: the initial values, and the changes of VAR with their actions)\n  -json               print a single JSON result object instead of TLC-style output\n  -workers N|auto     search with N threads (auto: one per core); the result is the same as with 1\n  -store sqlite:FILE  keep the states found in the SQLite database FILE instead of in memory\n                      (one worker; needs a build with the sqlite feature)\n  -lncheck default|final|off   when temporal properties are checked: during the search and at the\n                      end (default), at the end only (final), never (off)\n  -DTLA-Library=DIR[:DIR...]   more directories to look for modules in (TLC's java option)\n  -fp N, -metadir DIR, ...   accepted for compatibility\n\n       everystate conform [options] -trace TRACE SPEC[.tla]\n\n  checks that a recorded run of the real system (JSON Lines) is a behaviour of the spec;\n  exit status 0 conforms, 20 does not conform (see: everystate conform -help)\n\nExit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 14 Assert, 75 evaluation error, 150 parse error, 151 config error.\n");
 
 /// `-store sqlite:FILE`: the provider that keeps the states in that database.
 #[cfg(feature = "sqlite")]
@@ -489,6 +489,9 @@ struct Dump {
     file: String,
     dot: bool,
     opts: String,
+    /// `-dump projected:VAR`: the name, then the index of VAR once the model is built
+    var: Option<String>,
+    project: Option<usize>,
 }
 
 /// Module sources: the spec's directory, then the library paths, then the bundled modules.
@@ -631,9 +634,12 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                 let x = argv.get(i).cloned().unwrap_or_default();
                 if x == "dot" || x.starts_with("dot,") {
                     i += 1;
-                    dump = Some(Dump { file: argv.get(i).cloned().unwrap_or_default(), dot: true, opts: x.to_lowercase() });
+                    dump = Some(Dump { file: argv.get(i).cloned().unwrap_or_default(), dot: true, opts: x.to_lowercase(), var: None, project: None });
+                } else if let Some(v) = x.strip_prefix("projected:") {
+                    i += 1;
+                    dump = Some(Dump { file: argv.get(i).cloned().unwrap_or_default(), dot: false, opts: String::new(), var: Some(v.to_string()), project: None });
                 } else {
-                    dump = Some(Dump { file: x, dot: false, opts: String::new() });
+                    dump = Some(Dump { file: x, dot: false, opts: String::new(), var: None, project: None });
                 }
             }
             "-dumpTrace" | "-loadTrace" => {
@@ -864,6 +870,23 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             };
         }
     };
+    // -dump projected:VAR names a variable of the model: a bad command-line argument otherwise
+    if let Some(d) = dump.as_mut().filter(|d| d.var.is_some()) {
+        match projected_var(&model, d.var.as_deref().unwrap_or_default()) {
+            Ok(v) => d.project = Some(v),
+            Err(e) => {
+                let e = format!("-dump projected: {}.", e);
+                if json {
+                    let mut o = String::from("{\"status\":\"setup-error\",\"kind\":\"config\",\"message\":");
+                    json_str(&e, &mut o);
+                    host.print(&format!("{}}}\n", o));
+                    return 1;
+                }
+                rep.msg(1000, 1, &e);
+                return finish(1);
+            }
+        }
+    }
     if !json {
         rep.msg(2185, 0, &format!("Starting... ({})", rep.now()));
     }
@@ -1216,6 +1239,11 @@ pub(crate) fn report(rep: &Reporter, model: &Model, res: &CheckResult, t0: f64) 
 fn write_dump(model: &Model, checker: &Checker, dump: &Dump, host: &HostRef) -> Result<(), String> {
     // (one state at a time: with a state store they are not in memory)
     let n = checker.states.len();
+    if let Some(v) = dump.project {
+        let file = if dump.file.ends_with(".json") { dump.file.clone() } else { format!("{}.json", dump.file) };
+        host.make_parent(&file);
+        return host.write_file(&file, projected_graph(model, checker, v).as_bytes());
+    }
     if !dump.dot {
         let mut out = String::new();
         for i in 0..n {
@@ -1274,6 +1302,137 @@ fn write_dump(model: &Model, checker: &Checker, dump: &Dump, host: &HostRef) -> 
     let file = if dump.file.ends_with(".dot") { dump.file.clone() } else { format!("{}.dot", dump.file) };
     host.make_parent(&file);
     host.write_file(&file, (lines.join("\n") + "\n").as_bytes())
+}
+
+/// The variable `name` of `-dump projected:VAR` (and of the `graph` option of the JavaScript API), or why
+/// there is none.
+pub fn projected_var(model: &Model, name: &str) -> Result<usize, String> {
+    match model.vars.iter().position(|v| v.name.to_string() == name) {
+        Some(i) => Ok(i),
+        None if model.vars.is_empty() => Err(format!("the specification has no variable {} (it has no variables)", name)),
+        None => Err(format!("the specification has no variable {} (its variables are {})", name, model.vars.iter().map(|v| v.name.to_string()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// The distinct values of a projection, each once: by word, then by equality.
+#[derive(Default)]
+struct Distinct {
+    by_word: HashMap<u64, Vec<u32>>,
+    vals: Vec<crate::value::Value>,
+}
+impl Distinct {
+    fn id(&mut self, v: &crate::value::Value) -> u32 {
+        let w = crate::value::value_word(v).unwrap_or(0);
+        let ids = self.by_word.entry(w).or_default();
+        for &i in ids.iter() {
+            if crate::value::val_eq(&self.vals[i as usize], v).unwrap_or(false) {
+                return i;
+            }
+        }
+        let i = self.vals.len() as u32;
+        self.vals.push(v.clone());
+        ids.push(i);
+        i
+    }
+}
+
+/// The recorded state graph merged on the values of variable `var`, as the JSON object
+/// `{"variable", "initial", "edges": [{"from", "to", "actions"}]}`: a step that changes the variable is
+/// an edge from its value before to its value after, named by the actions (without arguments) that take
+/// it. When every state holds a tuple of one length, each slot is merged on its own, into one graph.
+/// Nodes are the states the search kept, as in `-dump dot` (under VIEW or SYMMETRY a step leads to the
+/// kept state of its class). Everything is sorted by the printed text, so the number of workers does not
+/// show. Each distinct value is printed once; the states are visited once each.
+pub fn projected_graph(model: &Model, checker: &Checker, var: usize) -> String {
+    use crate::value::Value;
+    let n = checker.states.len();
+    let mut whole = Distinct::default();
+    let mut node: Vec<u32> = Vec::with_capacity(n);
+    // Some(len) while every state holds a tuple of that length
+    let mut slots: Option<usize> = None;
+    for i in 0..n {
+        let v = checker.state_at(i).get(var);
+        let len = match &v {
+            Value::Tuple(t) if !t.e.is_empty() => Some(t.e.len()),
+            _ => None,
+        };
+        slots = if i == 0 { len } else if slots == len { slots } else { None };
+        node.push(whole.id(&v));
+    }
+    // per distinct value: the ids of its slots, or itself
+    let (texts, parts): (Vec<String>, Vec<u32>) = match slots {
+        Some(len) => {
+            let mut d = Distinct::default();
+            let mut parts = Vec::with_capacity(whole.vals.len() * len);
+            for v in &whole.vals {
+                if let Value::Tuple(t) = v {
+                    parts.extend(t.e.iter().map(|e| d.id(e)));
+                }
+            }
+            (d.vals.iter().map(|v| ppr(&fmt(v))).collect(), parts)
+        }
+        None => (whole.vals.iter().map(|v| ppr(&fmt(v))).collect(), (0..whole.vals.len() as u32).collect()),
+    };
+    let width = slots.unwrap_or(1);
+    let of = |w: u32| &parts[w as usize * width..(w as usize + 1) * width];
+    let mut names: Vec<&str> = vec![];
+    let act: Vec<u32> = model
+        .actions
+        .iter()
+        .map(|a| match names.iter().position(|x| *x == &*a.name) {
+            Some(k) => k as u32,
+            None => {
+                names.push(&a.name);
+                names.len() as u32 - 1
+            }
+        })
+        .collect();
+    let mut steps: std::collections::HashSet<(u32, u32, u32)> = Default::default();
+    for (s, &w) in node.iter().enumerate() {
+        let (to, by) = (checker.steps.to(s), checker.steps.act(s));
+        for j in 0..to.len() {
+            let u = node[to[j] as usize];
+            if u != w {
+                for (a, b) in of(w).iter().zip(of(u)) {
+                    if a != b {
+                        steps.insert((*a, *b, act[by[j] as usize]));
+                    }
+                }
+            }
+        }
+    }
+    let initial: std::collections::BTreeSet<&str> = checker.inits.iter().flat_map(|&i| of(node[i as usize])).map(|&k| texts[k as usize].as_str()).collect();
+    let mut edges: std::collections::BTreeMap<(&str, &str), std::collections::BTreeSet<&str>> = Default::default();
+    for (a, b, k) in steps {
+        edges.entry((&texts[a as usize], &texts[b as usize])).or_default().insert(names[k as usize]);
+    }
+    let mut o = String::from("{\n  \"variable\": ");
+    json_str(&model.vars[var].name.to_string(), &mut o);
+    o.push_str(",\n  \"initial\": [");
+    for (k, t) in initial.iter().enumerate() {
+        if k > 0 {
+            o.push_str(", ");
+        }
+        json_str(t, &mut o);
+    }
+    o.push_str("],\n  \"edges\": [");
+    for (k, ((a, b), acts)) in edges.iter().enumerate() {
+        o.push_str(if k > 0 { ",\n    " } else { "\n    " });
+        o.push_str("{\"from\": ");
+        json_str(a, &mut o);
+        o.push_str(", \"to\": ");
+        json_str(b, &mut o);
+        o.push_str(", \"actions\": [");
+        for (m, x) in acts.iter().enumerate() {
+            if m > 0 {
+                o.push_str(", ");
+            }
+            json_str(x, &mut o);
+        }
+        o.push_str("]}");
+    }
+    o.push_str(if edges.is_empty() { "]\n}\n" } else { "\n  ]\n}\n" });
+    o
 }
 
 /// Emulates `java ... tla2sany.xml.XMLExporter [-o] [-I dir] SPEC`: a minimal XML description of the

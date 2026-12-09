@@ -19,6 +19,11 @@ export interface CheckInput {
    * `everystate_chunks` and empties it when it starts. Not with `simulate` or `checkAsync`.
    */
   store?: SqlStore;
+  /**
+   * The name of a variable: also return the state graph merged on its values (`graph` of the result),
+   * as `everystate -dump projected:VAR` writes it. Exhaustive checking only; an unknown name throws `TlaError`.
+   */
+  graph?: string;
   /** Receives output of Print/PrintT. */
   print?: (line: string) => void;
 }
@@ -40,6 +45,18 @@ export interface SimulateOptions {
   seed?: number;
   /** A second number mixed into the seed (TLC's `-aril`, default 0). */
   aril?: number;
+}
+/**
+ * The state graph merged on the values of one variable. A step that changes the variable is an edge from
+ * its value before to its value after, with the names of the actions (without arguments) that take it;
+ * a step that leaves it unchanged is no edge. When the variable holds a tuple of the same length in every
+ * state, each slot is merged on its own, into one graph. Values are TLA+ text as TLC prints them; all
+ * lists are sorted.
+ */
+export interface ProjectedGraph {
+  variable: string;
+  initial: string[];
+  edges: { from: string; to: string; actions: string[] }[];
 }
 export interface TraceStep { action: { name: string } | null; state: string[] }
 export interface CheckResult {
@@ -69,10 +86,10 @@ export interface CheckResult {
 }
 export class TlaError extends Error { kind: string }
 export function init(source?: WebAssembly.Module | BufferSource | Response | Promise<Response>): Promise<WebAssembly.Module>;
-export function check(input: CheckInput): { result: CheckResult; model: { vars: { name: string }[] } };
+export function check(input: CheckInput): { result: CheckResult; model: { vars: { name: string }[] }; graph?: ProjectedGraph };
 export function fmt(value: unknown): string;
 /** Under Node: runs `check` in a worker thread with a `stackSizeMb` call stack (default 256), on the module given to `init` if one was. */
-export function checkAsync(input: CheckInput, options?: { stackSizeMb?: number }): Promise<{ result: CheckResult; model: { vars: { name: string }[] } }>;
+export function checkAsync(input: CheckInput, options?: { stackSizeMb?: number }): Promise<{ result: CheckResult; model: { vars: { name: string }[] }; graph?: ProjectedGraph }>;
 
 /** One recorded step of the real system. Other keys (timestamps, messages) are ignored. */
 export interface Observation {

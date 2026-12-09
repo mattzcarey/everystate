@@ -2,7 +2,7 @@
 // produced by the reference Java TLC (tla2tools 1.8.0).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { check, checkAsync, fmt } from '../wasm/everystate.mjs';
+import { check, checkAsync, fmt, init, TlaError } from '../wasm/everystate.mjs';
 
 const DIEHARD = `---- MODULE DieHard ----
 EXTENDS Naturals
@@ -217,4 +217,33 @@ test('checkAsync gives the result of check, on a large stack, with the module gi
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Issue 154: `graph` returns what `-dump projected:VAR` writes (worked out by hand).
+const wasmGraph = WebAssembly.Module.exports(await init()).some(e => e.name === 'es_check_graph');
+test('graph: the state graph merged on a variable', { skip: wasmGraph ? false : 'wasm/everystate.wasm was built before the graph option (sh wasm/build.sh)' }, async () => {
+  const rows = `---- MODULE Rows ----
+VARIABLE lifecycle
+Init == lifecycle = <<"Draft", "Draft">>
+Activate(i) == lifecycle[i] = "Draft" /\\ lifecycle' = [lifecycle EXCEPT ![i] = "Active"]
+Retire(i) == lifecycle[i] = "Active" /\\ lifecycle' = [lifecycle EXCEPT ![i] = "Retired"]
+Restart == lifecycle = <<"Retired", "Retired">> /\\ lifecycle' = <<"Draft", "Draft">>
+Next == (\\E i \\in {1, 2} : Activate(i) \\/ Retire(i)) \\/ Restart
+====`;
+  const input = { root: 'Rows', modules: { Rows: rows }, config: 'INIT Init\nNEXT Next' };
+  const r = check({ ...input, graph: 'lifecycle' });
+  assert.deepEqual([r.result.status, r.result.distinct], ['ok', 9]);
+  assert.deepEqual(r.graph, {
+    variable: 'lifecycle',
+    initial: ['"Draft"'],
+    edges: [
+      { from: '"Active"', to: '"Retired"', actions: ['Retire'] },
+      { from: '"Draft"', to: '"Active"', actions: ['Activate'] },
+      { from: '"Retired"', to: '"Draft"', actions: ['Restart'] },
+    ],
+  });
+  assert.deepEqual(await checkAsync({ ...input, graph: 'lifecycle' }), r);
+  assert.equal(check(input).graph, undefined);
+  assert.throws(() => check({ ...input, graph: 'state' }), (e: any) => e instanceof TlaError && e.kind === 'config' && e.message === 'graph: the specification has no variable state (its variables are lifecycle).');
+  assert.throws(() => check({ ...input, graph: 'lifecycle', simulate: true }), TypeError);
 });

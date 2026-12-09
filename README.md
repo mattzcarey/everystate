@@ -222,6 +222,39 @@ simulator also reports one when a `CONSTRAINT` excludes every successor), and a 
 given as `PROPERTY` is checked on the initial states (TLC's simulator skips it). Random choices
 differ from Java TLC's, so the same seed gives a different run there.
 
+## A diagram of one variable
+
+When one variable holds what a person would draw (a lifecycle: `"Draft"`, `"Active"`, `"Retired"`),
+`everystate -dump projected:lifecycle FILE Spec.tla` writes the state graph merged on its values to
+`FILE.json` (`.json` is added unless FILE ends with it):
+
+```json
+{
+  "variable": "lifecycle",
+  "initial": ["\"Draft\""],
+  "edges": [
+    {"from": "\"Active\"", "to": "\"Retired\"", "actions": ["Retire"]},
+    {"from": "\"Draft\"", "to": "\"Active\"", "actions": ["Activate"]}
+  ]
+}
+```
+
+Values are TLA+ text as TLC prints them in a trace (a string keeps its quotes). An edge is a step that
+changes the variable, with the actions that take it (by name, without arguments); a step that leaves it
+unchanged is no edge. When the variable holds a tuple (or a sequence, or a function over `1..n`) of the
+same length in every state found, each slot merges on its own, into one graph: a step that changes slot
+`i` from `a` to `b` is the edge `a -> b`, for every slot it changes, and `initial` lists the slots of the
+initial states. Otherwise, as when some states hold a tuple and others do not, or tuples of different
+lengths, each value is taken whole. Everything is sorted by its text, so the file is the same with any
+number of workers. Under a VIEW or SYMMETRY a step leads to the state the search kept for it, as in
+`-dump dot`. An unknown variable is an error (exit status 1).
+
+The search records the state graph for it as it does for `-dump dot`, but the file is written in a
+fraction of the time: on a model of 1.33 million states and 13.7 million steps the check takes 3.2 s,
+with `-dump projected:lifecycle` 7.6 s (the merge itself 0.3 s), and with `-dump dot,actionlabels` 3 min
+5 s for a 1.5 GB file. From JavaScript, `check({ root, modules, config, graph: 'lifecycle' })` returns
+the same object as `graph` beside `result`.
+
 ## PlusCal
 
 `everystate pcal` translates the PlusCal algorithm in a module with the output of the Java
@@ -303,6 +336,7 @@ everystate [options] SPEC[.tla]
   -json            one JSON result object
   -tool            TLC's machine-readable message framing
   -dump dot,actionlabels FILE   write the state graph
+  -dump projected:VAR FILE   write the state graph merged on the values of variable VAR (JSON)
   -workers N|auto  search with N threads
   -coverage N      print TLC's coverage statistics of the actions at the end of the check
   -store sqlite:FILE   keep the states in a SQLite database (a build with --features sqlite)
