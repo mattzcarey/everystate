@@ -3158,6 +3158,36 @@ impl Comp {
                 }
                 Box::new(move |cx, k| run(cx, k))
             }
+            E::Quant { forall: true, bounds, body } if primeless(n, &mut HashSet::new()) => {
+                let (b, inner) = match self.bounds(bounds, sc) {
+                    Some(x) => x,
+                    None => return fb_act(n, sc),
+                };
+                let body = self.act(body, &inner);
+                Box::new(move |cx, k| {
+                    // The enumerator takes \A as the conjunction of its body over the bindings, so the
+                    // rest of the action follows once for every way of satisfying them all (a disjunction
+                    // or \E in the body can be satisfied in several). A body that cannot assign leaves the
+                    // state as it was in each of them: count the ways, then go on that many times.
+                    let mut ways: u64 = 1;
+                    b.each(cx, true, &mut || {
+                        let mut m: u64 = 0;
+                        body(cx, &mut || {
+                            m += 1;
+                            Ok(())
+                        })?;
+                        ways = match ways.checked_mul(m) {
+                            Some(w) => w,
+                            None => return bail(),
+                        };
+                        Ok(ways == 0)
+                    })?;
+                    for _ in 0..ways {
+                        k()?;
+                    }
+                    Ok(())
+                })
+            }
             E::Quant { .. } => fb_act(n, sc),
             E::Case { arms, other } => {
                 let arms: Vec<(CE, AE)> = arms.iter().map(|(c, e)| (self.expr(c, sc), self.act_inner(e, sc))).collect();
@@ -3231,7 +3261,30 @@ impl Comp {
                     Res::Local => match lookup(sc, *name) {
                         // a bound variable or a constant: a plain condition
                         Found::Slot(_) | Found::Const(_) if args.is_empty() => self.guard(n, sc),
-                        // a parameter or a LET definition: the enumerator enters the expression it stands for
+                        // a LET definition: its body, inlined, as the enumerator enters it
+                        Found::Let(def_sc, head) => {
+                            let d = match &def_sc.k {
+                                ScK::Let { d, .. } => *d,
+                                _ => unreachable!(),
+                            };
+                            let id = d as *const DefNode as usize;
+                            if self.stack.contains(&id) || self.stack.len() > 40 {
+                                return fb_act(n, sc);
+                            }
+                            match self.bind_args(&d.params, args, head.clone(), sc) {
+                                Some((inner, clear)) => {
+                                    self.stack.push(id);
+                                    let b = self.act_inner(&d.body, &inner);
+                                    self.stack.pop();
+                                    Box::new(move |cx, k| {
+                                        run_pre(&clear, cx);
+                                        b(cx, k)
+                                    })
+                                }
+                                None => fb_act(n, sc),
+                            }
+                        }
+                        // a parameter: the enumerator enters the expression it stands for
                         _ => fb_act(n, sc),
                     },
                     Res::None => fb_act(n, sc),

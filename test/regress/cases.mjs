@@ -469,6 +469,10 @@ Prop == ${p}`) })),
   ...[['missed', 'x', 'Cached = 0'], ['false', 'x + 1', 'Cached = x + 1']].map(([k, e, inv]) => ({ name: 'tlccache-state-level-' + k, cfg: INV,
     tla: m('Cache', 'Naturals, TLCExt', `VARIABLE x\nCached == TLCCache(${e}, {})\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\nInv == ${inv}`) })),
   { name: 'tlccache-levels', file: 'TLCCache.tla', also: ['TLCCacheInner.tla'] },
+  // \A and LET operators inside an action, compiled: the rest of the action follows once per way of
+  // satisfying the body over all bindings, as in TLC
+  { name: 'action-forall', file: 'ActionForall.tla' },
+  { name: 'action-forall-violated', file: 'ActionForall.tla', cfg: 'SPECIFICATION Spec\nINVARIANT TypeOK Small\n' },
   // Operators of a LET as actions: Next is taken apart through them (L(1), L(2), the two parts of Op for
   // M, T), and the fairness conditions name the same actions through a LET of their own and directly
   ...['P1', 'P2', 'P3'].map(p => ({ name: 'let-operator-actions-' + p.toLowerCase(), cfg: `SPECIFICATION Spec\nPROPERTY ${p}\n`, tla: m('LetLive', 'Naturals', `VARIABLES x, y

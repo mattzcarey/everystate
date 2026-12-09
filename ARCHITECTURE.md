@@ -339,6 +339,16 @@ assigns which variable is decided once. Three rules keep it equal to the tree-wa
 A plan that falls back more than four times per evaluation over its first 512 evaluations is switched off
 (`Usage`). `EVERYSTATE_EVAL=tree` turns compilation off.
 
+An action is compiled as the enumerator walks it, and the number of times it reaches the end is the
+number of successors counted as generated, duplicates included, as in TLC. A LET operator applied in an
+action is inlined there as a definition is. `\A` in an action whose body cannot prime or assign is the
+conjunction of the body over the bindings for the enumerator (and for TLC), so the rest of the action
+follows once for each way of satisfying all of them: a disjunction or `\E` in the body may be satisfied
+in several ways. The compiled `\A` counts the ways for each binding by running the body with a
+continuation that only counts, and then goes on with the product of the counts; the body has assigned
+nothing, so each of those continuations is the same. Taken as a plain condition it would go on once
+and count fewer states generated (`test/regress/ActionForall.tla`).
+
 A definition that can reach itself cannot be inlined. Its body is compiled once, as a function with a
 frame of its own (`RecFn`, `rec_call`): a call takes a frame from a pool and leaves its arguments
 unevaluated, and a use of a parameter evaluates the argument in the caller's frame the first time and keeps
