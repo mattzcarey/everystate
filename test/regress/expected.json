@@ -1,4 +1,94 @@
 {
+ "enabled-substituted-value-can": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-value-fair": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-value-sfair": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-value-faira": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-value-out": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-outer-constant-can": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-outer-constant-fair": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-outer-constant-sfair": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-outer-constant-faira": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-outer-constant-out": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-implicit-can": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-implicit-fair": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-implicit-sfair": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-implicit-faira": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-implicit-out": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-stuttering": {
+  "exit": 13,
+  "generated": 2,
+  "distinct": 1
+ },
+ "enabled-substituted-nested-canj": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "enabled-substituted-nested-fairj": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
  "issue18-cardinality-of-nested-filter": {
   "exit": 12,
   "generated": 7,

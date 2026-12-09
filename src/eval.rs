@@ -1732,7 +1732,7 @@ impl Evaluator {
                     if c.env || c.base.is_some() {
                         let base = base_of(ctx);
                         if let Some(b) = self.env_lookup(&base, name) {
-                            if self.in_enabled.get() > 0 && self.prime_depth.get() > 0 && d.is_var && matches!(b, Value::Thunk(_)) {
+                            if self.in_enabled.get() > 0 && self.prime_depth.get() > 0 && d.is_var {
                                 let idx = self.as_var(n, ctx)?;
                                 if idx >= 0 {
                                     let v = self.cur.borrow().get(idx as usize);
@@ -3143,27 +3143,28 @@ impl Evaluator {
                 Res::Decl(d) if d.is_var => {
                     let base = base_of(&ctx);
                     if let Some(bh) = &base {
-                        match self.env_lookup(&base, name) {
-                            Some(Value::Thunk(lz)) => {
-                                if bh.name == self.enabled_mark {
-                                    // Like TLC's context cut-off: a variable of an instantiated module that is reached from
-                                    // inside an ENABLED evaluated in that module stands for itself, not for the expression
-                                    // substituted for it.
-                                    let mut sc = self.scratch.borrow_mut();
-                                    let key = d as *const Decl;
-                                    if let Some(x) = sc.iter().find(|x| x.0 == key) {
-                                        return Ok(x.1 as i64);
-                                    }
-                                    let si = self.nvars.get() + sc.len();
-                                    sc.push((key, si));
-                                    return Ok(si as i64);
+                        if let Some(b) = self.env_lookup(&base, name) {
+                            if bh.name == self.enabled_mark {
+                                // Like TLC's context cut-off: a variable of an instantiated module that is reached from
+                                // inside an ENABLED evaluated in that module stands for itself, not for the expression
+                                // substituted for it, also when that is a constant (issue 140).
+                                let mut sc = self.scratch.borrow_mut();
+                                let key = d as *const Decl;
+                                if let Some(x) = sc.iter().find(|x| x.0 == key) {
+                                    return Ok(x.1 as i64);
                                 }
-                                e = lz.e;
-                                ctx = lz.ctx.clone();
-                                continue;
+                                let si = self.nvars.get() + sc.len();
+                                sc.push((key, si));
+                                return Ok(si as i64);
                             }
-                            Some(_) => return Ok(-1),
-                            None => {}
+                            match b {
+                                Value::Thunk(lz) => {
+                                    e = lz.e;
+                                    ctx = lz.ctx.clone();
+                                    continue;
+                                }
+                                _ => return Ok(-1),
+                            }
                         }
                     }
                     return Ok(d.idx.get() as i64);

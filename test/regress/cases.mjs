@@ -201,6 +201,19 @@ export const cases = [
   { name: 'actions-of-an-instance-as-the-specification', file: 'Held.tla', cfg: 'SPECIFICATION Through\n', also: ['HeldInner.tla', 'HeldMid.tla'] },
   { name: 'actions-of-an-instance-without-a-name', file: 'HeldBare.tla', cfg: INV0, also: ['HeldInner.tla'] },
   { name: 'actions-of-instances-without-with', file: 'HeldSame.tla', cfg: INV0, also: ['HeldInner.tla'] },
+  // issue 140: a variable of an instantiated module for which a constant is substituted (a value, a
+  // constant of the outer module, or one of the same name) is itself inside the module's ENABLED, WF and SF;
+  // ENABLED around the instance's action sees the constant
+  ...Object.entries({ value: ['', 'WITH v <- 0, w <- x', ''], 'outer-constant': ['CONSTANT C\n', 'WITH v <- C, w <- 7', 'CONSTANT C = 0\n'], implicit: ['CONSTANTS v, w\n', '', 'CONSTANTS v = 0 w = 7\n'] })
+    .flatMap(([k, [decl, w, cc]]) => [['Can', 'INVARIANT'], ['Fair', 'PROPERTY'], ['SFair', 'PROPERTY'], ['FairA', 'PROPERTY'], ['Out', 'INVARIANT']].map(([p, kind]) => ({
+      name: `enabled-substituted-${k}-${p.toLowerCase()}`, also: ['EnabledSubst.tla'], cfg: `INIT Init\nNEXT Next\n${kind} P\n${cc}CHECK_DEADLOCK FALSE\n`,
+      tla: m('Subst', 'Naturals', `${decl}VARIABLE x\nI == INSTANCE EnabledSubst ${w}\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\nP == ${p === 'Out' ? '~ENABLED I!Step' : 'I!' + p}`) }))),
+  { name: 'enabled-substituted-stuttering', also: ['EnabledSubst.tla'], cfg: 'INIT Init\nNEXT Next\nPROPERTY P\n',
+    tla: m('Subst', 'Naturals', 'VARIABLE x\nI == INSTANCE EnabledSubst WITH v <- 0, w <- 0\nInit == x = 0\nNext == UNCHANGED x\nP == I!Fair') },
+  // the same through a second instance, which substitutes its own variable, itself replaced by a constant
+  ...[['CanJ', 'INVARIANT'], ['FairJ', 'PROPERTY']].map(([p, kind]) => ({ name: `enabled-substituted-nested-${p.toLowerCase()}`, also: ['EnabledSubst.tla', 'EnabledSubstMid.tla'],
+    cfg: `INIT Init\nNEXT Next\n${kind} P\nCHECK_DEADLOCK FALSE\n`,
+    tla: m('Subst', 'Naturals', `VARIABLE x\nI == INSTANCE EnabledSubstMid WITH a <- 0\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\nP == I!${p}`) })),
   ...[['label-not-found', 'F == lab:: 1', 'F!other'], ['label-without-bound-identifier', 'F == \\A i \\in {1} : lab:: i = 1', 'F!lab'], ['selector-of-missing-operand', 'F == <<1, 2>>', 'F!3']]
     .map(([n, def, e]) => ({ name: n, cfg: 'INIT Init\nNEXT Next\n', tla: m('T', 'Naturals', `VARIABLE b\n${def}\nInit == b = ${e}\nNext == UNCHANGED b`) })),
   // issue 59: `X <- [M]Def` where the specification reaches the standard module M only through another one

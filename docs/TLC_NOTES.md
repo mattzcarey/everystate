@@ -645,6 +645,17 @@ next-state with `EvalControl.Enabled`; differences:
   `"In computing ENABLED, TLC encountered a temporal formula (a ~> b).\n"`; temporal quantifiers and
   unbounded quantifiers likewise.
 - `enabledUnchanged`: variable unassigned => bind old value; assigned and different => warning + null.
+- ENABLED of an instantiated module's formula (read from the code, then run on the cases of
+  `test/regress/EnabledSubst.tla`): `OPCODE_enabled` puts a branch on the context (`Context.branch`,
+  `TI/Tool.java:2578-2583`). A primed variable is looked up with the cut-off (`getPrimedVar(.., true)`, and
+  `lookup(opNode, c, s0, EvalControl.isPrimed(control))` in `evalAppl`, :1916), which stops at the branch
+  (`tlc2/util/Context.java:123-143`): the substitutions of instances entered before the ENABLED are not
+  seen, whatever is substituted (an expression of the outer variables, a value, a constant), so the
+  instantiated module's variable is bound and read in the state ENABLED builds, by name
+  (`T/impl/Spec.java:450-466`). Unprimed, it is looked up without the cut-off and is what is
+  substituted. So with `INSTANCE M WITH v <- 0`, `ENABLED (v' = 1)` and `ENABLED <<v' = 1>>_v` hold, and
+  `WF_v(v' = 1)` of M is violated (the step itself is never taken: `0' = 1` is false). An instance entered
+  inside the ENABLED (`ENABLED I!Step`) is above the branch and its substitutions apply: `0' = 1`.
 
 ### 6.4 LazyValue caching (V/LazyValue.java)
 
