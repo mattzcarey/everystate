@@ -2157,7 +2157,6 @@ impl Comp {
                 if let (Some(idx), true) = (fvar, self.cache) {
                     // var[k]: for the step cache this reads one element of the variable
                     return Box::new(move |cx| {
-                        let fv = cx.cur.get(idx);
                         let arg = if args.len() == 1 {
                             args[0](cx)?
                         } else {
@@ -2167,7 +2166,12 @@ impl Comp {
                             }
                             Value::Tuple(TupleV::rc(t))
                         };
-                        let v = cx.ev.apply_fcn(&fv, &arg, Some(n))?;
+                        // (applied where the state has it: a function of the state is a plain value, which
+                        // applying does not evaluate anything in)
+                        let v = cx.cur.with(|vs| match vs.get(idx) {
+                            Some(fv @ (Value::Tuple(_) | Value::Record(_) | Value::Fcn(_))) => cx.ev.apply_fcn(fv, &arg, Some(n)),
+                            _ => cx.ev.apply_fcn(&cx.cur.get(idx), &arg, Some(n)),
+                        })?;
                         if cx.rec_on.get() {
                             cx.rec.borrow_mut().reads.push((Loc::Elem(idx as u32, arg), v.clone()));
                         }
@@ -2196,25 +2200,38 @@ impl Comp {
                 })
             }
             E::Dot { e, field } => {
-                let e = self.expr(e, sc);
                 let field = *field;
                 // where the field was in the record read here last: mostly the same place again, and
                 // looking there first saves the scan of the names, which costs when a record has many
                 let at = Cell::new(0usize);
-                Box::new(move |cx| match e(cx)? {
-                    Value::Record(rec) => {
-                        let i = at.get();
-                        if rec.names.get(i) == Some(&field) {
-                            return Ok(rec.vals[i].clone());
-                        }
-                        match rec.names.iter().position(|n| *n == field) {
-                            Some(i) => {
-                                at.set(i);
-                                Ok(rec.vals[i].clone())
-                            }
-                            None => bail(),
-                        }
+                let get = move |rec: &RecordV| {
+                    let i = at.get();
+                    if rec.names.get(i) == Some(&field) {
+                        return Ok(rec.vals[i].clone());
                     }
+                    match rec.names.iter().position(|n| *n == field) {
+                        Some(i) => {
+                            at.set(i);
+                            Ok(rec.vals[i].clone())
+                        }
+                        None => bail(),
+                    }
+                };
+                if let E::App { name, args, r, .. } = &e.e {
+                    if let (Res::Local, true, Found::Slot(slot)) = (r.get(), args.is_empty(), lookup(sc, *name)) {
+                        // `m.f` with `m` bound here (`\E m \in msgs : m.type = ...`): the field is read
+                        // where the record is, without a copy of the record to drop again
+                        return Box::new(move |cx| {
+                            cx.f.with(|vs| match vs.get(slot) {
+                                Some(Value::Record(rec)) => get(rec),
+                                _ => bail(),
+                            })
+                        });
+                    }
+                }
+                let e = self.expr(e, sc);
+                Box::new(move |cx| match e(cx)? {
+                    Value::Record(rec) => get(&rec),
                     _ => bail(),
                 })
             }
@@ -2613,7 +2630,11 @@ impl Comp {
                     // x \in var: for the step cache this reads whether one value is in the variable
                     return Box::new(move |cx| {
                         let x = x(cx)?;
-                        let r = as_set(cx.cur.get(idx))?.contains(&x)?;
+                        // (an explicit set is searched where the state has it)
+                        let r = cx.cur.with(|vs| match vs.get(idx) {
+                            Some(Value::Set(s)) if matches!(s.k, SetK::Enum(_)) => s.contains(&x),
+                            _ => as_set(cx.cur.get(idx))?.contains(&x),
+                        })?;
                         if cx.rec_on.get() {
                             cx.rec.borrow_mut().reads.push((Loc::Member(idx as u32, x), Value::Bool(r)));
                         }

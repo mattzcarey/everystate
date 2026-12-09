@@ -473,6 +473,16 @@ Prop == ${p}`) })),
   // satisfying the body over all bindings, as in TLC
   { name: 'action-forall', file: 'ActionForall.tla' },
   { name: 'action-forall-violated', file: 'ActionForall.tla', cfg: 'SPECIFICATION Spec\nINVARIANT TypeOK Small\n' },
+  // `x \in SUBSET S` and `x \subseteq S` in an invariant, remembered by element in a search on ids: an
+  // element outside S that comes late is found, and a conjunct whose S reads a variable is not remembered
+  { name: 'subset-memo', file: 'SubsetMemo.tla' },
+  { name: 'subset-memo-violated', file: 'SubsetMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTANT Bad = 4\nINVARIANT TypeOK\n' },
+  { name: 'subset-memo-reads-variable', file: 'SubsetMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTANT Bad = 3\nINVARIANT TypeOK Bounded\n' },
+  // (S reads x itself: its elements were all in S once, the set of three of them is not)
+  { name: 'subset-memo-reads-itself', cfg: INV0, tla: m('SubsetSelf', 'Naturals, FiniteSets', `VARIABLE msgs
+Init == msgs = {}
+Next == \\E v \\in 0..3 : msgs' = msgs \\cup {v}
+Inv == msgs \\subseteq {v \\in 0..3 : Cardinality(msgs) < 3}`) },
   // Operators of a LET as actions: Next is taken apart through them (L(1), L(2), the two parts of Op for
   // M, T), and the fairness conditions name the same actions through a LET of their own and directly
   ...['P1', 'P2', 'P3'].map(p => ({ name: 'let-operator-actions-' + p.toLowerCase(), cfg: `SPECIFICATION Spec\nPROPERTY ${p}\n`, tla: m('LetLive', 'Naturals', `VARIABLES x, y

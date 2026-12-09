@@ -3008,5 +3008,25 @@
   "exit": 12,
   "generated": 102,
   "distinct": 16
+ },
+ "subset-memo": {
+  "exit": 0,
+  "generated": 565249,
+  "distinct": 40960
+ },
+ "subset-memo-violated": {
+  "exit": 12,
+  "generated": 22084,
+  "distinct": 3958
+ },
+ "subset-memo-reads-variable": {
+  "exit": 12,
+  "generated": 855,
+  "distinct": 355
+ },
+ "subset-memo-reads-itself": {
+  "exit": 12,
+  "generated": 24,
+  "distinct": 12
  }
 }

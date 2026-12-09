@@ -131,6 +131,13 @@ pub(crate) struct StepMemo {
     total: (u64, u64),
     /// (EVERYSTATE_EVAL_STATS: a conjunct of an invariant: the steps that changed nothing it reads)
     same: u64,
+    /// A conjunct `x \in SUBSET S` or `x \subseteq S`, with `x` a variable and `S` a set that reads no
+    /// variable: the variable, and whether some state was found to satisfy it. Such a conjunct holds
+    /// when every element of `x` is in `S`, so it is remembered by element: `holds` has the ids of the
+    /// elements met in a state that satisfied it, one per key. A set that grows by one element at a
+    /// time (the messages sent so far) has a new id in every state, but its elements recur. `quiet`
+    /// has the ids of whole sets that satisfied it, asked first (a set of a few values recurs too).
+    each: Option<(u32, bool)>,
 }
 impl StepMemo {
     /// The combinations remembered for all the action properties of a model, in each of the two sets:
@@ -156,7 +163,7 @@ impl StepMemo {
         Some(Self::new(sub, cur, nxt, props))
     }
     fn new(sub: Vec<u32>, cur: Vec<u32>, nxt: Vec<u32>, props: usize) -> StepMemo {
-        StepMemo { sub, cur, nxt, max: (Self::ROOM / props.max(1)).max(1 << 10), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0 }
+        StepMemo { sub, cur, nxt, max: (Self::ROOM / props.max(1)).max(1 << 10), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0, each: None }
     }
     /// For a predicate on one state (a conjunct of an invariant), asked about the state a step leads
     /// to. None as for `of`. `props`: how many such predicates the model has.
@@ -165,8 +172,29 @@ impl StepMemo {
         if !r.expr(e, false, ctx) || r.out[1].contains(&true) {
             return None;
         }
-        let reads = r.out[0].iter().enumerate().filter(|x| *x.1).map(|x| x.0 as u32).collect();
-        Some(Self::new(vec![], vec![], reads, props))
+        let reads: Vec<u32> = r.out[0].iter().enumerate().filter(|x| *x.1).map(|x| x.0 as u32).collect();
+        let each = match &e.e {
+            E::Op(K::In, a) => match &a[1].e {
+                E::Op(K::Powerset, s) => Some((&a[0], &s[0])),
+                _ => None,
+            },
+            E::Op(K::Subseteq, a) => Some((&a[0], &a[1])),
+            _ => None,
+        }
+        .and_then(|(x, set)| {
+            // `x` a variable as it is (no substitution of an instance), `S` the same in every state
+            let E::App { name, args, r: res, .. } = &x.e else { return None };
+            let Res::Decl(d) = res.get() else { return None };
+            if !d.is_var || !args.is_empty() || ev.env_lookup(&base_of(ctx), *name).is_some() {
+                return None;
+            }
+            let k = u32::try_from(d.idx.get()).ok()?;
+            let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
+            (r.expr(set, false, ctx) && !r.out.iter().flatten().any(|&b| b) && reads == [k]).then_some((k, false))
+        });
+        let mut m = Self::new(vec![], vec![], reads, props);
+        m.each = each;
+        Some(m)
     }
     /// `known` for a predicate on one state (`of_state`), in the state with ids `row` that a step from
     /// the state with ids `cur` leads to (None: an initial state). The state the step comes from
@@ -177,7 +205,44 @@ impl StepMemo {
             self.same += 1;
             return true;
         }
+        if self.each.is_some() {
+            return self.known_each(row);
+        }
         self.known(&[], row)
+    }
+    /// `known_after` for a conjunct remembered by element (`each`): every element of the set has an id
+    /// in `holds`. (Not before a state satisfied the conjunct: an empty set would be known without `S`
+    /// ever evaluated.)
+    #[inline(never)]
+    fn known_each(&mut self, row: &[Id]) -> bool {
+        self.keyed = false;
+        let Some((k, held)) = self.each else { return false };
+        if self.pause > 0 {
+            self.pause -= 1;
+            return false;
+        }
+        let x = row[k as usize];
+        if x >= NOT_INTERNED {
+            return false;
+        }
+        let yes = held
+            && (self.quiet.contains(&[x])
+                || match crate::hashcons::value(x) {
+                    Value::Set(s) => match &s.k {
+                        crate::value::SetK::Enum(es) => es.iter().all(|e| crate::hashcons::id(e).is_some_and(|i| self.holds.contains(&[i]))),
+                        _ => false,
+                    },
+                    _ => false,
+                } && {
+                    if self.quiet.len() < self.max {
+                        self.quiet.insert(&[x]);
+                    }
+                    true
+                });
+        // (nothing to note about a set known to satisfy it, should the invariant be evaluated all the same)
+        self.keyed = !yes;
+        self.count(yes);
+        yes
     }
     /// (of a conjunct of an invariant) It reads a variable that `row` holds as a value, without an id.
     pub(crate) fn reads_value(&self, row: &[Id]) -> bool {
@@ -208,6 +273,12 @@ impl StepMemo {
             yes = self.quiet.contains(&self.key);
             self.key.truncate(n);
         }
+        self.count(yes);
+        yes
+    }
+    /// One more state or step asked about; every `WINDOW` of them, whether the memo pays.
+    #[inline]
+    fn count(&mut self, yes: bool) {
         self.asked += 1;
         self.hits += yes as u32;
         if self.asked == Self::WINDOW {
@@ -221,12 +292,36 @@ impl StepMemo {
             self.total = (self.total.0 + self.asked as u64, self.total.1 + self.hits as u64);
             (self.asked, self.hits) = (0, 0);
         }
-        yes
+    }
+    /// `note` for a conjunct remembered by element (`each`) that held: the set and each of its elements.
+    #[inline(never)]
+    fn note_each(&mut self, row: &[Id]) {
+        let Some((k, _)) = self.each else { return };
+        if let Value::Set(s) = crate::hashcons::value(row[k as usize]) {
+            if let crate::value::SetK::Enum(es) = &s.k {
+                if self.quiet.len() < self.max {
+                    self.quiet.insert(&[row[k as usize]]);
+                }
+                for e in es.iter() {
+                    match crate::hashcons::id(e) {
+                        Some(i) if self.holds.len() < self.max => self.holds.insert(&[i]),
+                        _ => {}
+                    }
+                }
+                self.each = Some((k, true));
+            }
+        }
     }
     /// The step `known` was last asked about satisfies the property: with `A` true (`a`), or with `A`
     /// false and `v` the same in both states.
     pub(crate) fn note(&mut self, a: bool, cur: &[Id], row: &[Id]) {
         if !self.keyed || self.pause > 0 {
+            return;
+        }
+        if self.each.is_some() {
+            if a {
+                self.note_each(row);
+            }
             return;
         }
         if a {

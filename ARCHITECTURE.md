@@ -374,7 +374,10 @@ The value of a closed constant `LET` definition is asked of the tree-walker once
 
 A compiled field read `r.f` remembers where `f` was in the record it read last and looks there first; the
 names are scanned only when a record with other fields comes by. (A binary search over the sorted names
-measured slower than the scan for records of up to 32 fields.)
+measured slower than the scan for records of up to 32 fields.) A field of a bound variable (`m.type` in
+`\E m \in msgs : ...`), a variable applied to an argument (`rmState[rm]`) and `x \in var` with an explicit
+set read the value where the frame or the state holds it, instead of taking a copy to drop again: the
+increment and decrement of its count were a tenth of PaxosCommit's time.
 
 The search evaluates the invariants of a new state, an initial state too, with
 `Checker::broken_invariant` only: in the order of the configuration, up to the first that does not hold
@@ -498,6 +501,15 @@ looks at: no values are built for it. Otherwise the invariants with a conjunct t
 are evaluated whole, as before, by the code that reports a violation (`Checker::broken_invariant`),
 and the conjuncts are noted when they hold. A conjunct whose reads cannot be told, or that may not give the same every time,
 keeps its invariant evaluated on every new state. Initial states are evaluated.
+A conjunct `x \in SUBSET S` or `x \subseteq S`, with `x` a variable and `S` a set that reads no
+variable (`msgs \in SUBSET Message`), is remembered by element instead (`StepMemo::each`): a set of
+messages sent so far has a new id in nearly every state, its elements do not. It is known in a state
+where every element of `x` has an id that was an element of `x` in a state where the conjunct held,
+and not before one such state (an empty `x` would be known without `S` ever evaluated). The ids of
+whole sets found so are kept too and asked first: a set of a few values (`prepared \subseteq
+Participants`) recurs, and one lookup costs less than one per element. PaxosCommit
+(1,321,761 states): the conjunct was known in 0.1 % of the new states and is in nearly all now, so
+PCTypeOK is evaluated in about 4 % of them; 46.6 s to 44.0 s of processor time with one worker.
 
 **5. Parallel search (`par.rs`).** Each worker thread builds its own model and evaluator. A level of the
 search is cut into chunks; workers expand states exactly as the sequential loop does (`expand` mirrors the
