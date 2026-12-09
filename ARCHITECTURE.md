@@ -656,6 +656,11 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
   no second pass. `CheckResult.exit` carries the status to `cli::exit_of`.
 - **Initial states.** TLC goes through them a second time as well, and there the error always comes
   again: 75, and the state is printed after "While working on the initial state:" (`init_failed`).
+- **`<<A>>_v` of a property** (written so, also behind LETs; not behind an operator's name, which
+  TLC takes as one action) is TLC's action with a subscript: `v` is evaluated first and `A` only on
+  a step that changes it, for WF and SF too (`eval_angle`). TLC evaluates it on every step it finds,
+  where the check asks only on the steps it needs, so after a check every such atom of a property is
+  evaluated on every step of the graph (`angle_steps`), and an error there is found as below.
 - **A predicate of a temporal property** is evaluated by TLC while it searches, when a state has
   been expanded. The check of the recorded graph meets the error later, so
   `Liveness::first_failure` finds the state TLC would have stopped at and `Checker::live_failed`

@@ -267,6 +267,19 @@ impl<'a, 'b> Liveness<'a, 'b> {
         };
         Rc::new(LE::Atom { id, lvl: (l.max(1)) as u8 })
     }
+    fn angle_atom(&mut self, e: N, act: N, v: N, ctx: &C) -> L {
+        let key = (e as *const Node as usize, ctx.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize));
+        let id = match self.atom_ids.get(&key) {
+            Some(id) => *id,
+            None => {
+                let id = self.atoms.len();
+                self.atom_ids.insert(key, id);
+                self.atoms.push(Atom { kind: AtomKind::Angle(act, v), ctx: ctx.clone() });
+                id
+            }
+        };
+        Rc::new(LE::Atom { id, lvl: 2 })
+    }
     fn fresh_atom(&mut self, kind: AtomKind, ctx: &C, l: u8) -> L {
         let id = self.atoms.len();
         self.atoms.push(Atom { kind, ctx: ctx.clone() });
@@ -306,6 +319,19 @@ impl<'a, 'b> Liveness<'a, 'b> {
             return Ok(self.atom(e, ctx, 1));
         }
         if l <= 2 {
+            if l == 2 {
+                // `<<A>>_v`, also behind LETs, is TLC's LNAction with a subscript: a stuttering step is
+                // not a step of it, and A is not evaluated there (not so behind an operator's name,
+                // which TLC takes as one action)
+                let (mut x, mut c) = (e, ctx.clone());
+                while let E::Let { defs, body } = &x.e {
+                    c = ev.bind_let(defs, &c);
+                    x = body;
+                }
+                if let E::Op(K::AngleAct, a) = &x.e {
+                    return Ok(self.angle_atom(x, &a[0], &a[1], &c));
+                }
+            }
             return Ok(self.atom(e, ctx, l));
         }
         match &e.e {
@@ -840,6 +866,42 @@ impl<'a, 'b> Liveness<'a, 'b> {
             }
         }
         None
+    }
+
+    /// TLC evaluates `<<A>>_v` of a property on every step it finds, and A on every step that changes
+    /// v; the check asks only on the steps it needs, so it may not meet an error that TLC meets. The
+    /// atoms of a property (not those of WF and SF, which come in pairs with their ENABLED) are
+    /// therefore evaluated on every step, and the first error is the check's.
+    fn angle_steps(&mut self, groups: &[Group]) -> R<()> {
+        fn collect(x: &LE, atoms: &[Atom], out: &mut Vec<usize>) {
+            match x {
+                LE::Atom { id, .. } => {
+                    if let AtomKind::Angle(a, v) = &atoms[*id].kind {
+                        let paired = id.checked_sub(1).is_some_and(|en| matches!(&atoms[en].kind, AtomKind::EnabledAngle(a1, v1) if std::ptr::eq(*a1, *a) && std::ptr::eq(*v1, *v)));
+                        if !paired && !out.contains(id) {
+                            out.push(*id);
+                        }
+                    }
+                }
+                LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => collect(a, atoms, out),
+                LE::And(xs, _) | LE::Or(xs, _) => xs.iter().for_each(|y| collect(y, atoms, out)),
+                LE::Bool(_) => {}
+            }
+        }
+        let mut ids = vec![];
+        for p in groups.iter().flat_map(|g| &g.pems) {
+            for x in p.ae_action.iter().chain(&p.ea) {
+                collect(x, &self.atoms, &mut ids);
+            }
+        }
+        for s in 0..self.s {
+            for e in self.e_start[s]..self.e_start[s + 1] {
+                for &id in &ids {
+                    self.eval_le(&LE::Atom { id, lvl: 2 }, s, e as i64)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn has_action(&self, x: &LE) -> bool {
@@ -4128,6 +4190,11 @@ impl PreparedLiveness {
                     found = r;
                     break;
                 }
+            }
+        }
+        if searched && found.is_ok() {
+            if let Err(e) = live.angle_steps(&self.groups) {
+                found = Err(e);
             }
         }
         if searched && matches!(&found, Err(e) if evaluation_failed(e)) {

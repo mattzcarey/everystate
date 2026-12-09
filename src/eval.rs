@@ -3063,9 +3063,10 @@ impl Evaluator {
             })
         })
     }
-    /// <<A>>_v as a predicate on a pair of states.
+    /// <<A>>_v as a predicate on a pair of states in a temporal formula: `v` first, and `A` only on a
+    /// step that changes it (TLC's LNAction.eval; an expression `<<A>>_v` evaluates `A` first).
     pub fn eval_angle(&self, a: N, v: N, ctx: &C) -> R<bool> {
-        Ok(self.eval_bool(a, ctx)? && !self.unchanged_val(v, ctx)?)
+        Ok(!self.unchanged_val(v, ctx)? && self.eval_bool(a, ctx)?)
     }
     #[allow(clippy::type_complexity)]
     fn enabled_by(&self, ctx: &C, run: &mut dyn FnMut(&C, &mut dyn FnMut() -> R<()>) -> R<()>) -> R<bool> {

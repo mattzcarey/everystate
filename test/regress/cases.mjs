@@ -425,6 +425,18 @@ Next == x < 3 /\\ x' = x + 1`) })),
   // way to a violation
   { name: 'worker-values-come-back', file: 'Returns.tla' },
   { name: 'worker-values-come-back-violated', file: 'Returns.tla', cfg: 'SPECIFICATION Spec\nINVARIANT Inv\nPROPERTY Grows Twice\nCHECK_DEADLOCK FALSE\n' },
+  // <<A>>_v in a temporal property (FuzzTLA AngleStutter): TLC evaluates v first and A only on a step that
+  // changes v, on every step it finds
+  ...Object.entries({
+    stutter: '<>~<>(<<CASE b -> FALSE>>_b)',
+    'stutter-violated': '[]<>(<<CASE b -> FALSE>>_b)', 'stutter-head': '<>~<>(<<Head(<<>>) = x>>_b)',
+    'stutter-head-violated': '[]<>(<<Head(<<>>) = x>>_b)', 'changing-subscript': '<>~<>(<<CASE b -> FALSE>>_x)',
+    'transient-step': "<>~<>(<<CASE x' = x -> FALSE [] x' = 2 -> FALSE>>_x)",
+  }).map(([n, p]) => ({ name: 'angle-' + n, cfg: 'SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n', tla: m('T', 'Integers, Sequences', `VARIABLES x, b
+Init == x = 0 /\\ b \\in BOOLEAN
+Next == x < 2 /\\ x' = x + 1 /\\ b' = FALSE
+Spec == Init /\\ [][Next]_<<x, b>>
+Prop == ${p}`) })),
   // Values of several kinds: every answer TLC gives in one invariant, and one case for each refusal
   { name: 'mixed-answers', cfg: MIXED_CFG, tla: MIXED(MIXED_ANSWERS.map(e => `/\\ (${e})`).join('\n       ')) },
   ...MIXED_REFUSALS.map((e, i) => ({ name: 'mixed-refusal-' + (i + 1), cfg: MIXED_CFG, tla: MIXED('x < 1 \\/ ' + e) })),

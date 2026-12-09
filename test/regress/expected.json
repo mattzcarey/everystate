@@ -2294,6 +2294,36 @@
   "generated": 146,
   "distinct": 88
  },
+ "angle-stutter": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 4
+ },
+ "angle-stutter-violated": {
+  "exit": 13,
+  "generated": 5,
+  "distinct": 4
+ },
+ "angle-stutter-head": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 3
+ },
+ "angle-stutter-head-violated": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 3
+ },
+ "angle-changing-subscript": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "angle-transient-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
  "mixed-answers": {
   "exit": 0,
   "generated": 3,
