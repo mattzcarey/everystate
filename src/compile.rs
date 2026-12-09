@@ -2616,6 +2616,26 @@ impl Comp {
                 if let E::Op(K::SetEnum, e) = &a[1].e {
                     // x \in {e1, ..., en}: the set is not built (as the tree-walker)
                     let ces: Vec<CE> = e.iter().map(|y| self.expr(y, sc)).collect();
+                    if e.iter().all(|y| matches!(y.e, E::Str(..) | E::Num(_) | E::Bool(_))) {
+                        // literals only (pc[i] \in {"a", "b"}): their values are the same at every
+                        // evaluation, so they are kept from the first, which made them in the order the
+                        // tree-walker does
+                        let kept: OnceCell<Vec<Value>> = OnceCell::new();
+                        return Box::new(move |cx| {
+                            let x = x(cx)?;
+                            let es = match kept.get() {
+                                Some(es) => es,
+                                None => {
+                                    let mut es = Vec::with_capacity(ces.len());
+                                    for c in &ces {
+                                        es.push(c(cx)?);
+                                    }
+                                    kept.get_or_init(|| es)
+                                }
+                            };
+                            Ok(Value::Bool(in_as_made(es, &x)? == want))
+                        });
+                    }
                     return Box::new(move |cx| {
                         let x = x(cx)?;
                         let mut es = Vec::with_capacity(ces.len());
@@ -2770,6 +2790,19 @@ impl Comp {
                     }
                     Ok(Value::Set(Rc::new(SetV::new(SetK::Cross(sets)))))
                 })
+            }
+            // [S -> T] and SUBSET S stay symbolic, as in the tree-walker (`x \in [S -> T]` in a TypeOK
+            // asks membership of them without building them)
+            K::FnSet => {
+                let (s, t) = (self.expr(&a[0], sc), self.expr(&a[1], sc));
+                Box::new(move |cx| {
+                    let s = as_set(s(cx)?)?;
+                    Ok(Value::Set(Rc::new(SetV::new(SetK::FcnSet(s, as_set(t(cx)?)?)))))
+                })
+            }
+            K::Powerset => {
+                let s = self.expr(&a[0], sc);
+                Box::new(move |cx| Ok(Value::Set(Rc::new(SetV::new(SetK::Subset(as_set(s(cx)?)?))))))
             }
             K::Domain => {
                 if !self.operand_ok(&a[0], sc) {
@@ -4048,6 +4081,8 @@ pub struct Plans {
     pub invariants: Vec<Option<PredPlan>>,
     /// the state constraints (CONSTRAINT), compiled as the invariants are
     pub constraints: Vec<Option<PredPlan>>,
+    /// parts of the initial predicate
+    pub inits: Rc<InitPlans>,
     pub n: Counters,
     blank: StateRef,
     /// the step cache, when it is on
@@ -4056,6 +4091,18 @@ pub struct Plans {
     rec: RefCell<Rec>,
     units: Vec<Rc<UnitStat>>,
     cache_always: bool,
+    meas: Meas,
+}
+
+/// The plans of parts of the initial predicate, by node (`run_init`). They are kept apart, with what
+/// running them needs, so that the enumeration can hold them while the checker it calls changes
+/// (`Checker::compute_init`); behind an `Rc` in the checker, `Plans` would cost the search a load.
+pub struct InitPlans {
+    list: Vec<(usize, PredPlan)>,
+    pub n: Counters,
+    blank: StateRef,
+    rec_on: Cell<bool>,
+    rec: RefCell<Rec>,
     meas: Meas,
 }
 
@@ -4088,6 +4135,21 @@ fn named_def(p: &crate::model::Pred) -> Option<usize> {
             }
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// The body that `Evaluator::expand_app` gives a definition without parameters in no context, when it
+/// is in no context either: one that is not built in and not instantiated.
+pub(crate) fn init_body(r: Res) -> Option<N> {
+    match r {
+        Res::Def(d) => {
+            let d = d.over.get().unwrap_or(d);
+            if d.builtin.get().is_some() || d.inst.is_some() || !d.params.is_empty() {
+                return None;
+            }
+            d.body.get()
+        }
         _ => None,
     }
 }
@@ -4162,10 +4224,39 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     }
     // (a constraint is evaluated in every generated state: no invariant is known to hold there)
     let constraints = model.constraints.iter().map(|p| pred(p, &[])).collect();
+    // The parts of the initial predicate that the enumeration may meet once every variable has a value
+    // and evaluates then as a predicate (`Checker::each_init`): the predicates, the conjuncts of a
+    // conjunction and the bodies of definitions without parameters, in no context.
+    let mut inits: Vec<(usize, PredPlan)> = vec![];
+    fn parts(e: N, out: &mut Vec<N>) {
+        if out.len() > 64 || out.iter().any(|x| std::ptr::eq(*x, e)) {
+            return;
+        }
+        out.push(e);
+        match &e.e {
+            E::Op(K::And, a) => a.iter().for_each(|x| parts(x, out)),
+            E::App { args, r, .. } if args.is_empty() => {
+                if let Some(b) = init_body(r.get()) {
+                    parts(b, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut nodes = vec![];
+    for p in model.inits.iter().filter(|p| p.ctx.is_none()) {
+        parts(p.e, &mut nodes);
+    }
+    for e in nodes {
+        if let Some(plan) = pred(&crate::model::Pred { name: String::new(), e, ctx: None }, &[]) {
+            inits.push((e as *const Node as usize, plan));
+        }
+    }
     Plans {
         actions,
         invariants,
         constraints,
+        inits: Rc::new(InitPlans { list: inits, n: Counters::default(), blank: StateData::blank(model.vars.len()), rec_on: Cell::new(false), rec: RefCell::new(Rec::default()), meas: Meas::new() }),
         n: Counters::default(),
         blank: StateData::blank(model.vars.len()),
         cache: if with_cache { Some(RefCell::new(Table::new(cache_budget()))) } else { None },
@@ -4174,6 +4265,41 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         units,
         cache_always: matches!(std::env::var("EVERYSTATE_STEP_CACHE").as_deref(), Ok("always")),
         meas: Meas::new(),
+    }
+}
+
+/// The value of predicate plan `p` run in `cx`, counted in `n`; None for the tree-walker to decide.
+fn pred_value(p: &PredPlan, cx: &Cx, n: &Counters) -> Option<bool> {
+    let f0 = n.fallbacks.get();
+    let r = (p.run)(cx);
+    p.use_.note(n.fallbacks.get() - f0);
+    match r {
+        Ok(Value::Bool(b)) => {
+            n.compiled.set(n.compiled.get() + 1);
+            Some(b)
+        }
+        _ => {
+            n.redone.set(n.redone.get() + 1);
+            None
+        }
+    }
+}
+
+impl InitPlans {
+    /// The value of `e`, a part of the initial predicate in no context, in the complete state `s`; None
+    /// for the tree-walker to decide (no plan for it, or the plan failed).
+    pub fn run_init(&self, ev: &Evaluator, e: N, s: &StateData, nv: usize) -> Option<bool> {
+        let key = e as *const Node as usize;
+        let p = &self.list.iter().find(|(k, _)| *k == key)?.1;
+        if p.use_.off.get() {
+            return None;
+        }
+        let cx = Cx { ev, f: &p.frame, cur: s, nxt: &self.blank, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: false, meas: &self.meas, cur_ids: &[], out: None, vals: None, fpx: None, call: None };
+        pred_value(p, &cx, &self.n)
+    }
+    /// Whether some part of the initial predicate has a plan.
+    pub fn has_inits(&self) -> bool {
+        !self.list.is_empty()
     }
 }
 
@@ -4261,20 +4387,11 @@ impl Plans {
                 return None;
             }
         };
+        self.run_pred_on(p, ev, s, nv)
+    }
+    fn run_pred_on(&self, p: &PredPlan, ev: &Evaluator, s: &StateData, nv: usize) -> Option<bool> {
         let cx = Cx { ev, f: &p.frame, cur: s, nxt: &self.blank, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: self.cache_always, meas: &self.meas, cur_ids: &[], out: None, vals: None, fpx: None, call: None };
-        let f0 = self.n.fallbacks.get();
-        let r = (p.run)(&cx);
-        p.use_.note(self.n.fallbacks.get() - f0);
-        match r {
-            Ok(Value::Bool(b)) => {
-                self.n.compiled.set(self.n.compiled.get() + 1);
-                Some(b)
-            }
-            _ => {
-                self.n.redone.set(self.n.redone.get() + 1);
-                None
-            }
-        }
+        pred_value(p, &cx, &self.n)
     }
     /// Whether the step cache is on (it needs the ids of the current state).
     #[inline]
@@ -4340,7 +4457,7 @@ impl Plans {
         self.meas.tick();
     }
     pub fn report(&self) -> String {
-        let c = &self.n;
+        let (c, i) = (&self.n, &self.inits.n);
         let mut cache = String::new();
         if let Some(t) = &self.cache {
             let t = t.borrow();
@@ -4387,10 +4504,10 @@ impl Plans {
             self.actions.len(),
             self.invariants.iter().filter(|a| a.is_some()).count(),
             self.invariants.len(),
-            c.compiled.get(),
+            c.compiled.get() + i.compiled.get(),
             c.uncompiled.get(),
-            c.redone.get(),
-            c.fallbacks.get()
+            c.redone.get() + i.redone.get(),
+            c.fallbacks.get() + i.fallbacks.get()
         )
     }
 }

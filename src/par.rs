@@ -413,6 +413,9 @@ struct ChunkOut {
     /// its successors end (`ChunkOut::acts_of`)
     acts: Vec<u32>,
     acts_end: Vec<u32>,
+    /// a block of the enumeration of the initial states (`enumerate_init`): where the encoding of each
+    /// state found ends in `bytes`
+    cands: Vec<u32>,
 }
 impl ChunkOut {
     /// `-coverage`: notes the actions of the successors of the state that has just been expanded.
@@ -483,6 +486,9 @@ struct Job {
     /// smallest position at which a worker stopped; states behind it are not expanded
     stop: AtomicUsize,
     fps: Arc<FpSet>,
+    /// the enumeration of the initial states, shared out among this many workers (`enumerate_init`);
+    /// 0 for a level
+    parts: usize,
 }
 enum ToWorker {
     Level(Arc<Job>),
@@ -714,6 +720,14 @@ fn worker_main(factory: Arc<dyn Fn() -> R<Model> + Send + Sync>, flags: Flags, r
             _ => break,
         };
         ck.adopt(&job.verdicts);
+        if job.parts > 0 {
+            let sent = enumerate_init(&ck, &job, &tx);
+            drop(job);
+            if !sent || tx.send(FromWorker::Done).is_err() {
+                return;
+            }
+            continue;
+        }
         // fingerprints this worker has met in this level
         let mut local = FpSet::with_capacity(1 << 10);
         let t_job = std::time::Instant::now();
@@ -726,7 +740,7 @@ fn worker_main(factory: Arc<dyn Fn() -> R<Model> + Send + Sync>, flags: Flags, r
                     break;
                 }
                 let end = (start + job.chunk).min(n);
-                let mut out = ChunkOut { start, done: 0, event: None, src: Vec::with_capacity(end - start), ent: vec![], bytes: vec![], by_group: if idmode { vec![vec![]; CLAIM_GROUPS] } else { vec![] }, nums: vec![], live: vec![], aux: vec![], slive: vec![], acts: vec![], acts_end: vec![] };
+                let mut out = ChunkOut { start, done: 0, event: None, src: Vec::with_capacity(end - start), ent: vec![], bytes: vec![], by_group: if idmode { vec![vec![]; CLAIM_GROUPS] } else { vec![] }, nums: vec![], live: vec![], aux: vec![], slive: vec![], acts: vec![], acts_end: vec![], cands: vec![] };
                 for i in start..end {
                     if i > job.stop.load(Ordering::Relaxed) {
                         break;
@@ -1190,6 +1204,90 @@ fn expand_init(ck: &Checker, s: &StateRef, local: &mut FpSet, out: &mut ChunkOut
     None
 }
 
+/// Leaves per block of the enumeration of the initial states that is shared out (`enumerate_init`),
+/// unless EVERYSTATE_PAR_CHUNK says otherwise.
+const INIT_BLOCK: usize = 1024;
+
+/// A worker's part of the enumeration of the initial states (`Par::init_enum`). Every worker goes
+/// through the enumeration up to its leaves (`checker::Leaves`), and on with those of every `parts`th
+/// block of `job.chunk` leaves, starting with the block of its number. For each block it reports the
+/// states found, their encodings, and what `expand_init` finds of each; anything that stops it stops the
+/// others too. False when the main thread has gone.
+fn enumerate_init(ck: &Checker, job: &Job, tx: &Sender<FromWorker>) -> bool {
+    let w = job.next.fetch_add(1, Ordering::Relaxed) as u64;
+    let (parts, block, nvars) = (job.parts as u64, job.chunk as u64, ck.model.vars.len());
+    let blank = |b: usize| ChunkOut { start: b, done: 0, event: None, src: vec![], ent: vec![], bytes: vec![], by_group: vec![], nums: vec![], live: vec![], aux: vec![], slive: vec![], acts: vec![], acts_end: vec![], cands: vec![] };
+    let out: RefCell<Option<ChunkOut>> = RefCell::new(None);
+    let gone = Cell::new(false);
+    let take = |i: u64| -> R<bool> {
+        let b = i / block;
+        if b % parts != w {
+            return Ok(false);
+        }
+        if gone.get() || job.stop.load(Ordering::Relaxed) != usize::MAX {
+            return Err(Box::new(Fail::Found));
+        }
+        let mut o = out.borrow_mut();
+        if o.as_ref().is_none_or(|o| o.start != b as usize) {
+            if let Some(full) = o.replace(blank(b as usize)) {
+                if full.done > 0 && tx.send(FromWorker::Chunk(full)).is_err() {
+                    gone.set(true);
+                    return Err(Box::new(Fail::Found));
+                }
+            }
+        }
+        Ok(true)
+    };
+    let leaves = crate::checker::Leaves::new(&take);
+    let mut local = FpSet::with_capacity(1 << 10);
+    // (the level the sequential code enumerates at; `expand_init` checks a state at level 1)
+    ck.ev.stats.level.set(0);
+    let r = ck.each_init_leaves(&leaves, &mut |s| {
+        let mut o = out.borrow_mut();
+        let o = o.as_mut().expect("a state is found after a leaf that is taken");
+        let mark = o.bytes.len();
+        let mut event = expand_init(ck, &s, &mut local, o);
+        ck.ev.stats.level.set(0);
+        if event.is_none() && !ser_state(&s, nvars, &mut o.bytes) {
+            event = Some(Event::Fallback(UNSENDABLE.into()));
+        }
+        if let Some(e) = event {
+            o.bytes.truncate(mark);
+            o.event = Some(e);
+            job.stop.fetch_min(o.start, Ordering::Relaxed);
+            return Err(Box::new(Fail::Found));
+        }
+        o.cands.push(o.bytes.len() as u32);
+        o.done += 1;
+        Ok(())
+    });
+    if gone.get() {
+        return false;
+    }
+    let mut o = out.into_inner();
+    let stopped = |o: &mut Option<ChunkOut>, e: Event| {
+        let o = o.get_or_insert_with(|| blank(usize::MAX));
+        if o.event.is_none() {
+            o.event = Some(e);
+            job.stop.fetch_min(o.start, Ordering::Relaxed);
+        }
+    };
+    match r {
+        Err(e) if matches!(*e, Fail::Found) => {}
+        // (an evaluation failed: the sequential code meets the failure again)
+        Err(_) => stopped(&mut o, Event::Check),
+        Ok(()) => {}
+    }
+    // a string made during the enumeration: its place among the strings is the sequential code's to give
+    if let Some(what) = take_impure() {
+        stopped(&mut o, Event::Fallback(format!("the specification uses {}", what)));
+    }
+    match o {
+        Some(o) if o.done > 0 || o.event.is_some() => tx.send(FromWorker::Chunk(o)).is_ok(),
+        _ => true,
+    }
+}
+
 /// A worker's memo of the encodings of the values it interned, both ways: decoding a variable it has met
 /// is a hash of its bytes, and encoding an id it has met is a copy.
 #[derive(Default)]
@@ -1415,7 +1513,7 @@ impl Engine {
     }
     fn start_job_with(&mut self, init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize, firsts: Option<Firsts>, dict: Option<Arc<Dict>>) -> Arc<Job> {
         let verdicts = self.verdicts.clone();
-        let job = Arc::new(Job { init, firsts, dict, verdicts, frontier, lvl, chunk, next: AtomicUsize::new(0), stop: AtomicUsize::new(usize::MAX), fps: self.fps.clone() });
+        let job = Arc::new(Job { init, firsts, dict, verdicts, frontier, lvl, chunk, next: AtomicUsize::new(0), stop: AtomicUsize::new(usize::MAX), fps: self.fps.clone(), parts: 0 });
         for tx in &self.txs {
             tx.send(ToWorker::Level(job.clone())).expect("a worker thread stopped unexpectedly");
         }
@@ -1477,6 +1575,25 @@ impl Engine {
         }
         chunks.sort_by_key(|c| c.start);
         (chunks, job.stop.load(Ordering::Relaxed))
+    }
+    /// Has the workers enumerate the initial states (`enumerate_init`); their blocks in order.
+    fn run_enum(&mut self, block: usize) -> Vec<ChunkOut> {
+        let parts = self.txs.len();
+        let job = Arc::new(Job { init: true, firsts: None, dict: None, verdicts: self.verdicts.clone(), frontier: Arc::new(Batch::new(0)), lvl: 0, chunk: block, next: AtomicUsize::new(0), stop: AtomicUsize::new(usize::MAX), fps: self.fps.clone(), parts });
+        for tx in &self.txs {
+            tx.send(ToWorker::Level(job.clone())).expect("a worker thread stopped unexpectedly");
+        }
+        let mut chunks = vec![];
+        let mut done = 0;
+        while done < parts {
+            match self.rx.recv().expect("a worker thread stopped unexpectedly") {
+                FromWorker::Chunk(c) => chunks.push(c),
+                FromWorker::Done => done += 1,
+                FromWorker::Ready(_) | FromWorker::Finished => {}
+            }
+        }
+        chunks.sort_by_key(|c| c.start);
+        chunks
     }
 }
 impl Drop for Engine {
@@ -1678,6 +1795,26 @@ pub fn init(ck: &mut Checker, found: &[StateRef], events: &mut dyn Events) -> us
             done
         }
         None => 0,
+    }
+}
+
+/// Whether the workers may be asked to enumerate the initial states (`init_enum`): None if not, else
+/// whether they are to be asked at once (EVERYSTATE_PAR_MIN, as for a level).
+pub fn may_enumerate(ck: &Checker) -> Option<bool> {
+    ck.par.as_ref().filter(|p| !p.off).map(|p| p.cfg.eager)
+}
+
+/// Has the workers enumerate the initial states and check them, as `init` does with the states the
+/// main thread found. True when they have, for every state; false when nothing was done and the
+/// sequential code has to enumerate them (something stopped a worker, or there are no workers).
+pub fn init_enum(ck: &mut Checker, events: &mut dyn Events) -> bool {
+    match ck.par.take() {
+        Some(mut par) => {
+            let done = par.init_enum(ck, events);
+            ck.par = Some(par);
+            done
+        }
+        None => false,
     }
 }
 
@@ -2001,6 +2138,58 @@ impl Par {
         std::mem::swap(&mut ck.fps, Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared"));
         let t2 = ck.ev.host.borrow().now_ms();
         self.times.1 += t2 - t1;
+        self.init_merge(ck, events, &frontier, chunks, stop, t2)
+    }
+
+    fn init_enum(&mut self, ck: &mut Checker, events: &mut dyn Events) -> bool {
+        if !self.ready(ck, events, usize::MAX) {
+            return false;
+        }
+        let t1 = ck.ev.host.borrow().now_ms();
+        if self.stats.0 == 0 && self.times.0 == 0.0 {
+            self.times.0 = t1 - self.t0;
+        }
+        let block = if self.cfg.chunk > 0 { self.cfg.chunk } else { INIT_BLOCK };
+        let chunks = self.engine.as_mut().unwrap().run_enum(block);
+        let debug = std::env::var_os("EVERYSTATE_PAR_DEBUG").is_some();
+        if chunks.iter().any(|c| c.event.is_some()) {
+            if debug {
+                eprintln!("par: initial states: the workers stopped, the main thread enumerates them");
+            }
+            // (new workers next time: the evaluation they gave up may have left something behind)
+            self.engine = None;
+            return false;
+        }
+        // the states in the order of the blocks, which is the order one thread finds them in
+        let mut frontier = Batch::new(0);
+        let mut outs = Vec::with_capacity(chunks.len());
+        for mut c in chunks {
+            c.start = frontier.len();
+            let mut from = 0;
+            for &end in &c.cands {
+                frontier.bytes.extend_from_slice(&c.bytes[from..end as usize]);
+                frontier.offs.push(frontier.bytes.len());
+                from = end as usize;
+            }
+            c.bytes = vec![];
+            c.cands = vec![];
+            outs.push(c);
+        }
+        let t2 = ck.ev.host.borrow().now_ms();
+        self.times.1 += t2 - t1;
+        let n = frontier.len();
+        let p = self.init_merge(ck, events, &frontier, outs, usize::MAX, t2);
+        debug_assert_eq!(p, n);
+        if debug {
+            eprintln!("par: initial states: {} candidates found by the workers in blocks of {} leaves", n, block);
+        }
+        true
+    }
+
+    /// Takes the workers' reports on the candidates for initial states, `frontier`, up to where they
+    /// stopped, as the sequential code would (see `init`).
+    fn init_merge(&mut self, ck: &mut Checker, events: &mut dyn Events, frontier: &Batch, chunks: Vec<ChunkOut>, stop: usize, t2: f64) -> usize {
+        let n = frontier.len();
         let p = stop.min(n);
         let mut found = Batch::new(ck.states.len());
         let mut pos = 0;

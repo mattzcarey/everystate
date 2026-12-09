@@ -138,10 +138,11 @@ what `CHOOSE` picks (ARCHITECTURE.md, "One check per process").
 ## Multiple workers
 
 `-workers N` (or `-workers auto`, one per core) searches on N threads in the native binary. State
-counts, depth, verdict and the counterexample are the same as with one worker. Operators whose
-effect depends on exploration order (`Print`, `TLCSet`/`TLCGet` registers, `RandomElement`,
-IOUtils, ...) are evaluated by the sequential search; if they occur repeatedly the run continues
-with one worker and says so. A specification that reads `TLCExt!Trace` is searched by one worker
+counts, depth, verdict and the counterexample are the same as with one worker. An initial predicate
+that takes long to enumerate is shared out among the workers too, with the same states in the same
+order. Operators whose effect depends on exploration order (`Print`, `TLCSet`/`TLCGet` registers,
+`RandomElement`, IOUtils, ...) are evaluated by the sequential search; if they occur repeatedly the
+run continues with one worker and says so. A specification that reads `TLCExt!Trace` is searched by one worker
 throughout: the behaviour that leads to a state is the order of the search. Liveness checking,
 simulation and `conform` run on one thread, and the WebAssembly build is single-threaded.
 

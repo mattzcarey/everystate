@@ -388,6 +388,16 @@ definition again (`Comp::held`; only for an invariant that is the name of a defi
 context, because under the substitution of an instance the same definition means something else). The
 tree-walker evaluates everything, so an invariant without a plan, or whose plan failed or is switched
 off, is not affected, nor are simulation and conformance, which evaluate invariants with the tree-walker.
+`[S -> T]` and `SUBSET S` are compiled as the symbolic sets the tree-walker makes, so that
+`x \in [S -> T]` in a plan asks membership without a fallback. `x \in {e1, ..., en}` with only
+literals for elements keeps their values from its first evaluation.
+
+The enumeration of the initial states (`Checker::each_init`, `InitEnum`) takes the steps
+`Evaluator::enumerate` takes through conjunctions and definitions without parameters. A part it meets
+once every variable has a value, which the tree-walker would only evaluate as a predicate, is evaluated
+by a plan compiled for that node (`InitPlans::run_init`; only in no context): in `Init == TypeOK /\ IInv`,
+`IInv` in each of the candidates `TypeOK` makes. A plan that fails leaves the part to the tree-walker,
+as for an invariant, and a false part is counted for `-coverage` as the tree-walker counts it.
 
 **3. The step cache (`stepcache.rs`, recorded and consulted in `compile.rs`; on by default, native only).**
 A *unit* is what is left of a compiled action below its top-level disjunctions, existential quantifiers
@@ -522,6 +532,15 @@ at all: see "Trace, CounterExample and the postconditions".) Workers start when 
 specification while the first levels run on one thread, and take the main thread's measurements of which
 units pay (`Plans::verdicts`, `adopt`). A level goes to them when it has at least 512 states, or 64
 (`EVERYSTATE_PAR_MIN`) once the search has run for 50 ms.
+
+The initial states are found by the main thread and checked by the workers (`Par::init`,
+`expand_init`). An enumeration that takes the main thread more than 50 ms (at once with
+`EVERYSTATE_PAR_MIN`) is done again by the workers (`Par::init_enum`): each walks the whole
+enumeration but goes on past a *leaf* (`checker::Leaves`: a point where every variable has just got a
+value; what follows depends on nothing that follows another leaf) only in its own blocks of 1024 leaves
+(`EVERYSTATE_PAR_CHUNK`), checks the states it finds there and sends them by block. The blocks are
+merged in order, so states, order and counts are those of one thread. After a violation, an error or
+an operator with an effect in any block, the main thread enumerates from the start as before.
 
 Which candidates are new states is decided as a one-worker run decides it, so ids, counts, depth and
 traces are the same with any number of workers. There are two ways:

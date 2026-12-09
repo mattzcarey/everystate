@@ -552,7 +552,7 @@ test('an invariant that names an earlier one is reported as when both are evalua
   const fs = await import('node:fs'), os = await import('node:os');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-inv-'));
   fs.writeFileSync(path.join(dir, 'Shared.tla'), [
-    '---- MODULE Shared ----', 'EXTENDS Naturals', 'VARIABLE f', 'TypeOK == f \\in [0..1 -> 0..2]', 'Inv == TypeOK /\\ f[0] + f[1] < 4', 'Wide == TypeOK /\\ f[0] + f[1] < 5',
+    '---- MODULE Shared ----', 'EXTENDS Naturals', 'VARIABLE f', 'TypeOK == f \\in [0..1 -> 0..2] /\\ DOMAIN f \\subseteq 0..1', 'Inv == TypeOK /\\ f[0] + f[1] < 4', 'Wide == TypeOK /\\ f[0] + f[1] < 5',
     'Loose == f[0] + f[1] < 5', 'Bad == TypeOK /\\ f[f[0] + f[1]] >= 0', 'Init == f = [i \\in 0..1 |-> 0]', "Next == \\E i \\in 0..1 : f[i] < 2 /\\ f' = [f EXCEPT ![i] = @ + 1]",
     'Every == f \\in [0..1 -> 0..2]', 'Stay == UNCHANGED f', '====', ''].join('\n'));
   const run = (model: string, invs: string, env: Record<string, string> = {}, args: string[] = []) => {
@@ -577,7 +577,7 @@ test('an invariant that names an earlier one is reported as when both are evalua
       assert.equal(report(r.stdout), report(tree.stdout), `${invs} ${args.join(' ')} ${JSON.stringify(env)}`);
     }
   }
-  // (TypeOK was not evaluated again: its membership test is handed to the tree-walker each time, and that
+  // (TypeOK was not evaluated again: its `\subseteq` is handed to the tree-walker each time, and that
   // happens as often with Wide after it as with Loose, which is Wide without TypeOK; twice as often
   // with Wide before it. Else this test compares the old path with itself.)
   const handed = (model: string, invs: string) => Number(/(\d+) fallback expressions/.exec(run(model, invs, { EVERYSTATE_EVAL_STATS: '1' }).stderr)![1]);
@@ -929,6 +929,41 @@ test('an evaluation error leaves the counts, the depth and the behaviour of TLC'
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The workers share out the enumeration of the initial states (`par::init_enum`): one thread's states, in
+// its order, with its duplicates, the first violation or error and its counts (TLC's: the lines checked
+// below), whatever the blocks of leaves each worker takes.
+test('the initial states enumerated by several workers are those of one, in its order', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-initenum-'));
+  const vars = 'EXTENDS Naturals\nVARIABLES a, b, c\n';
+  const specs: [string, string, string, number, string][] = [
+    // duplicates (two disjuncts give x = 2 and x = 3), \E, a predicate after the last variable
+    ['Dup', `${vars}Init == /\\ \\/ a \\in {1, 2, 3}\n           \\/ a \\in {2, 3, 4}\n        /\\ b \\in 0..4\n        /\\ \\E k \\in {0, 1} : c = (a + b + k) % 3\n        /\\ a + b # 5\nNext == a' = (a + 1) % 5 /\\ b' = b /\\ c' = c\n`, '', 0, '123 states generated, 75 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n'],
+    ['Viol', `${vars}Init == a \\in 0..30 /\\ b \\in 0..30 /\\ c = 0 /\\ (a * b) % 7 # 3\nNext == UNCHANGED <<a, b, c>>\nInv == a + b # 41\n`, 'INVARIANT Inv\n', 12, 'Error: Invariant Inv is violated by the initial state:\n/\\ a = 11\n/\\ b = 30\n/\\ c = 0\n'],
+    ['Err', `${vars}f == [i \\in 0..20 |-> i]\nInit == a \\in 0..30 /\\ b \\in 0..30 /\\ c = 0 /\\ f[a] >= 0\nNext == UNCHANGED <<a, b, c>>\n`, '', 75, '651 states generated, 651 distinct states found, 651 states left on queue.\n'],
+  ];
+  const plain = (out: string) => out.replace(/^(Running|Starting|Finished).*\n/gm, '').replace(/ at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d/g, '');
+  for (const [name, body, more, status, text] of specs) {
+    fs.writeFileSync(path.join(dir, name + '.tla'), `---- MODULE ${name} ----\n${body}====\n`);
+    fs.writeFileSync(path.join(dir, name + '.cfg'), 'INIT Init\nNEXT Next\n' + more);
+    const run = (args: string[], env: Record<string, string>) => spawnSync(bin, [...args, '-config', name + '.cfg', name + '.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+    const one = run([], {});
+    assert.equal(one.status, status, one.stdout);
+    assert.ok(one.stdout.includes(text), one.stdout);
+    for (const chunk of ['1', '3', '1024']) {
+      const four = run(['-workers', '4'], { EVERYSTATE_PAR_MIN: '1', EVERYSTATE_PAR_CHUNK: chunk, EVERYSTATE_PAR_DEBUG: '1' });
+      assert.deepEqual([four.status, plain(four.stdout)], [status, plain(one.stdout)], `${name}, blocks of ${chunk}`);
+      // (the workers did enumerate them, or gave them back at the violation or the error)
+      assert.match(four.stderr, status ? /initial states: the workers stopped/ : /initial states: \d+ candidates found by the workers/, `${name}, blocks of ${chunk}`);
+    }
+    // the parts evaluated by their plans once every variable has a value (`InitPlans::run_init`) give what
+    // the tree-walker gives, the -coverage counts of the initial predicate included
+    const cover = (env: Record<string, string>) => plain(run(['-coverage', '1'], env).stdout);
+    assert.equal(cover({}), cover({ EVERYSTATE_EVAL: 'tree' }), name);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 // What TLC calls the steps of a behaviour (the specifications are those of test/coverage; the lines are

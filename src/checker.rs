@@ -1,5 +1,5 @@
 //! Explicit-state breadth-first model checker (port of checker.ts).
-use crate::ast::{Wrap, E, K, N};
+use crate::ast::{Node, Wrap, E, K, N};
 use crate::eval::*;
 use crate::intern::*;
 use crate::model::*;
@@ -2013,69 +2013,38 @@ impl<'a> Checker<'a> {
     /// With `tally` (`-coverage`) it counts, per initial predicate, what TLC counts: a state for the
     /// predicate in which its last variable got a value (`done`), and for that one too a complete state
     /// that a later conjunct does not hold for (`Evaluator::init_unsat`).
-    fn each_init(ev: &Evaluator, model: &Model, nvars: usize, tally: Option<&RefCell<Vec<[u64; 2]>>>, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
+    fn each_init(ev: &Evaluator, model: &Model, nvars: usize, plans: Option<&crate::compile::InitPlans>, tally: Option<&RefCell<Vec<[u64; 2]>>>, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
+        Self::each_init_of(ev, model, nvars, plans, None, tally, each)
+    }
+    /// `each_init` with `leaves`: only the leaves it takes are gone on with (see `Leaves`).
+    pub(crate) fn each_init_of(ev: &Evaluator, model: &Model, nvars: usize, plans: Option<&crate::compile::InitPlans>, leaves: Option<&Leaves>, tally: Option<&RefCell<Vec<[u64; 2]>>>, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
         let buf = StateData::blank(nvars);
         ev.set_state(&buf, None);
         ev.init_mode.set(true);
         ev.prime_depth.set(0);
         ev.n_assigned.set(0);
         ev.init_unsat.set(0);
-        #[allow(clippy::too_many_arguments)]
-        fn go(ev: &Evaluator, model: &Model, nvars: usize, i: usize, done: Option<usize>, buf: &StateRef, tally: Option<&RefCell<Vec<[u64; 2]>>>, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
-            let preds = &model.inits;
-            if i == preds.len() {
-                if (0..nvars).any(|k| buf.is_undef(k)) {
-                    let mut missing: Vec<String> = model.vars.iter().enumerate().filter(|(j, _)| buf.is_undef(*j)).map(|(_, d)| d.name.to_string()).collect();
-                    missing.sort();
-                    let many = missing.len() > 1;
-                    return Err(Box::new(Fail::Check {
-                        status: "init-error",
-                        message: format!(
-                            "current state is not a legal state\nWhile working on the initial state:\nThe variable{} {} {} not assigned a value by the initial predicate.",
-                            if many { "s" } else { "" },
-                            missing.join(", "),
-                            if many { "are" } else { "is" }
-                        ),
-                    }));
-                }
-                if let Some(t) = tally {
-                    t.borrow_mut()[done.unwrap_or(i - 1)][0] += 1;
-                }
-                let (assigned, depth) = (ev.n_assigned.get(), ev.call_depth.get());
-                let r = each(StateData::new(buf.snapshot(nvars)));
-                // the enumeration goes on in the state it was building
-                ev.set_state(buf, None);
-                ev.init_mode.set(true);
-                ev.prime_depth.set(0);
-                ev.n_assigned.set(assigned);
-                ev.call_depth.set(depth);
-                ev.init_unsat.set(0);
-                return r;
-            }
-            // (what was counted up to here belongs to the predicate that completed the state, or to this one)
-            let me = done.unwrap_or(i);
-            let note = |to: usize| {
-                if let Some(t) = tally {
-                    t.borrow_mut()[to][1] += ev.init_unsat.take();
-                }
-            };
-            let r = ev.enumerate(preds[i].e, &preds[i].ctx, &mut || {
-                note(me);
-                let done = done.or_else(|| (ev.n_assigned.get() == nvars as i64).then_some(i));
-                go(ev, model, nvars, i + 1, done, buf, tally, each)
-            });
-            note(me);
-            r
-        }
-        let r = go(ev, model, nvars, 0, None, &buf, tally, each);
+        let en = InitEnum { ev, model, nvars, plans: plans.filter(|p| p.has_inits()), leaves, buf: &buf, tally };
+        let r = en.go(0, None, each);
         ev.init_mode.set(false);
         r
+    }
+
+    /// The plans of the parts of the initial predicate.
+    fn init_plans(&self) -> Option<&crate::compile::InitPlans> {
+        self.plans.as_ref().map(|p| &*p.inits)
+    }
+
+    /// `each_init` that goes on with the leaves `leaves` takes only.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn each_init_leaves(&self, leaves: &Leaves, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
+        Self::each_init_of(self.ev, self.model, self.nvars, self.init_plans(), Some(leaves), None, each)
     }
 
     /// All states satisfying the initial predicate, in enumeration order (duplicates included).
     pub fn enumerate_init(&self) -> R<Vec<StateRef>> {
         let mut found: Vec<StateRef> = vec![];
-        Self::each_init(self.ev, self.model, self.nvars, None, &mut |s| {
+        Self::each_init(self.ev, self.model, self.nvars, self.init_plans(), None, &mut |s| {
             found.push(s);
             Ok(())
         })?;
@@ -2115,19 +2084,58 @@ impl<'a> Checker<'a> {
         let mut found: Vec<StateRef> = vec![];
         let mut stop: Option<CheckResult> = None;
         let tally = self.cover.is_some().then(|| RefCell::new(vec![[0u64; 2]; m.inits.len()]));
-        let r = Self::each_init(self.ev, m, self.nvars, tally.as_ref(), &mut |s| {
-            if collect {
-                found.push(s);
-                return Ok(());
+        // (apart from the checker, which `init_state` changes while the enumeration holds them)
+        let plans = self.plans.as_ref().map(|p| p.inits.clone());
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut first: Option<R<()>> = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(eager) = crate::par::may_enumerate(self).filter(|_| collect) {
+            // An enumeration that takes one thread more than 50 ms is left to the workers, who share
+            // it out (`par::init_enum`).
+            let (ev, t0, long) = (self.ev, self.ev.host.borrow().now_ms(), Cell::new(eager));
+            let take = |i: u64| -> R<bool> {
+                if i % 1024 == 1023 && ev.host.borrow().now_ms() - t0 >= 50.0 {
+                    long.set(true);
+                    return Err(Box::new(Fail::Found));
+                }
+                Ok(true)
+            };
+            let leaves = Leaves::new(&take);
+            let r = if eager {
+                Ok(())
+            } else {
+                Self::each_init_of(self.ev, m, self.nvars, plans.as_deref(), Some(&leaves), None, &mut |s| {
+                    found.push(s);
+                    Ok(())
+                })
+            };
+            if !long.get() {
+                first = Some(r);
+            } else {
+                found.clear();
+                if crate::par::init_enum(self, events) {
+                    self.set_level(1);
+                    self.sync_stats();
+                    return None;
+                }
             }
-            self.set_level(1);
-            stop = self.init_state(s);
-            self.set_level(0);
-            if stop.is_some() {
-                return Err(Box::new(Fail::Found));
-            }
-            Ok(())
-        });
+        }
+        let r = match first {
+            Some(r) => r,
+            None => Self::each_init(self.ev, m, self.nvars, plans.as_deref(), tally.as_ref(), &mut |s| {
+                if collect {
+                    found.push(s);
+                    return Ok(());
+                }
+                self.set_level(1);
+                stop = self.init_state(s);
+                self.set_level(0);
+                if stop.is_some() {
+                    return Err(Box::new(Fail::Found));
+                }
+                Ok(())
+            }),
+        };
         if let (Some(c), Some(t)) = (self.cover.as_deref_mut(), tally) {
             c.init = t.into_inner();
         }
@@ -2662,7 +2670,7 @@ impl<'a> Checker<'a> {
             };
             let mut found: Option<StateRef> = None;
             if j == 0 {
-                let r = Self::each_init(self.ev, m, self.nvars, None, &mut |s| {
+                let r = Self::each_init(self.ev, m, self.nvars, self.init_plans(), None, &mut |s| {
                     if is(None, &s)? {
                         found = Some(s);
                         return Err(Box::new(Fail::Found));
@@ -3346,5 +3354,152 @@ impl<'a> Checker<'a> {
         }
         self.sync_stats();
         self.result("ok")
+    }
+}
+
+/// Which leaves of the enumeration of the initial states to go on with. A leaf is a point at which
+/// every variable has just got a value: what follows it (the rest of the initial predicate, which is
+/// evaluated, and the state) depends on nothing that follows another leaf, and the leaves come in the
+/// same order in every thread. So threads that each go on with some of them find, together, the
+/// states one thread finds, and in that order once the leaves are put back in order (`par.rs`,
+/// `init_enum`).
+pub(crate) struct Leaves<'a> {
+    /// leaves met so far
+    pub n: Cell<u64>,
+    /// in what follows a leaf (until the enumeration comes back to it)
+    open: Cell<bool>,
+    /// whether to go on with the leaf of this number; an error ends the enumeration
+    take: &'a dyn Fn(u64) -> R<bool>,
+}
+impl<'a> Leaves<'a> {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn new(take: &'a dyn Fn(u64) -> R<bool>) -> Leaves<'a> {
+        Leaves { n: Cell::new(0), open: Cell::new(false), take }
+    }
+}
+
+/// One enumeration of the initial states (`Checker::each_init_of`).
+struct InitEnum<'a> {
+    ev: &'a Evaluator,
+    model: &'a Model,
+    nvars: usize,
+    plans: Option<&'a crate::compile::InitPlans>,
+    leaves: Option<&'a Leaves<'a>>,
+    buf: &'a StateRef,
+    tally: Option<&'a RefCell<Vec<[u64; 2]>>>,
+}
+impl InitEnum<'_> {
+    /// `f`, unless this is a leaf (see `Leaves`) that is not taken.
+    #[inline]
+    fn leaf(&self, f: &mut dyn FnMut() -> R<()>) -> R<()> {
+        match self.leaves {
+            Some(l) if !l.open.get() && self.ev.n_assigned.get() == self.nvars as i64 => {
+                let i = l.n.get();
+                l.n.set(i + 1);
+                if !(l.take)(i)? {
+                    return Ok(());
+                }
+                l.open.set(true);
+                let r = f();
+                l.open.set(false);
+                r
+            }
+            _ => f(),
+        }
+    }
+
+    /// `Evaluator::enumerate` of `e`, except that a part of the predicate met once every variable
+    /// has a value is evaluated by its plan where it has one (`InitPlans::run_init`). It takes the steps
+    /// `enumerate` takes down to such a part, conjunctions and definitions without parameters, and
+    /// leaves the rest to it.
+    fn walk(&self, plans: &crate::compile::InitPlans, e: N, ctx: &C, k: &mut dyn FnMut() -> R<()>) -> R<()> {
+        let ev = self.ev;
+        if ev.n_assigned.get() == self.nvars as i64 {
+            return self.leaf(&mut || {
+                if ctx.is_none() && !e.is_k(K::Cdot) {
+                    if let Some(b) = plans.run_init(ev, e, self.buf, self.nvars) {
+                        if b {
+                            return k();
+                        }
+                        ev.init_unsat.set(ev.init_unsat.get() + 1);
+                        return Ok(());
+                    }
+                }
+                ev.enumerate(e, ctx, k)
+            });
+        }
+        match &e.e {
+            E::Op(K::And, a) => self.conj(plans, a, 0, ctx, k),
+            E::App { args, r, .. } if args.is_empty() && ctx.is_none() && crate::compile::init_body(r.get()).is_some() => match ev.expand_app(e, ctx)? {
+                Some((b, c)) => self.walk(plans, b, &c, k),
+                None => ev.enumerate(e, ctx, k),
+            },
+            _ => ev.enumerate(e, ctx, k),
+        }
+    }
+    fn conj(&self, plans: &crate::compile::InitPlans, a: &'static [Node], i: usize, ctx: &C, k: &mut dyn FnMut() -> R<()>) -> R<()> {
+        if i == a.len() {
+            return k();
+        }
+        if i == a.len() - 1 {
+            return self.walk(plans, &a[i], ctx, k);
+        }
+        self.walk(plans, &a[i], ctx, &mut || self.conj(plans, a, i + 1, ctx, &mut *k))
+    }
+
+    /// The initial predicates from the `i`th on. `done`: the one that completed the state, if any.
+    fn go(&self, i: usize, done: Option<usize>, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
+        self.leaf(&mut || self.go0(i, done, &mut *each))
+    }
+    fn go0(&self, i: usize, done: Option<usize>, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
+        let (ev, model, nvars, buf, tally) = (self.ev, self.model, self.nvars, self.buf, self.tally);
+        let preds = &model.inits;
+        if i == preds.len() {
+            if (0..nvars).any(|k| buf.is_undef(k)) {
+                let mut missing: Vec<String> = model.vars.iter().enumerate().filter(|(j, _)| buf.is_undef(*j)).map(|(_, d)| d.name.to_string()).collect();
+                missing.sort();
+                let many = missing.len() > 1;
+                return Err(Box::new(Fail::Check {
+                    status: "init-error",
+                    message: format!(
+                        "current state is not a legal state\nWhile working on the initial state:\nThe variable{} {} {} not assigned a value by the initial predicate.",
+                        if many { "s" } else { "" },
+                        missing.join(", "),
+                        if many { "are" } else { "is" }
+                    ),
+                }));
+            }
+            if let Some(t) = tally {
+                t.borrow_mut()[done.unwrap_or(i - 1)][0] += 1;
+            }
+            let (assigned, depth) = (ev.n_assigned.get(), ev.call_depth.get());
+            let r = each(StateData::new(buf.snapshot(nvars)));
+            // the enumeration goes on in the state it was building
+            ev.set_state(buf, None);
+            ev.init_mode.set(true);
+            ev.prime_depth.set(0);
+            ev.n_assigned.set(assigned);
+            ev.call_depth.set(depth);
+            ev.init_unsat.set(0);
+            return r;
+        }
+        // (what was counted up to here belongs to the predicate that completed the state, or to this one)
+        let me = done.unwrap_or(i);
+        let note = |to: usize| {
+            if let Some(t) = tally {
+                t.borrow_mut()[to][1] += ev.init_unsat.take();
+            }
+        };
+        let mut next = || {
+            note(me);
+            let done = done.or_else(|| (ev.n_assigned.get() == nvars as i64).then_some(i));
+            self.go(i + 1, done, &mut *each)
+        };
+        let r = match self.plans {
+            Some(p) => self.walk(p, preds[i].e, &preds[i].ctx, &mut next),
+            None => ev.enumerate(preds[i].e, &preds[i].ctx, &mut next),
+        };
+        note(me);
+        r
     }
 }
