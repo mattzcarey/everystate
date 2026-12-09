@@ -565,6 +565,14 @@ Next == UNCHANGED x
 ====
 `,
   },
+  // issue 141: a width, precision or argument index of a format that is not an int is refused, as Java's
+  // Formatter refuses it, before anything is formatted: in an ALIAS, in CSVWrite and in IOExecTemplate
+  ...Object.entries({ width: '%18446744073709551615s', precision: '%s = %.2147483648s', index: '%9999999999$s', 'after-a-missing-argument': '%3$s %2147483648s' })
+    .map(([n, f]) => ({ name: 'format-number-too-big-alias-' + n, cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nALIAS Alias\n',
+      tla: `---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x + 1\nInv == x = 0\nAlias == [_format |-> "${f}", x |-> x]\n====\n` })),
+  ...Object.entries({ csv: 'CSVWrite("%s %2147483648s", <<1, 2>>, "out.csv")', exec: 'IOExecTemplate(<<"echo", "%.99999999999s">>, <<"a">>).exitValue = 0',
+    'exec-with-environment': 'IOEnvExecTemplate([A |-> "1"], <<"echo", "%9999999999$s">>, <<"a">>).exitValue = 0' })
+    .map(([n, e]) => ({ name: 'format-number-too-big-' + n, tla: `---- MODULE T ----\nEXTENDS CSV, IOUtils\nVARIABLE x\nASSUME ${e}\nInit == x = 0\nNext == UNCHANGED x\n====\n` })),
   // issue 144: [{} -> S] is {<<>>} whatever S is, also when S cannot be enumerated: printed, compared,
   // counted, enumerated and kept in a state as that set
   {

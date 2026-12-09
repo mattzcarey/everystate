@@ -986,5 +986,73 @@
   "/\\ y = {<<>>}",
   "3 states generated, 3 distinct states found, 0 states left on queue.",
   "exit 12"
+ ],
+ "format-number-too-big-alias-width": [
+  "Error: Invariant Inv is violated.",
+  "Error: The behavior up to this point is:",
+  "Error: TLC threw an unexpected exception.",
+  "This was probably caused by an error in the spec or model.",
+  "See the User Output or TLC Console for clues to what happened.",
+  "The exception was a java.util.IllegalFormatWidthException",
+  ": -2147483648",
+  "2 states generated, 2 distinct states found, 0 states left on queue.",
+  "exit 12"
+ ],
+ "format-number-too-big-alias-precision": [
+  "Error: Invariant Inv is violated.",
+  "Error: The behavior up to this point is:",
+  "Error: TLC threw an unexpected exception.",
+  "This was probably caused by an error in the spec or model.",
+  "See the User Output or TLC Console for clues to what happened.",
+  "The exception was a java.util.IllegalFormatPrecisionException",
+  ": -2147483648",
+  "2 states generated, 2 distinct states found, 0 states left on queue.",
+  "exit 12"
+ ],
+ "format-number-too-big-alias-index": [
+  "Error: Invariant Inv is violated.",
+  "Error: The behavior up to this point is:",
+  "Error: TLC threw an unexpected exception.",
+  "This was probably caused by an error in the spec or model.",
+  "See the User Output or TLC Console for clues to what happened.",
+  "The exception was a java.util.IllegalFormatArgumentIndexException",
+  ": Format argument index: (not representable as int)",
+  "2 states generated, 2 distinct states found, 0 states left on queue.",
+  "exit 12"
+ ],
+ "format-number-too-big-alias-after-a-missing-argument": [
+  "Error: Invariant Inv is violated.",
+  "Error: The behavior up to this point is:",
+  "Error: TLC threw an unexpected exception.",
+  "This was probably caused by an error in the spec or model.",
+  "See the User Output or TLC Console for clues to what happened.",
+  "The exception was a java.util.IllegalFormatWidthException",
+  ": -2147483648",
+  "2 states generated, 2 distinct states found, 0 states left on queue.",
+  "exit 12"
+ ],
+ "format-number-too-big-csv": [
+  "Error: Evaluating assumption line 4, col 8 to line 4, col 55 of module T failed.",
+  "Attempted to apply the operator overridden by the Java method",
+  "public static tlc2.value.impl.Value tlc2.overrides.CSV.write(tlc2.value.impl.StringValue,tlc2.value.impl.Value,tlc2.value.impl.StringValue) throws java.io.IOException,",
+  "but it produced the following error:",
+  "-2147483648",
+  "exit 10"
+ ],
+ "format-number-too-big-exec": [
+  "Error: Evaluating assumption line 4, col 8 to line 4, col 74 of module T failed.",
+  "Attempted to apply the operator overridden by the Java method",
+  "public static tlc2.value.impl.Value tlc2.overrides.IOUtils.ioExecTemplate(tlc2.value.impl.Value,tlc2.value.impl.Value) throws java.io.IOException,java.lang.InterruptedException,",
+  "but it produced the following error:",
+  "-2147483648",
+  "exit 10"
+ ],
+ "format-number-too-big-exec-with-environment": [
+  "Error: Evaluating assumption line 4, col 8 to line 4, col 89 of module T failed.",
+  "Attempted to apply the operator overridden by the Java method",
+  "public static tlc2.value.impl.Value tlc2.overrides.IOUtils.ioEnvExecTemplate(tlc2.value.impl.Value,tlc2.value.impl.Value,tlc2.value.impl.Value) throws java.io.IOException,java.lang.InterruptedException,",
+  "but it produced the following error:",
+  "Format argument index: (not representable as int)",
+  "exit 10"
  ]
 }

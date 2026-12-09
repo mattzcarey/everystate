@@ -385,9 +385,97 @@ fn to_json(ev: &Evaluator, v: &Value) -> R<String> {
     Ok(o)
 }
 
+// A format specifier of java.util.Formatter, %(\d+\$)?([-#+ 0,(<]*)(\d+)?(\.\d+)?([a-zA-Z%]): its numbers as
+// written, and the position after it.
+struct Spec {
+    idx: Option<String>,
+    flags: String,
+    width: Option<String>,
+    prec: Option<String>,
+    conv: char,
+    end: usize,
+}
+// None where no specifier starts at `start` (a '%')
+fn format_spec(t: &[char], start: usize) -> Option<Spec> {
+    let digits = |mut j: usize| {
+        while j < t.len() && t[j].is_ascii_digit() {
+            j += 1;
+        }
+        j
+    };
+    let ds = start + 1;
+    let mut j = digits(ds);
+    let mut idx = None;
+    if j > ds && j < t.len() && t[j] == '$' {
+        idx = Some(t[ds..j].iter().collect());
+        j += 1;
+    } else {
+        j = ds;
+    }
+    let fs = j;
+    while j < t.len() && "-#+ 0,(<".contains(t[j]) {
+        j += 1;
+    }
+    let flags = t[fs..j].iter().collect();
+    let ws = j;
+    j = digits(ws);
+    let width = (j > ws).then(|| t[ws..j].iter().collect());
+    let mut prec = None;
+    if j + 1 < t.len() && t[j] == '.' && t[j + 1].is_ascii_digit() {
+        let ps = j + 1;
+        j = digits(ps);
+        prec = Some(t[ps..j].iter().collect());
+    }
+    if j >= t.len() || !(t[j].is_ascii_alphabetic() || t[j] == '%') {
+        return None;
+    }
+    Some(Spec { idx, flags, width, prec, conv: t[j], end: j + 1 })
+}
+
+/// The exception (class, message) that java.util.Formatter throws for this format before it formats
+/// anything: it reads every specifier first, and refuses a width, precision or argument index that is
+/// not an int.
+pub(crate) fn java_format_refused(template: &str) -> Option<(&'static str, String)> {
+    let t: Vec<char> = template.chars().collect();
+    let too_big = |n: &Option<String>| n.as_ref().map_or(false, |n| n.parse::<i32>().is_err());
+    let mut i = 0;
+    while i < t.len() {
+        let sp = if t[i] == '%' { format_spec(&t, i) } else { None };
+        let Some(sp) = sp else {
+            i += 1;
+            continue;
+        };
+        if too_big(&sp.idx) {
+            return Some(("java.util.IllegalFormatArgumentIndexException", "Format argument index: (not representable as int)".into()));
+        }
+        if too_big(&sp.width) {
+            return Some(("java.util.IllegalFormatWidthException", i32::MIN.to_string()));
+        }
+        if too_big(&sp.prec) {
+            return Some(("java.util.IllegalFormatPrecisionException", i32::MIN.to_string()));
+        }
+        // (Java stops at a conversion it does not know, and that error is java_format's to report)
+        if !"bBhHsScCdoxXeEfgGaAtT%n".contains(sp.conv) {
+            return None;
+        }
+        i = sp.end;
+    }
+    None
+}
+
+// java_format for the Java method `method` of TLC, which reports what Formatter refuses as its error.
+fn java_format_in(method: &str, template: &str, params: &[String]) -> R<String> {
+    match java_format_refused(template) {
+        Some((_, msg)) => java_err(method, &msg),
+        None => java_format(template, params),
+    }
+}
+
 // java.lang.String.format for the conversions that make sense with string arguments.
 pub(crate) fn java_format(template: &str, params: &[String]) -> R<String> {
-    // %(\d+\$)?([-#+ 0,(<]*)(\d+)?(\.\d+)?([a-zA-Z%])
+    if let Some((class, msg)) = java_format_refused(template) {
+        return fail(format!("{}: {}", class, msg));
+    }
     let t: Vec<char> = template.chars().collect();
     let mut out = String::new();
     let mut next = 0usize;
@@ -399,46 +487,19 @@ pub(crate) fn java_format(template: &str, params: &[String]) -> R<String> {
             continue;
         }
         let start = i;
-        let mut j = i + 1;
-        let ds = j;
-        while j < t.len() && t[j].is_ascii_digit() {
-            j += 1;
-        }
-        let mut idx: Option<usize> = None;
-        if j > ds && j < t.len() && t[j] == '$' {
-            idx = t[ds..j].iter().collect::<String>().parse().ok();
-            j += 1;
-        } else {
-            j = ds;
-        }
-        let fs = j;
-        while j < t.len() && "-#+ 0,(<".contains(t[j]) {
-            j += 1;
-        }
-        let flags: String = t[fs..j].iter().collect();
-        let ws = j;
-        while j < t.len() && t[j].is_ascii_digit() {
-            j += 1;
-        }
-        let width: Option<usize> = if j > ws { t[ws..j].iter().collect::<String>().parse().ok() } else { None };
-        let mut prec: Option<usize> = None;
-        if j + 1 < t.len() && t[j] == '.' && t[j + 1].is_ascii_digit() {
-            let ps = j + 1;
-            j = ps;
-            while j < t.len() && t[j].is_ascii_digit() {
-                j += 1;
-            }
-            prec = t[ps..j].iter().collect::<String>().parse().ok();
-        }
-        if j >= t.len() || !(t[j].is_ascii_alphabetic() || t[j] == '%') {
+        let Some(sp) = format_spec(&t, i) else {
             // not a format specifier
             out.push('%');
             i = start + 1;
             continue;
-        }
-        let conv = t[j];
-        let all: String = t[start..=j].iter().collect();
-        i = j + 1;
+        };
+        // (each fits in an int: java_format_refused)
+        let idx: Option<usize> = sp.idx.and_then(|x| x.parse().ok());
+        let width: Option<usize> = sp.width.and_then(|x| x.parse().ok());
+        let prec: Option<usize> = sp.prec.and_then(|x| x.parse().ok());
+        let (flags, conv) = (sp.flags, sp.conv);
+        let all: String = t[start..sp.end].iter().collect();
+        i = sp.end;
         if conv == 'n' {
             out.push('\n');
             continue;
@@ -2000,8 +2061,9 @@ pub fn overrides() -> Vec<Ov> {
             Value::Tuple(t) => t,
             x => return one_arg_err("CSVWrite", "sequence", x),
         };
-        let text = java_format(&template, &t.iter().map(fmt).collect::<Vec<_>>())? + "\n";
-        csv_append(ev, "public static tlc2.value.impl.Value tlc2.overrides.CSV.write(tlc2.value.impl.StringValue,tlc2.value.impl.Value,tlc2.value.impl.StringValue) throws java.io.IOException", &path, &text)?;
+        let method = "public static tlc2.value.impl.Value tlc2.overrides.CSV.write(tlc2.value.impl.StringValue,tlc2.value.impl.Value,tlc2.value.impl.StringValue) throws java.io.IOException";
+        let text = java_format_in(method, &template, &t.iter().map(fmt).collect::<Vec<_>>())? + "\n";
+        csv_append(ev, method, &path, &text)?;
         Ok(Value::Bool(true))
     }));
     v.push(("CSV", "CSVRead", 0, false, |ev, a| {
@@ -2210,7 +2272,7 @@ pub fn overrides() -> Vec<Ov> {
         let (cmd, params) = (cmd_strings(&a[0], "IOExecTemplate")?, cmd_strings(&a[1], "IOExecTemplate")?);
         let mut c = vec![];
         for x in &cmd {
-            c.push(java_format(x, &params)?);
+            c.push(java_format_in("public static tlc2.value.impl.Value tlc2.overrides.IOUtils.ioExecTemplate(tlc2.value.impl.Value,tlc2.value.impl.Value) throws java.io.IOException,java.lang.InterruptedException", x, &params)?);
         }
         run_process(ev, "IOExecTemplate", &c, None)
     }));
@@ -2219,7 +2281,7 @@ pub fn overrides() -> Vec<Ov> {
         let (cmd, params) = (cmd_strings(&a[1], "IOEnvExecTemplate")?, cmd_strings(&a[2], "IOEnvExecTemplate")?);
         let mut c = vec![];
         for x in &cmd {
-            c.push(java_format(x, &params)?);
+            c.push(java_format_in("public static tlc2.value.impl.Value tlc2.overrides.IOUtils.ioEnvExecTemplate(tlc2.value.impl.Value,tlc2.value.impl.Value,tlc2.value.impl.Value) throws java.io.IOException,java.lang.InterruptedException", x, &params)?);
         }
         run_process(ev, "IOEnvExecTemplate", &c, Some(&env))
     }));

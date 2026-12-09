@@ -975,6 +975,9 @@ fn alias_text(model: &Model, cur: &StateRef, value: Option<R<crate::value::Value
         },
         None => (if fields.len() == 1 { "%s = %s\n" } else { "/\\ %s = %s\n" }).to_string(),
     };
+    if let Some((class, msg)) = crate::community::java_format_refused(&format) {
+        return Err((class.into(), msg));
+    }
     let mut out = String::new();
     for (i, (k, v)) in fields.iter().enumerate() {
         if Some(i) == fi {
