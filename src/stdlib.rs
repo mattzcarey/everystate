@@ -486,6 +486,9 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
         if e < 0 {
             return fail(format!("The second argument of ^ should be a natural number, but instead it is:\n{}", e));
         }
+        if b == 0 && e == 0 {
+            return fail("0^0 is undefined.".into());
+        }
         let r = b.checked_pow(e.min(u32::MAX as i64) as u32).unwrap_or(i64::MAX);
         check_int(r, || format!("{}^{}", b, e))
     });

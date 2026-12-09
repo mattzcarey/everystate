@@ -420,6 +420,13 @@ Next == x < 3 /\\ x' = x + 1`) })),
        /\\ [G EXCEPT ![4] = x][4] = x`) },
   ...Object.entries({ 'number-among-strings': 'x \\in W', 'string-among-numbers': '"s" \\in {1, 2, 3}', 'string-among-keys': 'F["s"] = 1', 'number-among-model-values-and-a-string': 'x \\in {a, "s", b}' })
     .map(([k, e]) => ({ name: 'search-' + k, cfg: SEARCH_CFG, tla: SEARCH('x < 2 \\/ ' + e) })),
+  // x ^ y (FuzzTLA ZeroPow): 0^0 is TLC's error, as are a negative exponent and a result outside 32 bits
+  ...Object.entries({
+    'zero-zero': ['0^0', 'x'], 'zero-zero-naturals': ['0^0', 'x', 'Naturals'], 'zero-zero-next': ['0', 'IF x = 0 THEN 0^0 ELSE x'],
+    'zero-zero-invariant': ['0', 'x', 'Integers', 'x^0 = 1'], 'zero-five': ['0^5', 'x'], 'one-zero': ['(-3)^0', 'x'],
+    negative: ['2^(-1)', 'x'], 'negative-next': ['0', 'IF x = 0 THEN 0^(-1) ELSE x'], overflow: ['2^31', 'x'],
+    'overflow-next': ['0', 'IF x = 0 THEN 3^40 ELSE x'], 'smallest-int': ['(-2)^31', 'x'], 'minus-one': ['(-1)^1000001', 'x'],
+  }).map(([n, [init, next, ext = 'Integers', inv = 'TRUE']]) => ({ name: 'power-' + n, cfg: INV0, tla: m('T', ext, `VARIABLE x\nInit == x = ${init}\nNext == x' = ${next}\nInv == ${inv}`) })),
   // A worker of the parallel search lets go of the values of variables it has not met for a level; here
   // they come back, by a state, by a step that builds one and by a memo (see the module), also on the
   // way to a violation

@@ -2284,6 +2284,66 @@
   "generated": 3,
   "distinct": 3
  },
+ "power-zero-zero": {
+  "exit": 75,
+  "generated": 0,
+  "distinct": 0
+ },
+ "power-zero-zero-naturals": {
+  "exit": 75,
+  "generated": 0,
+  "distinct": 0
+ },
+ "power-zero-zero-next": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "power-zero-zero-invariant": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "power-zero-five": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "power-one-zero": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "power-negative": {
+  "exit": 75,
+  "generated": 0,
+  "distinct": 0
+ },
+ "power-negative-next": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "power-overflow": {
+  "exit": 75,
+  "generated": 0,
+  "distinct": 0
+ },
+ "power-overflow-next": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "power-smallest-int": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "power-minus-one": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
  "worker-values-come-back": {
   "exit": 0,
   "generated": 197,

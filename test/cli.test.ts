@@ -1069,6 +1069,18 @@ test('an assumption is located as in TLC: a leading parenthesis, the bullet of a
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// 0^0 is an error of the module's own, as in TLC (it was 1); its message and status 255 are TLC's
+test('0^0 is undefined', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-pow-'));
+  fs.writeFileSync(path.join(dir, 'Pow.tla'), "---- MODULE Pow ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x' = IF x = 0 THEN 0^0 ELSE x\n====\n");
+  fs.writeFileSync(path.join(dir, 'Pow.cfg'), 'INIT Init\nNEXT Next\n');
+  const r = spawnSync(bin, ['Pow.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 255, r.stdout);
+  assert.ok(r.stdout.includes('\nError: 0^0 is undefined.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n'), r.stdout);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // A set that TLC cannot count (its size() is an int: 2^31 elements or more) or will not build (a set of
 // functions, records or tuples of more than a million elements, built element by element) ends the
 // search with TLC's error, status 75 and the counts TLC has by then; the sets used to be built, or
