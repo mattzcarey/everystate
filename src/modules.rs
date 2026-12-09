@@ -430,6 +430,7 @@ impl Loader {
         }
         let mut resolve_later: Vec<(&'static InstNode, Rc<Vec<InstSubst>>)> = vec![];
         let mut theorem_defs: Vec<&'static Def> = vec![];
+        let mut recursive: HashSet<Name> = HashSet::new();
         for u in &ast.units {
             match u {
                 Unit::Variables(names, loc) => {
@@ -449,10 +450,13 @@ impl Loader {
                     }
                 }
                 Unit::Def(dn) => {
-                    let mut def = Def::new(dn.name, dn.params.clone(), Some(&dn.body), me, dn.local, dn.loc);
+                    // SANY makes the operator when it reads RECURSIVE, never LOCAL, and the definition
+                    // only fills it in: a LOCAL on the definition is ignored
+                    let local = dn.local && !recursive.contains(&dn.name);
+                    let mut def = Def::new(dn.name, dn.params.clone(), Some(&dn.body), me, local, dn.loc);
                     def.head = dn.head;
                     let def = leak(def);
-                    add(&mut info, outer, me, dn.name, Sym::Def(def), dn.local, dn.loc)?;
+                    add(&mut info, outer, me, dn.name, Sym::Def(def), local, dn.loc)?;
                     info.own_defs.push(def);
                     // (usable after the definition, or already after a RECURSIVE declaration)
                     info.usable.entry(dn.name).or_insert((dn.loc[2], dn.loc[3]));
@@ -537,6 +541,7 @@ impl Loader {
                 }
                 Unit::Recursive(names, loc) => {
                     for n in names {
+                        recursive.insert(*n);
                         info.usable.entry(*n).or_insert((loc[2], loc[3]));
                     }
                 }

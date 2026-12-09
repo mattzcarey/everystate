@@ -386,6 +386,12 @@ Next == x < 3 /\\ x' = x + 1`) })),
   { name: 'issue142-backslash-words', file: 'Issue142.tla', cfg: INV0 },
   ...Object.entries({ 'numeral-then-identifier': '\\o17x = 1', 'no-numeral': '\\bX = 1', 'hex-digits': '\\hFG = 1', 'not-a-word': 'S \\mod 2 = 0' })
     .map(([n, e]) => ({ name: 'issue142-' + n, cfg: '', tla: m('T', 'Naturals', `S == {1, 2}\nASSUME ${e}`) })),
+  // issue 143: an operator declared RECURSIVE and defined LOCAL is exported (see the module), through
+  // EXTENDS, two of them, INSTANCE with and without a name and LOCAL INSTANCE; a LOCAL one is not
+  ...Object.entries({ extends: ['EXTENDS Issue143Lib', ''], 'extends-twice': ['EXTENDS Issue143Mid', ''], instance: ['INSTANCE Issue143Lib', ''],
+    'named-instance': ['EXTENDS Naturals\nI == INSTANCE Issue143Lib', 'I!'], 'local-instance': ['LOCAL INSTANCE Issue143Lib', ''], 'local-stays-local': ['EXTENDS Issue143Lib', '', ' + H'] })
+    .map(([n, [head, p, more = '']]) => ({ name: 'issue143-recursive-local-' + n, cfg: 'INIT Init\nNEXT Next\n', also: ['Issue143Lib.tla', 'Issue143Mid.tla'],
+      tla: `---- MODULE T ----\n${head}\nVARIABLE x\nInit == x = ${p}F(2) + ${p}G(3) + ${p}f[4]${more}\nNext == x' = x\n====\n` })),
   { name: 'issue63-many-combinations', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y") },
   { name: 'issue63-many-combinations-quiet', cfg: WIDE_CFG, tla: WIDE("x' > x /\\ y >= 0", 'x') },
   { name: 'issue63-many-combinations-violated', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y /\\ ~(x = 39 /\\ y = 37 /\\ x' = 40)") },
