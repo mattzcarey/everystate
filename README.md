@@ -385,6 +385,7 @@ Checked against it:
   result and exact state counts.
 - TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 391 of 414 match.
 - pstack `statechart` corpus: 33 of 33 outputs byte-identical.
+- [FuzzTLA](https://github.com/tlaplus/model-checker-hardening), 3000 random modules run with both checkers: everystate agrees with TLC on 2281 of them. The 716 that differ are all invariants or properties that TLC refuses before checking because they are constant (see CONFORMANCE.md).
 
 ## Speed
 

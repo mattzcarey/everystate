@@ -64,6 +64,41 @@ reports are byte-identical to those recorded from TLC 2.19.
 `npm test`: the WebAssembly API (6 cases), the value pretty-printer against 337 outputs recorded
 from the Java implementation, and the community-module operators (21 of 21 runnable fixtures).
 
+## FuzzTLA
+
+`fuzztla run` ([tlaplus/model-checker-hardening](https://github.com/tlaplus/model-checker-hardening))
+
+FuzzTLA generates random modules and runs each with TLC and with another checker. Here the other checker is everystate, through FuzzTLA's generic-checker adapter (`-workers 1 -deadlock`).
+
+The campaign of 2026-12-09:
+- 3000 modules, property-based generation, seed 3788857194337649973.
+- everystate at 96f1496.
+- TLC 2026.12.06 (ee917f6).
+- Disagreements were sorted with FuzzTLA's triager against its catalogue of known differences (`signatures/all-defects.toml`).
+
+| | TLC | everystate |
+|---|---:|---:|
+| No error | 909 | 924 |
+| Counterexample | 850 | 1551 |
+| Error reported | 1239 | 523 |
+| Crash | 2 | 2 |
+| Summed checking time | 42 min | 1 min 24 s |
+
+The two checkers agree on 2281 modules and differ on 716. All 716 fall in two classes of FuzzTLA's catalogue. Both are checks TLC makes before computing any state:
+
+| Class | Modules | What TLC does |
+|---|---:|---|
+| `constant-false-invariant` | 654 | Refuses an invariant that is a constant-level formula equal to FALSE: error 2230, exit 151. |
+| `constant-property-tlc-rejects` | 62 | Refuses a property it can decide without behaviors: "The property of P is equal to FALSE" (150), or a tautology. |
+
+everystate instead checks such an invariant or property against the states and reports a violation. Matching TLC here is being worked on.
+
+The two crashes:
+- **`Head(<<>>)` that both checkers crash on:** both exit 255. This is TLC's own known defect `tlc-002`.
+- **`Head(<<>>)` in an operator argument that becomes part of the next state:** TLC evaluates that argument only when it fingerprints the state. It reports "TLC was unable to fingerprint" and exits 75. everystate evaluates it at once and exits 255.
+
+FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in that repository) all give TLC's results since #157 to #160.
+
 ## Known differences from TLC
 
 - `-json` has one name for a liveness violation, the first of the properties that the counterexample
