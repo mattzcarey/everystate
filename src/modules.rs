@@ -1424,6 +1424,15 @@ pub fn let_closed(d: &'static DefNode) -> bool {
     if c >= 0 {
         return c == 1;
     }
+    let r = let_free(d, false).is_some();
+    d.closed.set(r as i8);
+    r
+}
+/// As `let_closed`, except that with `free` a local identifier from outside the definition (a
+/// parameter, a bound variable, an outer LET definition) is allowed: the value of `d` is then a
+/// function of their values. Those names, each once, in the order they occur; None when `d` is not such
+/// a function (it reads the state, has parameters, or has an operator with an effect).
+pub fn let_free(d: &'static DefNode, free: bool) -> Option<Vec<Name>> {
     fn names(b: &'static Bound, bound: &mut Vec<Name>) {
         if let Some(ns) = &b.names {
             bound.extend(ns.iter().copied());
@@ -1433,13 +1442,23 @@ pub fn let_closed(d: &'static DefNode) -> bool {
         }
     }
     // true: `n` is fine
-    fn ok(n: N, bound: &mut Vec<Name>) -> bool {
+    fn ok(n: N, bound: &mut Vec<Name>, free: &mut Option<Vec<Name>>) -> bool {
         let mark = bound.len();
         let r = match &n.e {
             E::At | E::StepRef | E::AssumeProve | E::TQuant { .. } => false,
             E::App { name, args, r, .. } => {
                 (match r.get() {
-                    Res::Local => bound.contains(name),
+                    Res::Local if bound.contains(name) => true,
+                    // (an operator from outside, with arguments: not a value)
+                    Res::Local => match free {
+                        Some(f) if args.is_empty() => {
+                            if !f.contains(name) {
+                                f.push(*name);
+                            }
+                            true
+                        }
+                        _ => false,
+                    },
                     Res::Decl(dc) => !dc.is_var && dc.subst.get().is_none() && dc.arity == 0,
                     Res::Def(x) => {
                         let x = x.resolved();
@@ -1454,33 +1473,33 @@ pub fn let_closed(d: &'static DefNode) -> bool {
                         }
                     }
                     Res::None => false,
-                }) && args.iter().all(|a| ok(a, bound))
+                }) && args.iter().all(|a| ok(a, bound, free))
             }
             E::Quant { bounds, body, .. } | E::FnDef { bounds, body, .. } => {
-                let sets = bounds.iter().all(|b| b.set.as_ref().map_or(false, |s| ok(s, bound)));
+                let sets = bounds.iter().all(|b| b.set.as_ref().map_or(false, |s| ok(s, bound, free)));
                 if let E::FnDef { recname: Some(rn), .. } = &n.e {
                     bound.push(*rn);
                 }
                 for b in bounds {
                     names(b, bound);
                 }
-                sets && ok(body, bound)
+                sets && ok(body, bound, free)
             }
             E::SetMap { e, bounds } => {
-                let sets = bounds.iter().all(|b| b.set.as_ref().map_or(false, |s| ok(s, bound)));
+                let sets = bounds.iter().all(|b| b.set.as_ref().map_or(false, |s| ok(s, bound, free)));
                 for b in bounds {
                     names(b, bound);
                 }
-                sets && ok(e, bound)
+                sets && ok(e, bound, free)
             }
             E::Choose { bound: b, body } | E::SetFilter { bound: b, pred: body } => {
-                let set = b.set.as_ref().map_or(false, |s| ok(s, bound));
+                let set = b.set.as_ref().map_or(false, |s| ok(s, bound, free));
                 names(b, bound);
-                set && ok(body, bound)
+                set && ok(body, bound, free)
             }
             E::Lambda { params, body } => {
                 bound.extend(params.iter().map(|p| p.name));
-                ok(body, bound)
+                ok(body, bound, free)
             }
             E::Let { defs, body } => {
                 let mut all = true;
@@ -1491,25 +1510,25 @@ pub fn let_closed(d: &'static DefNode) -> bool {
                             bound.push(d.name); // recursive LET operators refer to themselves
                             let m2 = bound.len();
                             bound.extend(d.params.iter().map(|p| p.name));
-                            all = all && ok(&d.body, bound);
+                            all = all && ok(&d.body, bound, free);
                             bound.truncate(m2);
                         }
                     }
                 }
-                all && ok(body, bound)
+                all && ok(body, bound, free)
             }
             _ => {
                 let mut all = true;
-                for_children(n, &mut |c| all = all && ok(c, bound));
+                for_children(n, &mut |c| all = all && ok(c, bound, free));
                 all
             }
         };
         bound.truncate(mark);
         r
     }
-    let r = d.params.is_empty() && level_of(&d.body) == 0 && ok(&d.body, &mut Vec::new());
-    d.closed.set(r as i8);
-    r
+    let mut names = free.then(Vec::new);
+    let r = d.params.is_empty() && level_of(&d.body) == 0 && ok(&d.body, &mut Vec::new(), &mut names);
+    r.then(|| names.unwrap_or_default())
 }
 
 /// Can evaluating `n` yield a function constructor directly (through IF/CASE/LET/definitions)? TLC keeps such a

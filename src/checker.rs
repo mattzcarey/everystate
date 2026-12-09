@@ -873,9 +873,11 @@ pub struct Checker<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) par: Option<Box<crate::par::Par>>,
     /// Successors are kept as rows of a reusable buffer and a state is allocated only when its fingerprint
-    /// is new. Possible when nothing but the fingerprint set looks at a generated state: no CONSTRAINT,
+    /// is new. Possible when nothing but the fingerprint set looks at a generated state: no
     /// ACTION_CONSTRAINT, VIEW, SYMMETRY, action property or recorded graph. Otherwise every successor is
-    /// allocated before it is looked up.
+    /// allocated before it is looked up. A CONSTRAINT that gives the same every time in the same state
+    /// is no obstacle: a state outside it is never put in the set, so a successor found in the set is
+    /// inside it, and only one that may be new is built and has the constraint evaluated.
     flat: bool,
     /// the action `successors_with` is evaluating, or evaluated last
     act_now: Cell<u32>,
@@ -1012,7 +1014,7 @@ impl<'a> Checker<'a> {
             empty: StateData::blank(0),
             plans: if crate::compile::enabled() { Some(crate::compile::compile(model, ext.is_none())) } else { None },
             act_now: Cell::new(0),
-            flat: !opts_record && model.constraints.is_empty() && model.action_constraints.is_empty() && model.view.is_none() && model.symmetry.is_none(),
+            flat: !opts_record && model.constraints.iter().all(|c| crate::compile::same_again_in(c.e, &c.ctx)) && model.action_constraints.is_empty() && model.view.is_none() && model.symmetry.is_none(),
             idmode: false,
             store: IdStore { nv: model.vars.len(), ..Default::default() },
             rows: false,
@@ -1207,8 +1209,9 @@ impl<'a> Checker<'a> {
     /// Successors can be kept as rows and looked up before a state is built for them (see `flat`).
     /// (With action properties every step is still looked at, also one to a known state:
     /// `step_holds_ids` on rows of ids, `step_holds` on rows of values.)
+    /// (For the workers of the parallel search, whose flat paths have no constraints.)
     pub(crate) fn is_flat(&self) -> bool {
-        self.flat
+        self.flat && self.model.constraints.is_empty()
     }
     /// EVERYSTATE_EVAL_STATS: what the compiled evaluator and the step cache of this checker did.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -2843,7 +2846,7 @@ impl<'a> Checker<'a> {
         let parallel = self.par.is_some();
         #[cfg(target_arch = "wasm32")]
         let parallel = false;
-        self.idmode = self.is_flat() && !parallel && self.ext.is_none() && self.tlog.is_none();
+        self.idmode = self.flat && !parallel && self.ext.is_none() && self.tlog.is_none();
         self.rows = self.opts.record_graph && self.ext.is_none() && self.bits.is_none();
         let props = !m.implied_actions.is_empty();
         // (the steps of a trace are taken again only when that can have no effect, and the states are
@@ -3086,6 +3089,8 @@ impl<'a> Checker<'a> {
                     let ids = if keyed { &key_row } else { row };
                     // (with debug assertions an invariant known to hold is evaluated all the same)
                     let quiet = m.invariants.is_empty() || self.invariants_known(&cur_ids, ids) && !cfg!(debug_assertions);
+                    // (a constraint is evaluated below, on the state built)
+                    let quiet = quiet && m.constraints.is_empty();
                     match row_fps[i] {
                         Some(fp) if quiet => {
                             // a new state that nothing looks at, or whose invariants are known to hold

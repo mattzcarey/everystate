@@ -440,6 +440,131 @@ fn apply2(cx: &Cx, op: &'static Builtin, x: Value, y: Value) -> R<Value> {
     // (anything else, also a result out of range: the operator itself)
     cx.ev.call_builtin(op, &[x, y])
 }
+/// `f[<<a, b, ..>>]` for a function `fv` whose domain is tuples of numbers, `items` being the
+/// components: the value, found without the tuple being made. None: `fv` is another value, a
+/// component is not a number, or the tuple is not in the domain (then the tuple is made, and applied
+/// as any argument is, which also words the error).
+#[inline]
+fn apply_ints(fv: &Value, items: &[Value]) -> Option<Value> {
+    let Value::Fcn(fc) = fv else { return None };
+    let mut key = [0i64; 4];
+    for (k, x) in key.iter_mut().zip(items) {
+        let Value::Int(x) = x else { return None };
+        *k = *x;
+    }
+    let i = bsearch_ints(&fc.dom, &key[..items.len()])??;
+    Some(fc.vals[i].clone())
+}
+/// A LET definition without parameters whose value is a function of the values of some names from
+/// outside it, and of nothing else (`modules::let_free`: no state, no operator with an effect), as
+/// `points == {<<p[1] + x, p[2] + y>> : <<x, y>> \in nbrs}` is of `p`: how to read those values (a
+/// bound variable's slot, or the argument of a parameter that is such a name). None when one of them
+/// is something else, whose value could not be read without evaluating something the definition
+/// might not evaluate.
+fn memo_keys(d: &'static DefNode, head: &Rc<Sc>) -> Option<Vec<CE>> {
+    // `n` in scope `sc` is a value at hand: reading it evaluates nothing
+    fn at_hand(n: N, sc: &Rc<Sc>, depth: u32) -> bool {
+        match &n.e {
+            E::Num(_) | E::Bool(_) => true,
+            E::App { name, args, r, .. } if args.is_empty() && matches!(r.get(), Res::Local) && depth < 16 => match lookup(sc, *name) {
+                Found::Slot(_) | Found::Const(_) => true,
+                Found::Arg(a) => match &a.k {
+                    ScK::Arg { bd: ArgBd::Const(_), .. } => true,
+                    ScK::Arg { node, sc, bd: ArgBd::ByName { stable: true, .. }, .. } => at_hand(node, sc, depth + 1),
+                    _ => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    let names = crate::modules::let_free(d, true)?;
+    let mut keys: Vec<CE> = vec![];
+    for nm in names {
+        match lookup(head, nm) {
+            Found::Slot(s) => keys.push(Box::new(move |cx| Ok(cx.f.get(s)))),
+            Found::Const(_) => {}
+            Found::Arg(a) => match &a.k {
+                ScK::Arg { bd: ArgBd::Const(_), .. } => {}
+                ScK::Arg { node, sc, bd: ArgBd::ByName { ce, cache, stable: true, .. }, .. } if at_hand(node, sc, 0) => keys.push(Comp::by_name(ce.clone(), *cache, false)),
+                _ => return None,
+            },
+            Found::Let(l, _) => match &l.k {
+                ScK::Let { d, .. } if crate::modules::let_closed(d) => {}
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+    (!keys.is_empty()).then_some(keys)
+}
+/// The values a definition was found to have, by the values of the names it is a function of
+/// (`memo_keys`). A site where fewer than half of the evaluations are found stops looking.
+struct LetMemo {
+    map: RefCell<std::collections::HashMap<u64, (Vec<Value>, Value)>>,
+    asked: Cell<u32>,
+    found: Cell<u32>,
+    off: Cell<bool>,
+}
+impl LetMemo {
+    const ROOM: usize = 4096;
+    const WINDOW: u32 = 1024;
+}
+/// A key of a `LetMemo`, or a value kept in one: a value whose equal values are all the same value
+/// (no interval, which is equal to the set of its elements but prints otherwise, and nothing lazy).
+fn memo_value(v: &Value, depth: u32) -> bool {
+    match v {
+        Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Model(_) => true,
+        _ if depth > 8 => false,
+        Value::Tuple(t) => t.iter().all(|x| memo_value(x, depth + 1)),
+        Value::Record(r) => r.vals.iter().all(|x| memo_value(x, depth + 1)),
+        Value::Fcn(f) => f.dom.iter().chain(f.vals.iter()).all(|x| memo_value(x, depth + 1)),
+        Value::Set(s) => match &s.k {
+            SetK::Enum(e) => e.iter().all(|x| memo_value(x, depth + 1)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+/// `body` with a `LetMemo` over the values of `keys`.
+fn memo_let(body: CE, keys: Vec<CE>) -> CE {
+    let memo = LetMemo { map: RefCell::new(Default::default()), asked: Cell::new(0), found: Cell::new(0), off: Cell::new(false) };
+    Box::new(move |cx| {
+        if memo.off.get() {
+            return body(cx);
+        }
+        let mut kv = Vec::with_capacity(keys.len());
+        let mut h = 0u64;
+        for k in &keys {
+            let v = k(cx)?;
+            // (asked first: the word of an interval or a set not yet enumerated takes as long as its
+            // elements)
+            if !memo_value(&v, 0) {
+                return body(cx);
+            }
+            let Ok(w) = value_word(&v) else { return body(cx) };
+            h = (h ^ w).wrapping_mul(0x9E3779B97F4A7C15);
+            kv.push(v);
+        }
+        let asked = memo.asked.get() + 1;
+        memo.asked.set(asked);
+        if let Some((ks, v)) = memo.map.borrow().get(&h) {
+            if ks.iter().zip(&kv).all(|(a, b)| matches!(val_eq(a, b), Ok(true))) {
+                memo.found.set(memo.found.get() + 1);
+                return Ok(v.clone());
+            }
+        }
+        if asked == LetMemo::WINDOW && memo.found.get() < LetMemo::WINDOW / 2 {
+            memo.off.set(true);
+            memo.map.borrow_mut().clear();
+        }
+        let v = body(cx)?;
+        if !memo.off.get() && memo.map.borrow().len() < LetMemo::ROOM && memo_value(&v, 0) {
+            memo.map.borrow_mut().entry(h).or_insert_with(|| (kv, v.clone()));
+        }
+        Ok(v)
+    })
+}
 /// The parts of a definition of the shape `Fold` evaluates.
 struct FoldShape {
     /// which parameter is `S`
@@ -1549,6 +1674,11 @@ impl Comp {
                 let rec = self.rec_seen;
                 self.rec_seen |= was_rec;
                 self.stack.pop();
+                let keys = if stable && !rec && !crate::modules::let_closed(d) { memo_keys(d, head) } else { None };
+                let body = match keys {
+                    Some(keys) => memo_let(body, keys),
+                    None => body,
+                };
                 *ce.borrow_mut() = Some((Rc::new(body), stable, rec));
             }
             let (c, stable, rec) = ce.borrow().as_ref().unwrap().clone();
@@ -2153,6 +2283,48 @@ impl Comp {
                 }
                 let fvar = var_of(f);
                 let fce = self.expr(f, sc);
+                // f[a, b] and f[<<a, b>>]: the components, so that a function over tuples of numbers is
+                // searched without the tuple being made (`apply_ints`)
+                let items: Option<&'static [Node]> = match &args[..] {
+                    [a] => match &a.e {
+                        E::Op(K::Tuple, it) if (2..=4).contains(&it.len()) => Some(it),
+                        _ => None,
+                    },
+                    it if (2..=4).contains(&it.len()) => Some(it),
+                    _ => None,
+                };
+                if let Some(items) = items {
+                    let ices: Vec<CE> = items.iter().map(|a| self.expr(a, sc)).collect();
+                    let cached = if self.cache { fvar } else { None };
+                    return Box::new(move |cx| {
+                        let fv = match cached {
+                            Some(idx) => cx.cur.get(idx),
+                            None => fce(cx)?,
+                        };
+                        let mut t = [Value::Undef, Value::Undef, Value::Undef, Value::Undef];
+                        for (x, a) in t.iter_mut().zip(&ices) {
+                            *x = a(cx)?;
+                        }
+                        let k = ices.len();
+                        // (the step cache notes the argument of what it reads)
+                        let fast = if cached.is_some() && cx.rec_on.get() { None } else { apply_ints(&fv, &t[..k]) };
+                        let v = match fast {
+                            Some(v) => v,
+                            None => {
+                                let arg = Value::Tuple(TupleV::rc(t.into_iter().take(k).collect()));
+                                let v = cx.ev.apply_fcn(&fv, &arg, Some(n))?;
+                                if let (Some(idx), true) = (cached, cx.rec_on.get()) {
+                                    cx.rec.borrow_mut().reads.push((Loc::Elem(idx as u32, arg), v.clone()));
+                                }
+                                v
+                            }
+                        };
+                        if let Value::LazyFcn(lf) = &v {
+                            return lf.force(cx.ev);
+                        }
+                        Ok(v)
+                    });
+                }
                 let args: Vec<CE> = args.iter().map(|a| self.expr(a, sc)).collect();
                 if let (Some(idx), true) = (fvar, self.cache) {
                     // var[k]: for the step cache this reads one element of the variable

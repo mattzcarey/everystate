@@ -523,6 +523,13 @@ impl SetV {
                     _ => return eval_err(format!("Attempted to check if non-tuple\n{}\nis in the set of tuples:\n{}", crate::pprint::pfmt(v), crate::pprint::ppr(&fmt_set(self)))),
                 };
                 for i in 0..sets.len() {
+                    // (a number in an interval, the common case, without a call)
+                    if let (SetK::Interval(lo, hi), Value::Int(x)) = (&sets[i].k, &t[i]) {
+                        if x < lo || x > hi {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
                     if !sets[i].contains(&t[i])? {
                         return Ok(false);
                     }
@@ -1478,6 +1485,34 @@ pub fn bsearch(arr: &[Value], v: &Value) -> R<Option<usize>> {
         Value::Str(x) => among!(Str, x),
         _ => bsearch_any(arr, v),
     }
+}
+/// `bsearch` of the tuple of the numbers `key` with the steps of `bsearch_any`, where every element it
+/// meets is a tuple of as many numbers (compared then as `tuple_cmp` compares them). None: it met
+/// another element, and the general search has to answer.
+#[inline]
+pub fn bsearch_ints(arr: &[Value], key: &[i64]) -> Option<Option<usize>> {
+    let (mut lo, mut hi) = (0, arr.len());
+    while lo < hi {
+        let mid = (lo + hi) >> 1;
+        let Value::Tuple(e) = &arr[mid] else { return None };
+        if e.len() != key.len() {
+            return None;
+        }
+        let mut o = Ordering::Equal;
+        for (k, x) in key.iter().zip(e.iter()) {
+            let Value::Int(x) = x else { return None };
+            o = k.cmp(x);
+            if o != Ordering::Equal {
+                break;
+            }
+        }
+        match o {
+            Ordering::Equal => return Some(Some(mid)),
+            Ordering::Greater => lo = mid + 1,
+            Ordering::Less => hi = mid,
+        }
+    }
+    Some(None)
 }
 /// The search among values of any kinds, with the steps of TLC's search of a sorted set
 /// (ValueVec.search) and each comparison asked of `v`, as TLC asks it: where values of several kinds

@@ -186,7 +186,11 @@ constructor not yet enumerated) and `Thunk` (a delayed argument, `eval::Lazy`).
   numbers, a model value among model values and a string among strings, which is most searches; at an
   element of another kind it starts again as the general search (`bsearch_any`), which looks at the
   elements TLC's search looks at and asks each comparison of the value searched for, so the
-  comparisons made, and an error one of them gives, are TLC's.
+  comparisons made, and an error one of them gives, are TLC's. A compiled `f[a, b]` or `f[<<a, b>>]`
+  (two to four components) of a function looks for the components in a domain of tuples of numbers
+  without making the tuple (`apply_ints`, `bsearch_ints`, the steps of `bsearch_any`); at any other value
+  it makes the tuple and applies the function as before. (The loop is not an arm of `bsearch`: there it
+  made the loop for numbers 2% dearer on Philosophers.)
 - Values of several kinds in one set. TLC answers or refuses by the comparisons it happens to make.
   It does not sort the set of `{e1, ..., en}`, of `{e : x \in S}` or of a union when it makes it:
   until something sorts the set (its size, its elements, a comparison, its fingerprint), `\in` tests the
@@ -370,7 +374,15 @@ evaluation and the depth each part is evaluated at are those of the calls. No sm
 frame is taken per element. The loop is used when `S` is a set with its elements at hand and neither part
 needs the tree-walker; otherwise the call runs the compiled body as before.
 The value of a closed constant `LET` definition is asked of the tree-walker once and kept on the definition
-(`cval`), as the tree-walker keeps it.
+(`cval`), as the tree-walker keeps it. A LET definition without parameters that would be closed but for
+some names from outside it, `points == {<<p[1] + x, p[2] + y>> : <<x, y>> \in nbrs}` in an operator of `p`,
+is a function of their values (`modules::let_free`). When each of them is a bound variable's slot, a
+constant, or the parameter of an operator whose argument is such a name or a literal, its compiled body
+keeps the values it gave by the values of those names (`memo_keys`, `memo_let`): a key is compared with
+`val_eq`, keys and values are only values whose equal values are the same value (no interval, nothing
+lazy), at most 4096 per definition, and a definition that finds fewer than half of its first 1024
+evaluations stops looking. The values do not depend on the state, so they are kept from state to
+state. GameOfLife's `score(p)` is evaluated with 31% fewer instructions.
 
 A compiled field read `r.f` remembers where `f` was in the record it read last and looks there first; the
 names are scanned only when a record with other fields comes by. (A binary search over the sorted names
@@ -435,9 +447,9 @@ A trial also costs memory, which the times do not show: a state taken with the c
 the values of its successors, and the table of `hashcons` keeps them for the rest of the check. Where
 the search runs on ids or keeps its states that is the memory the states take anyway. Where it runs on
 values and lets them go (`Plans::spare`: a worker that expands on values, and one thread under a VIEW,
-SYMMETRY or a constraint when the states are released), it is memory nothing else would hold, so there
-a warm-up and trial that have added more than the cache's budget to the table (`hashcons::kept`) end
-without the cache. With large states that share little (600 numbers each in `test/liveness/Padded.tla`)
+SYMMETRY or a constraint that may not give the same every time, when the states are released), it is
+memory nothing else would hold, so there a warm-up and trial that have added more than the cache's
+budget to the table (`hashcons::kept`) end without the cache. With large states that share little (600 numbers each in `test/liveness/Padded.tla`)
 this comes before the times can decide; without it the memory of such a run followed the length of
 the trial in each worker (340 to 450 MB from run to run with four workers, and 510 to 980 MB once
 interning got cheaper and the trials longer; 300 MB now).
@@ -446,12 +458,18 @@ interning got cheaper and the trials longer; 300 MB now).
 measurement (for testing). The WebAssembly build has no clock, so the cache is off there.
 
 **4. The flat path (`checker.rs`, `flat`).** How the search loop consumes successors. When nothing but
-the fingerprint set looks at a generated state (no CONSTRAINT, ACTION_CONSTRAINT, VIEW, SYMMETRY,
-recorded graph), `successors_flat` writes the variables of all successors of a state into one
+the fingerprint set looks at a generated state (no ACTION_CONSTRAINT, VIEW, SYMMETRY, recorded graph),
+`successors_flat` writes the variables of all successors of a state into one
 reusable buffer, the loop computes each fingerprint incrementally from the parent's, probes the set, and
 allocates a state only if it is new. Otherwise `successors` allocates a state per successor first, because
-the constraints, the view or the graph need it. Both go through `successors_with`, which is the single
-place that chooses between compiled plan and tree-walker.
+the action constraints, the view or the graph need it. Both go through `successors_with`, which is the single
+place that chooses between compiled plan and tree-walker. A CONSTRAINT keeps the flat path when it
+gives the same every time in the same state (`compile::same_again_in`): a state outside it never goes
+into the fingerprint set, so a successor found there is inside it and is dropped as any state seen
+before, and one that may be new is built and has the constraints evaluated before it is stored, as
+on the other path. (The workers of the parallel search take the other path under a constraint:
+`is_flat`.) MCLamportMutex, whose CONSTRAINT bounds the clocks, takes 11% fewer instructions with
+one worker so (maxClock = 4), and 107 instead of 125 MB.
 
 With one worker the flat case runs on ids (`idmode`): states are rows of ids (`IdStore`) and successors
 rows of ids (`successors_ids`, `stepcache::Rows`). The top of an action (disjunctions, `\E x \in S`,

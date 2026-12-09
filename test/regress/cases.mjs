@@ -448,6 +448,17 @@ Prop == ${p}`) })),
   // way to a violation
   { name: 'worker-values-come-back', file: 'Returns.tla' },
   { name: 'worker-values-come-back-violated', file: 'Returns.tla', cfg: 'SPECIFICATION Spec\nINVARIANT Inv\nPROPERTY Grows Twice\nCHECK_DEADLOCK FALSE\n' },
+  // A CONSTRAINT that gives the same in every state does not keep a search from its flat path: the
+  // counts, and the behaviour to a violation inside the constraint
+  { name: 'constraint-flat', file: 'FlatCon.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Con\nINVARIANT Inv\n' },
+  { name: 'constraint-flat-violated', file: 'FlatCon.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Con\nINVARIANT Inv2\n' },
+  // f[a, b] and f[<<a, b>>] of functions over tuples of numbers, and of a pair outside the domain
+  { name: 'tuple-application', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'tuple-application-outside', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'tuple-application-other-kinds', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT NamedInv\nCHECK_DEADLOCK FALSE\n' },
+  // LET definitions that are functions of a parameter or a bound variable, met again with the same values
+  { name: 'let-of-bound-names', file: 'LetMemo.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\n' },
+  { name: 'let-of-bound-names-violated', file: 'LetMemo.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv2\n' },
   // <<A>>_v in a temporal property (FuzzTLA AngleStutter): TLC evaluates v first and A only on a step that
   // changes v, on every step it finds
   ...Object.entries({
@@ -460,6 +471,9 @@ Init == x = 0 /\\ b \\in BOOLEAN
 Next == x < 2 /\\ x' = x + 1 /\\ b' = FALSE
 Spec == Init /\\ [][Next]_<<x, b>>
 Prop == ${p}`) })),
+  // ... and given an interval of two billion numbers, which is not kept: it is not looked at either
+  { name: 'let-of-an-interval', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n',
+    tla: `---- MODULE LetIv ----\nEXTENDS Integers\nVARIABLE x\nOp(S) == LET b == 5 \\in S IN b\nInit == x = 0\nNext == x < 4 /\\ x' = x + 1\nInv == \\A k \\in 1..10 : \\A S \\in {0..(x * 500000000)} : x = 0 \\/ Op(S)\n====\n` },
   // Values of several kinds: every answer TLC gives in one invariant, and one case for each refusal
   { name: 'mixed-answers', cfg: MIXED_CFG, tla: MIXED(MIXED_ANSWERS.map(e => `/\\ (${e})`).join('\n       ')) },
   ...MIXED_REFUSALS.map((e, i) => ({ name: 'mixed-refusal-' + (i + 1), cfg: MIXED_CFG, tla: MIXED('x < 1 \\/ ' + e) })),

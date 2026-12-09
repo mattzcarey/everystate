@@ -3028,5 +3028,45 @@
   "exit": 12,
   "generated": 24,
   "distinct": 12
+ },
+ "constraint-flat": {
+  "exit": 0,
+  "generated": 325,
+  "distinct": 108
+ },
+ "constraint-flat-violated": {
+  "exit": 12,
+  "generated": 135,
+  "distinct": 54
+ },
+ "tuple-application": {
+  "exit": 0,
+  "generated": 7,
+  "distinct": 7
+ },
+ "tuple-application-outside": {
+  "exit": 76,
+  "generated": 4,
+  "distinct": 4
+ },
+ "tuple-application-other-kinds": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "let-of-bound-names": {
+  "exit": 0,
+  "generated": 779,
+  "distinct": 523
+ },
+ "let-of-bound-names-violated": {
+  "exit": 12,
+  "generated": 533,
+  "distinct": 437
+ },
+ "let-of-an-interval": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 5
  }
 }
