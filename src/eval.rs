@@ -384,6 +384,11 @@ impl LazyFcn {
         let mut sets: Vec<Rc<SetV>> = vec![];
         for b in p.bounds {
             let s = ev.eval_set(b.set.as_ref().unwrap(), &sc)?;
+            // (only an application leaves the function as it is: for anything else TLC builds it,
+            // which sorts a domain that is not sorted yet, or fails to)
+            if s.as_made().is_some() {
+                s.elems()?;
+            }
             let cnt = if b.tuple.is_some() { 1 } else { b.names.as_ref().unwrap().len() };
             for _ in 0..cnt {
                 sets.push(s.clone());
@@ -2124,7 +2129,7 @@ impl Evaluator {
                     out.push(self.eval(e, c)?);
                     Ok(false)
                 })?;
-                mk_set(out)
+                Ok(set_as_made(out))
             }
             E::FnDef { .. } => self.eval_fn_def(n, ctx),
             E::Rec(fields, shape) => {
@@ -2233,13 +2238,20 @@ impl Evaluator {
             K::Eqv => Ok(Value::Bool(self.eval_bool(&a[0], ctx)? == self.eval_bool(&a[1], ctx)?)),
             K::Eq => Ok(Value::Bool(val_eq(&self.eval(&a[0], ctx)?, &self.eval(&a[1], ctx)?)?)),
             K::Ne => Ok(Value::Bool(!val_eq(&self.eval(&a[0], ctx)?, &self.eval(&a[1], ctx)?)?)),
-            K::In => {
+            K::In | K::NotIn => {
                 let x = self.eval(&a[0], ctx)?;
-                Ok(Value::Bool(self.eval_set(&a[1], ctx)?.contains(&x)?))
-            }
-            K::NotIn => {
-                let x = self.eval(&a[0], ctx)?;
-                Ok(Value::Bool(!self.eval_set(&a[1], ctx)?.contains(&x)?))
+                let r = match &a[1].e {
+                    // x \in {e1, ..., en}: the set is not built
+                    E::Op(K::SetEnum, e) => {
+                        let mut es = Vec::with_capacity(e.len());
+                        for y in e {
+                            es.push(self.eval(y, ctx)?);
+                        }
+                        in_as_made(&es, &x)?
+                    }
+                    _ => self.eval_set(&a[1], ctx)?.contains(&x)?,
+                };
+                Ok(Value::Bool(r == (k == K::In)))
             }
             K::Subseteq => {
                 let (mut x, mut y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
@@ -2268,6 +2280,9 @@ impl Evaluator {
             K::Cup => self.set_union(self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?),
             K::Cap => {
                 let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
+                if let Some(r) = op_as_made(1, &x, &y) {
+                    return r;
+                }
                 if x.reducible() && y.reducible() {
                     let mut out = Vec::new();
                     for e in x.elems()? {
@@ -2281,6 +2296,9 @@ impl Evaluator {
             }
             K::Diff => {
                 let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
+                if let Some(r) = op_as_made(2, &x, &y) {
+                    return r;
+                }
                 if x.reducible() {
                     let mut out = Vec::new();
                     for e in x.elems()? {
@@ -2370,7 +2388,7 @@ impl Evaluator {
                 for x in a {
                     out.push(self.eval(x, ctx)?);
                 }
-                mk_set(out)
+                Ok(set_as_made(out))
             }
             K::FnSet => Ok(Value::Set(Rc::new(SetV::new(SetK::FcnSet(self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?))))),
             K::Tuple => {
@@ -2555,6 +2573,9 @@ impl Evaluator {
     }
 
     pub(crate) fn set_union(&self, a: Rc<SetV>, b: Rc<SetV>) -> R<Value> {
+        if let Some(r) = op_as_made(0, &a, &b) {
+            return r;
+        }
         if !a.reducible() || !b.reducible() {
             return Ok(Value::Set(Rc::new(SetV::new(SetK::Cup(a, b)))));
         }

@@ -225,6 +225,12 @@ impl Table {
                     None => v.clone(),
                     Some(e) => SetV::of(e),
                 },
+                // (an enumeration that was not sorted when it was made: its node is that of the sorted
+                // set; one that cannot be sorted has no node, and no fingerprint)
+                SetK::Raw(_) => {
+                    let e = s.elems().ok()?;
+                    SetV::of(self.canon_all(e)?.unwrap_or_else(|| e.to_vec()))
+                }
                 _ => return None,
             },
             _ => return None,

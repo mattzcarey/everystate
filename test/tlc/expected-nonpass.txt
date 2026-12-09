@@ -13,8 +13,6 @@ COUNT   Github648.cfg
 KIND    InitialLivenessEvaluationError.cfg
 KIND    KSubsetAssume.cfg
 KIND    NormalizationAssume.cfg
-KIND    NormalizationLiveness.cfg
-KIND    NormalizationTLCSet.cfg
 COUNT   RandomElement.cfg
 COUNT   RandomElementXandY.cfg
 COUNT   RandomSubsetNext.cfg

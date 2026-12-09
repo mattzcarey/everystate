@@ -143,7 +143,24 @@ Error messages (exact; `ppr` = `Values.ppr(x.toString())`, see 3.4):
   (V/ValueVec.java:172-203). A comparison failure during sorting therefore surfaces as the
   "Attempted to compare ..." error of the *inserted* element's class.
 - `member` on an unnormalized set is a linear `equals` scan; on a normalized set a binary search with
-  `compareTo` (V/ValueVec.java:144-168) - the error text can differ accordingly.
+  `compareTo` (V/ValueVec.java:144-168) - the error text can differ accordingly, and so can the
+  answer: the scan is `elems[i].equals(v)` in the order the elements were given and stops at the first
+  equal one, the binary search is `v.compareTo(elems[mid])` with `mid = (low + high) >>> 1`, `high`
+  exclusive. `1 \in {1, 2, <<3>>}` is TRUE (the scan stops before the tuple), `4 \in {1, 2, <<3>>}` fails
+  in `<<3>>.equals(4)`, and `a \in {a_1, a_2, b_1}` for an untyped `a` is FALSE although the set cannot
+  be sorted.
+- What is unnormalized: the `SetEnumValue` of `{e1, ..., en}` and of `{e : x \in S}` (TI/Tool.java
+  evalAppl OPCODE_se, OPCODE_soa), and of `SetEnumValue.cup` (V/SetEnumValue.java:217-: this set's
+  elements, then those of the other set that are not `member` of this one, tested in turn; an empty
+  set returns the other one as it is). `diff` and `cap` (:175, :196) filter this set's elements by
+  `member` of the other set and keep `isNorm`. What normalizes: `size()`, `elements()`,
+  `compareTo`/`equals`, `toString`, `fingerPrint`, so also `Cardinality`, a quantifier over the set and
+  being an element of another set that is sorted. A definition is evaluated once per use
+  unless it is a constant or a LET (LazyValue), so `S == {1, <<2>>}` and `1 \in S` scans again each
+  time, while `LET T == {1, <<2>>} IN Cardinality(T) = 2 \/ 1 \in T` fails at the first conjunct.
+- `FcnRcdValue.select` of an explicit domain (V/FcnRcdValue.java:376, :436) is a linear `equals` scan
+  of the domain when the function is not normalized or has fewer than 32 keys
+  (`LINEAR_SEARCH_THRESHOLD`), a binary search otherwise.
 - `RecordValue.normalize` sorts fields by name token; duplicate => `"Field name " + name +
   " occurs multiple times in record."` (V/RecordValue.java:601-641).
 - `FcnRcdValue.normalize` sorts the explicit domain by `compareTo`; duplicate => `"The value\n" + d +
@@ -365,6 +382,12 @@ Per generated initial state, in generation order:
    implied-init => `TLC_PROPERTY_VIOLATED_INITIAL`.
 
 Because the state is enqueued before the invariant check, the violating initial state is on the queue.
+
+A state whose fingerprint fails is reported as `TLC_INITIAL_STATE` with `errState.toString()`
+(T/ModelChecker.java:200-203). When the state cannot be printed either (a variable holds a set whose
+elements cannot be sorted, `x = {1, <<2>>}`), that call throws out of the handler: the run ends with
+the general "TLC threw an unexpected exception" report of that error, no second pass, no summary
+lines, exit status 255. As the value of a successor the same set is exit 75 after the usual report.
 
 ### 4.3 Successors (`Worker.run` T/Worker.java:95-137, `Worker.addElement` :418-490)
 

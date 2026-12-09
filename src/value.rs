@@ -92,6 +92,11 @@ pub struct FilterSet {
 
 pub enum SetK {
     Enum(Vec<Value>),
+    /// An enumeration as it was made, not sorted: TLC sorts a set when it first needs its elements in
+    /// order, and until then finds an element by testing each in turn for equality. Only what cannot
+    /// be sorted, or what answers differently before it is (`uneven`), is kept this way
+    /// (`set_as_made`); `elems()` sorts it, as for any other set that is not `Enum`.
+    Raw(Vec<Value>),
     Interval(i64, i64),
     Subset(Rc<SetV>),
     FcnSet(Rc<SetV>, Rc<SetV>),
@@ -262,7 +267,15 @@ impl SetV {
     }
     #[inline]
     pub fn reducible(&self) -> bool {
-        matches!(self.k, SetK::Enum(_) | SetK::Interval(..))
+        matches!(self.k, SetK::Enum(_) | SetK::Raw(_) | SetK::Interval(..))
+    }
+    /// The elements of an enumeration that has not been sorted, in the order they were made in.
+    #[inline]
+    pub fn as_made(&self) -> Option<&[Value]> {
+        match &self.k {
+            SetK::Raw(e) if self.cache.get().is_none() => Some(e),
+            _ => None,
+        }
     }
     /// Is the set finite? An enumerable set is, and so is the set of k-subsets of a finite set, which
     /// is kept as it is and never enumerated.
@@ -274,7 +287,7 @@ impl SetV {
     }
     pub fn enumerable(&self) -> bool {
         match &self.k {
-            SetK::Enum(_) | SetK::Interval(..) => true,
+            SetK::Enum(_) | SetK::Raw(_) | SetK::Interval(..) => true,
             SetK::Subset(b) => b.enumerable(),
             SetK::FcnSet(d, r) => d.enumerable() && r.enumerable(),
             SetK::RecSet(_, s) | SetK::Cross(s) => s.iter().all(|x| x.enumerable()),
@@ -399,6 +412,14 @@ impl SetV {
             _ => self.size(),
         }
     }
+    /// A model value asked of a set that has none (ModelValue.modelValueMember): not an element when
+    /// it is untyped, an error when it is typed.
+    fn has_model(&self, m: StrId) -> R<bool> {
+        if model_type(m).is_none() {
+            return Ok(false);
+        }
+        eval_err(format!("Attempted to check if the typed model value {} is an element of\n{}", str_of(m), crate::pprint::ppr(&fmt_set(self))))
+    }
     fn is_derived(&self) -> bool {
         matches!(self.k, SetK::Cup(..) | SetK::Cap(..) | SetK::Diff(..) | SetK::Union(_) | SetK::Filter(_))
     }
@@ -408,7 +429,7 @@ impl SetV {
             SetK::Interval(lo, hi) => match v {
                 Value::Int(i) => Ok(i >= lo && i <= hi),
                 _ => {
-                    if hi < lo || matches!(v, Value::Model(_)) {
+                    if hi < lo || matches!(v, Value::Model(m) if model_type(*m).is_none()) {
                         Ok(false)
                     } else {
                         eval_err(format!("Attempted to check if the value:\n{}\nis in the integer interval {}", fmt(v), fmt_set(self)))
@@ -475,9 +496,13 @@ impl SetV {
                 Ok(true)
             }
             SetK::RecSet(names, sets) => {
+                // (SetOfRcdsValue.member: a record, which the empty tuple is, or a model value)
                 let r = match v {
                     Value::Record(r) if r.names.len() == names.len() => r,
-                    _ => return Ok(false),
+                    Value::Record(_) => return Ok(false),
+                    Value::Tuple(t) if t.is_empty() => return Ok(false),
+                    Value::Model(m) => return self.has_model(*m),
+                    _ => return eval_err(format!("Attempted to check if non-record\n{}\nis in the set of records:\n{}", fmt(v), crate::pprint::ppr(&fmt_set(self)))),
                 };
                 for i in 0..names.len() {
                     if r.names[i] != names[i] || !sets[i].contains(&r.vals[i])? {
@@ -487,9 +512,13 @@ impl SetV {
                 Ok(true)
             }
             SetK::Cross(sets) => {
+                // (SetOfTuplesValue.member: a tuple, a function whose keys are numbers, or a model value)
                 let t = match v {
                     Value::Tuple(t) if t.len() == sets.len() => t,
-                    _ => return Ok(false),
+                    Value::Tuple(_) => return Ok(false),
+                    Value::Fcn(f) if f.dom.iter().all(|k| matches!(k, Value::Int(_))) => return Ok(false),
+                    Value::Model(m) => return self.has_model(*m),
+                    _ => return eval_err(format!("Attempted to check if non-tuple\n{}\nis in the set of tuples:\n{}", crate::pprint::pfmt(v), crate::pprint::ppr(&fmt_set(self)))),
                 };
                 for i in 0..sets.len() {
                     if !sets[i].contains(&t[i])? {
@@ -499,9 +528,11 @@ impl SetV {
                 Ok(true)
             }
             SetK::Seq(base) => {
+                // (the Seq of TLC's Sequences module: a tuple or a model value)
                 let t = match v {
                     Value::Tuple(t) => t,
-                    _ => return Ok(false),
+                    Value::Model(m) => return self.has_model(*m),
+                    _ => return eval_err(format!("Attempted to check if the value:\n{}\nis an element of {}.", crate::pprint::pfmt(v), crate::pprint::ppr(&fmt_set(self)))),
                 };
                 for x in t.iter() {
                     if !base.contains(x)? {
@@ -514,7 +545,7 @@ impl SetV {
                 let ok = match (kind, v) {
                     (Inf::Nat, Value::Int(i)) => *i >= 0,
                     (Inf::Int, Value::Int(_)) | (Inf::Real, Value::Int(_)) | (Inf::String, Value::Str(_)) => true,
-                    (_, Value::Model(_)) => false,
+                    (_, Value::Model(m)) => return self.has_model(*m),
                     _ => return eval_err(format!("Attempted to check if the value:\n{}\nis in {}.", fmt(v), fmt_set(self))),
                 };
                 Ok(ok)
@@ -544,6 +575,15 @@ impl SetV {
                     return Ok(bsearch(c, v)?.is_some());
                 }
                 match &self.k {
+                    // (TLC's ValueVec.search of a vector that is not sorted)
+                    SetK::Raw(es) => {
+                        for e in es {
+                            if val_eq(e, v)? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
                     SetK::Cup(a, b) => Ok(a.contains(v)? || b.contains(v)?),
                     SetK::Cap(a, b) => Ok(a.contains(v)? && b.contains(v)?),
                     SetK::Diff(a, b) => Ok(a.contains(v)? && !b.contains(v)?),
@@ -742,6 +782,7 @@ impl SetV {
     fn compute(&self) -> R<Vec<Value>> {
         match &self.k {
             SetK::Enum(_) => unreachable!(),
+            SetK::Raw(es) => tlc_sort(es.clone()).map_err(|(e, _)| e),
             SetK::Interval(lo, hi) => {
                 // (2^31 integers or more: TLC's error, where the vector would be 32 GB)
                 self.counted()?;
@@ -938,30 +979,47 @@ impl SetV {
 }
 
 // ---- kinds, comparison, equality ----
-fn kind_name(v: &Value) -> &'static str {
-    match v {
+// TLC compares and tests equality from the left: `a.compareTo(b)` and `a.equals(b)` are methods of the
+// class of `a`, and what `b` may be, and the words of the refusal, are that class's (TLC_NOTES 1.1 to
+// 1.3). `compare(a, b)` and `val_eq(a, b)` are those two calls, so the order of the arguments matters
+// where one of the two classes accepts the other and not the other way round (a tuple and a record).
+/// TLC's refusal to compare (`eq`: to test the equality of) `a` with a value its class does not accept.
+#[cold]
+fn kind_fail<X>(a: &Value, b: &Value, eq: bool) -> R<X> {
+    use crate::pprint::pfmt;
+    let op = if eq { "check equality of" } else { "compare" };
+    let kind = match a {
         Value::Bool(_) => "boolean",
         Value::Int(_) => "integer",
         Value::Str(_) => "string",
-        Value::Model(_) => "model value",
-        Value::Tuple(_) => "tuple",
-        Value::Record(_) => "record",
-        Value::Fcn(_) => "function",
-        Value::Set(_) => "set",
-        _ => "operator",
-    }
+        Value::Set(_) => return eval_err(format!("Attempted to {} the set {} with the value:\n{}", op, pfmt(a), pfmt(b))),
+        Value::Record(_) => return eval_err(format!("Attempted to {} record:\n{}\nwith non-record\n{}", op, pfmt(a), pfmt(b))),
+        Value::Tuple(_) | Value::Fcn(_) => return eval_err(format!("Attempted to {} the function {} with the value:\n{}", op, pfmt(a), pfmt(b))),
+        _ => return eval_err(format!("Attempted to {} {} with {}", op, fmt(a), fmt(b))),
+    };
+    // (BoolValue.equals has words of its own)
+    let op = if eq && kind == "boolean" { "compare equality of" } else { op };
+    eval_err(format!("Attempted to {} {} {} with non-{}:\n{}", op, kind, pfmt(a), kind, pfmt(b)))
 }
 #[cold]
 fn cmp_fail<X>(a: &Value, b: &Value) -> R<X> {
-    eval_err(format!("Attempted to compare the {} {} with the {} {}", kind_name(a), fmt(a), kind_name(b), fmt(b)))
+    kind_fail(a, b, false)
 }
 #[cold]
 fn eq_fail<X>(a: &Value, b: &Value) -> R<X> {
-    eval_err(format!("Attempted to check equality of the {} {} with the {} {}", kind_name(a), fmt(a), kind_name(b), fmt(b)))
+    kind_fail(a, b, true)
+}
+/// A key that is not a number where TLC compares the keys of a function with `1..n`, the domain of a
+/// tuple (FcnRcdValue.compareTo and equals with a domain kept as an interval).
+#[cold]
+fn key_fail<X>(k: &Value, eq: bool, colon: bool) -> R<X> {
+    eval_err(format!("Attempted to compare {} with non-integer{}\n{}.", if eq { "an integer" } else { "integer" }, if colon { ":" } else { "" }, crate::pprint::pfmt(k)))
 }
 
 
-fn model_cmp(m: StrId, o: &Value) -> R<Ordering> {
+/// The model value `m` compared with `o` (`left`: `m.compareTo(o)`; otherwise `o` is not a model value
+/// and its class asks `m`, ModelValue.modelValueCompareTo).
+fn model_cmp(m: StrId, o: &Value, left: bool) -> R<Ordering> {
     if let Value::Model(x) = o {
         if m != *x && any_typed() {
             if let (Some(t1), Some(t2)) = (model_type(m), model_type(*x)) {
@@ -973,7 +1031,7 @@ fn model_cmp(m: StrId, o: &Value) -> R<Ordering> {
         return Ok(m.0.cmp(&x.0));
     }
     if any_typed() && model_type(m).is_some() {
-        return eval_err(format!("Attempted to compare the typed model value {} with the non-model value\n{}", str_of(m), fmt(o)));
+        return eval_err(format!("Attempted to compare the typed model value {} and {}non-model value\n{}", str_of(m), if left { "" } else { "the " }, crate::pprint::pfmt(o)));
     }
     Ok(Ordering::Less) // an untyped model value is smaller than every non-model value
 }
@@ -1055,8 +1113,8 @@ fn compare_rest(a: &Value, b: &Value) -> R<Ordering> {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
         (Value::Str(x), Value::Str(y)) => Ok(x.0.cmp(&y.0)),
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
-        (Value::Model(m), _) => model_cmp(*m, b),
-        (_, Value::Model(m)) => Ok(model_cmp(*m, a)?.reverse()),
+        (Value::Model(m), _) => model_cmp(*m, b, true),
+        (_, Value::Model(m)) => Ok(model_cmp(*m, a, false)?.reverse()),
         (Value::Int(_), _) | (Value::Str(_), _) | (Value::Bool(_), _) => cmp_fail(a, b),
         (Value::Set(x), Value::Set(y)) => {
             if let (SetK::Inf(i), SetK::Inf(j)) = (&x.k, &y.k) {
@@ -1097,19 +1155,33 @@ fn compare_rest(a: &Value, b: &Value) -> R<Ordering> {
     }
 }
 
+/// A tuple, a record and a function of another form, two of different forms (TLC_NOTES 1.2). A record
+/// compares with records only, and the empty tuple is one. A tuple compares as the function on `1..n`:
+/// by size, then key by key, and a key that is not a number is an error. A function and a record
+/// compare by size, then key by key, then value by value.
+///
+/// Which of TLC's classes made a value is not kept, and the same tuple, record or function made by
+/// `[x \in S |-> e]` over an enumerated `S`, or by `:>`, is a function with its keys listed, which
+/// compares with any other such function key by key. Where that answers and the form taken here
+/// refuses, TLC answers for some spellings, so the answer is given (`fcn_listed_cmp`).
 fn fcn_cmp(a: &Value, b: &Value) -> R<Ordering> {
+    fcn_form_cmp(a, b).or_else(|e| fcn_listed_cmp(a, b).map_err(|_| e))
+}
+/// Two functions with their keys listed (FcnRcdValue.compareTo): by size, then key by key, then
+/// value by value.
+fn fcn_listed_cmp(a: &Value, b: &Value) -> R<Ordering> {
     let (da, db) = (domain_elems(a)?, domain_elems(b)?);
     if da.len() != db.len() {
         return Ok(da.len().cmp(&db.len()));
     }
-    let (va, vb) = (fcn_values(a)?, fcn_values(b)?);
     for i in 0..da.len() {
         let c = compare(&da[i], &db[i])?;
         if c != Ordering::Equal {
             return Ok(c);
         }
     }
-    for i in 0..da.len() {
+    let (va, vb) = (fcn_values(a)?, fcn_values(b)?);
+    for i in 0..va.len() {
         let c = compare(&va[i], &vb[i])?;
         if c != Ordering::Equal {
             return Ok(c);
@@ -1117,8 +1189,99 @@ fn fcn_cmp(a: &Value, b: &Value) -> R<Ordering> {
     }
     Ok(Ordering::Equal)
 }
+fn fcn_form_cmp(a: &Value, b: &Value) -> R<Ordering> {
+    let (va, vb) = (fcn_values(a)?, fcn_values(b)?);
+    if matches!(a, Value::Record(_)) {
+        return if vb.is_empty() { Ok(Ordering::Greater) } else { cmp_fail(a, b) };
+    }
+    if va.len() != vb.len() {
+        return Ok(va.len().cmp(&vb.len()));
+    }
+    let tuple = matches!(a, Value::Tuple(_));
+    if tuple || matches!(b, Value::Tuple(_)) {
+        for (i, k) in domain_elems(if tuple { b } else { a })?.iter().enumerate() {
+            let Value::Int(k) = k else {
+                return key_fail(k, false, tuple);
+            };
+            if *k != i as i64 + 1 {
+                let c = k.cmp(&(i as i64 + 1));
+                return Ok(if tuple { c.reverse() } else { c });
+            }
+        }
+    } else {
+        let (da, db) = (domain_elems(a)?, domain_elems(b)?);
+        for i in 0..da.len() {
+            let c = compare(&da[i], &db[i])?;
+            if c != Ordering::Equal {
+                return Ok(c);
+            }
+        }
+    }
+    for i in 0..va.len() {
+        let c = compare(&va[i], &vb[i])?;
+        if c != Ordering::Equal {
+            return Ok(c);
+        }
+    }
+    Ok(Ordering::Equal)
+}
+/// `fcn_cmp` for equality (the equals methods of the same classes).
+fn fcn_eq(a: &Value, b: &Value) -> R<bool> {
+    fcn_form_eq(a, b).or_else(|e| fcn_listed_eq(a, b).map_err(|_| e))
+}
+fn fcn_listed_eq(a: &Value, b: &Value) -> R<bool> {
+    let (da, db) = (domain_elems(a)?, domain_elems(b)?);
+    if da.len() != db.len() {
+        return Ok(false);
+    }
+    for i in 0..da.len() {
+        if !val_eq(&da[i], &db[i])? {
+            return Ok(false);
+        }
+    }
+    let (va, vb) = (fcn_values(a)?, fcn_values(b)?);
+    for i in 0..va.len() {
+        if !val_eq(&va[i], &vb[i])? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+fn fcn_form_eq(a: &Value, b: &Value) -> R<bool> {
+    let (va, vb) = (fcn_values(a)?, fcn_values(b)?);
+    if matches!(a, Value::Record(_)) {
+        return if vb.is_empty() { Ok(false) } else { eq_fail(a, b) };
+    }
+    if va.len() != vb.len() {
+        return Ok(false);
+    }
+    let tuple = matches!(a, Value::Tuple(_));
+    if tuple || matches!(b, Value::Tuple(_)) {
+        for (i, k) in domain_elems(if tuple { b } else { a })?.iter().enumerate() {
+            match k {
+                Value::Int(k) if *k == i as i64 + 1 => {}
+                Value::Int(_) => return Ok(false),
+                _ => return key_fail(k, true, true),
+            }
+        }
+    } else {
+        let (da, db) = (domain_elems(a)?, domain_elems(b)?);
+        for i in 0..da.len() {
+            if !val_eq(&da[i], &db[i])? {
+                return Ok(false);
+            }
+        }
+    }
+    for i in 0..va.len() {
+        if !val_eq(&va[i], &vb[i])? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
-fn model_eq(m: StrId, o: &Value) -> R<bool> {
+/// `model_cmp` for equality (ModelValue.equals and modelValueEquals).
+fn model_eq(m: StrId, o: &Value, left: bool) -> R<bool> {
     if let Value::Model(x) = o {
         if m == *x {
             return Ok(true);
@@ -1131,7 +1294,8 @@ fn model_eq(m: StrId, o: &Value) -> R<bool> {
         return Ok(false);
     }
     if model_type(m).is_some() {
-        return eval_err(format!("Attempted to check equality of typed model value {} and non-model value\n{}", str_of(m), fmt(o)));
+        let the = if left { "" } else { "the " };
+        return eval_err(format!("Attempted to check equality of {}typed model value {} and {}non-model value\n{}", the, str_of(m), the, crate::pprint::pfmt(o)));
     }
     Ok(false)
 }
@@ -1149,8 +1313,8 @@ fn val_eq_composite(a: &Value, b: &Value) -> R<bool> {
         (Value::Int(x), Value::Int(y)) => Ok(x == y),
         (Value::Str(x), Value::Str(y)) => Ok(x == y),
         (Value::Bool(x), Value::Bool(y)) => Ok(x == y),
-        (Value::Model(m), _) => model_eq(*m, b),
-        (_, Value::Model(m)) => model_eq(*m, a),
+        (Value::Model(m), _) => model_eq(*m, b, true),
+        (_, Value::Model(m)) => model_eq(*m, a, false),
         (Value::Int(_) | Value::Str(_) | Value::Bool(_) | Value::Undef, _) => eq_fail(a, b),
         (_, Value::Int(_) | Value::Str(_) | Value::Bool(_) | Value::Undef) => eq_fail(a, b),
         (Value::Set(x), Value::Set(y)) => set_eq(x, y),
@@ -1209,7 +1373,7 @@ fn val_eq_composite(a: &Value, b: &Value) -> R<bool> {
             }
             Ok(true)
         }
-        (Value::Tuple(_) | Value::Record(_) | Value::Fcn(_), Value::Tuple(_) | Value::Record(_) | Value::Fcn(_)) => Ok(false), // canonical forms differ
+        (Value::Tuple(_) | Value::Record(_) | Value::Fcn(_), Value::Tuple(_) | Value::Record(_) | Value::Fcn(_)) => fcn_eq(a, b),
         (Value::Closure(x), Value::Closure(y)) if Rc::ptr_eq(x, y) => Ok(true),
         (Value::DefRef(x), Value::DefRef(y)) if Rc::ptr_eq(x, y) => Ok(true),
         (Value::LazyFcn(x), Value::LazyFcn(y)) if Rc::ptr_eq(x, y) => Ok(true),
@@ -1286,9 +1450,9 @@ pub fn scalar_cmp(a: &Value, b: &Value) -> Option<Ordering> {
 
 pub fn bsearch(arr: &[Value], v: &Value) -> R<Option<usize>> {
     // A number among numbers, a model value among model values, a string among strings: the keys of
-    // most functions and the elements of most sets. The same steps as below without telling the kinds
-    // of the two values at each; at an element of another kind the search starts again below, where
-    // it takes these steps once more and then goes on.
+    // most functions and the elements of most sets, searched without telling the kinds of the two
+    // values at each step. Among values of one such kind any search gives the same answer; at an
+    // element of another kind the search starts again below, with the steps of TLC's.
     macro_rules! among {
         ($kind:ident, $x:expr) => {{
             let (mut lo, mut hi) = (0isize, arr.len() as isize - 1);
@@ -1313,21 +1477,30 @@ pub fn bsearch(arr: &[Value], v: &Value) -> R<Option<usize>> {
         _ => bsearch_any(arr, v),
     }
 }
+/// The search among values of any kinds, with the steps of TLC's search of a sorted set
+/// (ValueVec.search) and each comparison asked of `v`, as TLC asks it: where values of several kinds
+/// lie together, which of them the search meets, and from which side, decides whether it answers.
 fn bsearch_any(arr: &[Value], v: &Value) -> R<Option<usize>> {
-    let (mut lo, mut hi) = (0isize, arr.len() as isize - 1);
-    while lo <= hi {
-        let mid = (lo + hi) >> 1;
-        let c = match scalar_cmp(&arr[mid as usize], v) {
-            Some(c) => c,
-            None => compare_composite(&arr[mid as usize], v)?,
-        };
-        match c {
-            Ordering::Equal => return Ok(Some(mid as usize)),
-            Ordering::Less => lo = mid + 1,
-            Ordering::Greater => hi = mid - 1,
-        }
+    macro_rules! search {
+        ($cmp:expr) => {{
+            let (mut lo, mut hi) = (0, arr.len());
+            while lo < hi {
+                let mid = (lo + hi) >> 1;
+                match $cmp(&arr[mid])? {
+                    Ordering::Equal => return Ok(Some(mid)),
+                    Ordering::Greater => lo = mid + 1,
+                    Ordering::Less => hi = mid,
+                }
+            }
+            Ok(None)
+        }};
     }
-    Ok(None)
+    // (a value that is no scalar is never compared as one)
+    if matches!(v, Value::Int(_) | Value::Str(_) | Value::Bool(_) | Value::Model(_)) {
+        search!(|e| compare(v, e))
+    } else {
+        search!(|e| compare_composite(v, e))
+    }
 }
 
 /// Stable sort with a fallible comparator: the first comparison error is reported.
@@ -1351,20 +1524,67 @@ pub fn try_sort_by<T>(a: &mut [T], mut f: impl FnMut(&T, &T) -> R<Ordering>) -> 
     }
 }
 
-pub fn sort_dedup(mut a: Vec<Value>) -> R<Vec<Value>> {
+pub fn sort_dedup(a: Vec<Value>) -> R<Vec<Value>> {
+    sort_or_keep(a, false).map_err(|(e, _)| e.unwrap())
+}
+/// `sort_dedup`, which gives the elements back as they were when they cannot be sorted, with TLC's
+/// error. `made`: they are those of a set TLC makes without sorting it, and are also given back, with
+/// no error, when the set answers differently before it is sorted (`uneven`).
+///
+/// Whether elements can be sorted depends on which pairs the sort compares. Numbers, strings and
+/// Booleans among themselves, and model values where none is typed, always can. Others are sorted in
+/// any way, and only when that fails, or when the elements are `uneven`, in TLC's way (`tlc_sort`), which
+/// then decides.
+fn sort_or_keep(a: Vec<Value>, made: bool) -> Result<Vec<Value>, (Option<Box<Fail>>, Vec<Value>)> {
     if a.len() < 2 {
         return Ok(a);
     }
-    let mut sorted = true;
+    let (mut sorted, mut alike) = (true, true);
     for i in 1..a.len() {
-        if compare(&a[i - 1], &a[i])? != Ordering::Less {
-            sorted = false;
-            break;
+        match compare(&a[i - 1], &a[i]) {
+            Ok(Ordering::Less) => {}
+            Ok(_) => {
+                sorted = false;
+                break;
+            }
+            Err(_) => return sort_uneven(a, made),
         }
+        alike &= std::mem::discriminant(&a[i - 1]) == std::mem::discriminant(&a[i]);
     }
-    if sorted {
+    // (in order and of one kind, model values aside: most sets, kept as they are without a second look)
+    if sorted && alike && !matches!(a[0], Value::Model(_)) {
         return Ok(a);
     }
+    if sorted {
+        // (which of a tuple, a record, a function and a model value there are: see `uneven`)
+        let mut forms = 0u8;
+        for x in &a {
+            forms |= match x {
+                Value::Tuple(_) => 1,
+                Value::Record(_) => 2,
+                Value::Fcn(_) => 4,
+                Value::Model(_) => 8,
+                _ => 0,
+            };
+        }
+        if (forms & 7).count_ones() > 1 || (forms & 8 != 0 && uneven(&a)) {
+            return sort_uneven(a, made);
+        }
+        return Ok(a);
+    }
+    if !a.iter().all(|x| scalar_cmp(&a[0], x).is_some()) {
+        if uneven(&a) {
+            return sort_uneven(a, made);
+        }
+        let kept = a.clone();
+        return match sort_any(a) {
+            Ok(a) => Ok(a),
+            Err(_) => sort_uneven(kept, made),
+        };
+    }
+    sort_any(a).map_err(|e| (Some(e), Vec::new()))
+}
+fn sort_any(mut a: Vec<Value>) -> R<Vec<Value>> {
     try_sort_by(&mut a, compare)?;
     let mut out: Vec<Value> = Vec::with_capacity(a.len());
     for v in a {
@@ -1377,8 +1597,127 @@ pub fn sort_dedup(mut a: Vec<Value>) -> R<Vec<Value>> {
     }
     Ok(out)
 }
+fn sort_uneven(a: Vec<Value>, made: bool) -> Result<Vec<Value>, (Option<Box<Fail>>, Vec<Value>)> {
+    if made && uneven(&a) {
+        return Err((None, a));
+    }
+    tlc_sort(a).map_err(|(e, a)| (Some(e), a))
+}
+/// Whether an element can meet one it does not compare with while others are found or passed
+/// without an error, so that the order of the elements, and whether TLC has sorted them, decide what
+/// a search answers: two of a tuple, a record and a function of another form, or a typed model value
+/// beside anything but a model value of its type. (Only the elements themselves are looked at, not
+/// their parts.)
+fn uneven(a: &[Value]) -> bool {
+    let typed = any_typed();
+    let (mut forms, mut ty, mut other) = (0u8, None, false);
+    for x in a {
+        match x {
+            Value::Tuple(_) => forms |= 1,
+            Value::Record(_) => forms |= 2,
+            Value::Fcn(_) => forms |= 4,
+            Value::Model(m) if typed => match (model_type(*m), ty) {
+                (None, _) => other = true,
+                (t, None) => ty = t,
+                (t, _) => other |= t != ty,
+            },
+            _ => other = true,
+        }
+    }
+    forms.count_ones() > 1 || (ty.is_some() && (other || forms != 0))
+}
+/// TLC's sort of the elements of a set (ValueVec.sort): each element in turn is put among those before
+/// it by a binary search, and one equal to an element met there is dropped. The same comparisons in
+/// the same order, so the same error, which comes with the elements as they were.
+fn tlc_sort(a: Vec<Value>) -> Result<Vec<Value>, (Box<Fail>, Vec<Value>)> {
+    let mut out: Vec<Value> = Vec::with_capacity(a.len());
+    for (i, x) in a.iter().enumerate() {
+        if i == 0 {
+            out.push(x.clone());
+            continue;
+        }
+        let (mut c, mut at, mut lo, mut hi) = (Ordering::Equal, 0, 0, out.len());
+        while lo < hi {
+            at = lo + ((hi - lo) >> 1);
+            c = match compare(x, &out[at]) {
+                Ok(c) => c,
+                Err(e) => return Err((e, a)),
+            };
+            match c {
+                Ordering::Equal => break,
+                Ordering::Less => hi = at,
+                Ordering::Greater => lo = at + 1,
+            }
+        }
+        match c {
+            Ordering::Equal => {}
+            Ordering::Less => out.insert(at, x.clone()),
+            Ordering::Greater => out.insert(at + 1, x.clone()),
+        }
+    }
+    Ok(out)
+}
 pub fn mk_set(elems: Vec<Value>) -> R<Value> {
     Ok(SetV::of(sort_dedup(elems)?))
+}
+/// The set of `{e1, ..., en}` and of `{e : x \in S}`, which TLC makes without sorting it. It is sorted
+/// here as every set is, unless it cannot be or answers differently before it is: then it is kept
+/// as it was made (`SetK::Raw`).
+pub fn set_as_made(elems: Vec<Value>) -> Value {
+    match sort_or_keep(elems, true) {
+        Ok(e) => SetV::of(e),
+        Err((_, e)) => raw_set(e),
+    }
+}
+/// `v \in {e1, ..., en}` with the elements as the enumeration has them: TLC has just made the set and
+/// has not sorted it, so it tests each element in turn for equality (ValueVec.search).
+pub fn in_as_made(es: &[Value], v: &Value) -> R<bool> {
+    for e in es {
+        if val_eq(e, v)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// A set kept as it was made (one of fewer than two elements is sorted as it is).
+fn raw_set(elems: Vec<Value>) -> Value {
+    if elems.len() < 2 {
+        return SetV::of(elems);
+    }
+    Value::Set(Rc::new(SetV::new(SetK::Raw(elems))))
+}
+/// `a \cup b` (`op` 0), `a \cap b` (1) and `a \ b` (2) where one of the two is an enumeration that has
+/// not been sorted, as TLC's SetEnumValue makes them (cup, cap, diff): from the elements of the one
+/// in their order, with the other asked for each, and not sorted either. None: for the general code.
+pub fn op_as_made(op: u8, a: &Rc<SetV>, b: &Rc<SetV>) -> Option<R<Value>> {
+    let keep = |es: &[Value], of: &Rc<SetV>, by: &Rc<SetV>, want: bool| -> R<Value> {
+        let mut out = Vec::with_capacity(es.len());
+        for e in es {
+            if by.contains(e)? == want {
+                out.push(e.clone());
+            }
+        }
+        Ok(if out.len() == es.len() { Value::Set(of.clone()) } else { raw_set(out) })
+    };
+    match (op, a.as_made(), b.as_made()) {
+        (0, Some(es), _) if b.reducible() => Some((|| {
+            // (the other set is enumerated, so sorted, and what it adds comes after)
+            let mut out = es.to_vec();
+            for e in b.elems()? {
+                if !a.contains(e)? {
+                    out.push(e.clone());
+                }
+            }
+            Ok(if out.len() == es.len() { Value::Set(a.clone()) } else { raw_set(out) })
+        })()),
+        (0, Some(_), _) => Some(Ok(Value::Set(Rc::new(SetV::new(SetK::Cup(a.clone(), b.clone())))))),
+        // (the union with the empty set is the other set as it is)
+        (0, None, Some(_)) if matches!(&a.k, SetK::Enum(e) if e.is_empty()) || matches!(&a.k, SetK::Interval(lo, hi) if hi < lo) => Some(Ok(Value::Set(b.clone()))),
+        (1, Some(es), _) => Some(keep(es, a, b, true)),
+        (1, None, Some(es)) if !a.reducible() => Some(keep(es, b, a, true)),
+        (2, Some(es), _) => Some(keep(es, a, b, false)),
+        _ => None,
+    }
 }
 
 // ---- functions ----
@@ -1875,6 +2214,24 @@ fn fmt_set_into(s: &SetV, o: &mut String) {
             o.push_str(&format!("kSubset({}, ", k));
             fmt_set_into(b, o);
             o.push(')');
+        }
+        // (TLC sorts a set to print it; when it cannot, the message that says so has the elements as made)
+        SetK::Raw(es) => {
+            let e = match s.elems() {
+                Ok(e) => e,
+                Err(e) => {
+                    FMT_ERR.with(|c| {
+                        let mut c = c.borrow_mut();
+                        if c.is_none() {
+                            *c = Some(e);
+                        }
+                    });
+                    es
+                }
+            };
+            o.push('{');
+            join(e, ", ", o);
+            o.push('}');
         }
         _ => {
             if s.is_derived() && s.enumerable() {

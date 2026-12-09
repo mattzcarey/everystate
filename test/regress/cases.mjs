@@ -34,6 +34,60 @@ W == {"s", "t", "u"}
 Init == x = 0
 Next == x < 7 /\\ x' = x + 1
 Inv == ${Inv}`);
+// values of several kinds in one set, equality or function (`mixed-...` below): `a` and `b` are model
+// values, `a_1`, `a_2` and `b_1` typed ones. TLC answers or refuses by which values it compares, which
+// depends on the order of the elements of a set it has not sorted yet.
+const MIXED_CFG = 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\nCONSTANTS a = a b = b a_1 = a_1 a_2 = a_2 b_1 = b_1\n';
+const MIXED = (Inv, Init = 'x = 0', Next = "x < 2 /\\ x' = x + 1") => m('MixedKinds', 'Naturals, TLC, FiniteSets, Sequences', `CONSTANTS a, b, a_1, a_2, b_1
+VARIABLE x
+R == {1, <<2>>}
+R2 == {a_1, a_2, b_1}
+In(T) == 1 \\in T
+F == (a :> 10) @@ (1 :> 11) @@ (b :> 12) @@ (2 :> 12) @@ (5 :> 15)
+K == [i \\in {<<1, "a">>, <<2, 3>>, <<3, 3>>} |-> 1]
+Init == ${Init}
+Next == ${Next}
+Inv == ${Inv}`);
+const MIXED_ANSWERS = [
+  'a \\notin {a_1, a_2, b_1}', '1 \\in {1, 2, <<3>>, 4, 5}', '2 \\in {1, 2, <<3>>, 4, 5}', '1 \\in {1, "x"}', '1 \\in {1, 1, <<2>>}',
+  'a \\notin {1, "x", <<2>>}', 'a_1 \\in {a_1, b_1}', '1 \\in R', 'In(R)', 'In({1, <<2>>})', 'a \\notin R2', '1 \\in <<{1, <<2>>}>>[1]',
+  '1 \\in [p |-> {1, <<2>>}].p', 'LET T == {1, <<2>>} IN (1 \\in T) /\\ (1 \\in T)', '\\A y \\in {1} : y \\in {1, <<2>>}',
+  '1 \\in {IF y = 1 THEN 1 ELSE <<y>> : y \\in {1, 2}}', '{1} \\subseteq {1, <<2>>}', '{1, 2} \\subseteq {1, 2, <<3>>}',
+  '{1} \\in SUBSET {1, <<2>>}', '{1} \\in {{1}, {1, <<2>>}}', 'IsFiniteSet({1, <<2>>})',
+  '1 \\in ({a} \\cup {1})', 'a \\in ({1} \\cup {a})', 'Cardinality({a, 1} \\cup {b, 1}) = 3', '1 \\in ({1, <<2>>} \\ {a})',
+  '1 \\in ({1, <<2>>} \\cup {1})', '1 \\in ({} \\cup {1, <<2>>})', '1 \\in ({1, <<2>>} \\cup {a})',
+  '<<1, 1>> \\in {1, <<2>>} \\X {1}', '<<1>> \\in Seq({1, <<2>>})', '[p |-> 1] \\in [p : {1, <<2>>}]', '<<1, 1>> \\in [{1, 2} -> {1, <<2>>}]',
+  'a \\notin {1, 2} \\X {1}', 'a \\notin Seq({1})', 'a \\notin [p : {1}]', 'a \\notin [{1} -> {1}]', 'a \\notin Nat', 'a \\notin STRING',
+  'a \\notin BOOLEAN', 'a \\notin 1..3', '"s" \\notin 3..1', 'a_1 \\notin 3..1', 'a_1 \\notin {}', 'a \\notin {y \\in Nat : y > 0}',
+  '[p |-> 1] \\notin {<<1, 2>>}', '<<1, 2>> \\in {<<1, 2>>, [p |-> 1]}', '[p |-> 1] \\in {<<1, 2>>, [p |-> 1]}', '[p |-> 1] \\in {[p |-> 1], <<1, 2>>}',
+  'Cardinality({[p |-> 1], <<1, 2>>}) = 2', 'Cardinality({[p |-> 1], (a :> 1)}) = 2', 'Cardinality({<<1>>, (2 :> 1), (0 :> 1)}) = 3',
+  '<<>> \\notin {[p |-> 1]}', '[q |-> 2] \\notin {<<1, 2>>, <<3, 4>>}',
+  '<<1, 2>> # [p |-> 1]', '<<1>> # (2 :> 1)', '(2 :> 1) # <<1>>', '(a :> 1) # [p |-> 1]', '(1 :> 1 @@ 3 :> 3) # [p |-> 1]', '<<>> = [p \\in {} |-> 1]',
+  'a # <<1>>', 'a_1 # a', 'a # a_1', '{a_1, a} # {b_1}', '<<a_1, 1>> # <<a_2, "s">>', '{1, 2} # {"a"}', '[p |-> 1, q |-> "x"] # [p |-> 2, q |-> 3]',
+  '(a :> 1) # (1 :> 1)', '(1 :> 1) # (a :> 1)', '[i \\in {1, 2} |-> 0] # [n \\in {a, b} |-> 0]', '[n \\in {a, b} |-> 0] # [i \\in {1, 2} |-> 0]',
+  '[n \\in {"p", "q"} |-> 0] # [n \\in {a, b} |-> 0]', '(1 :> 1) \\in {(a :> 1), (1 :> 1)}', '<<>> # [p |-> 1]',
+  'F[a] = 10', 'F[1] = 11', 'K[<<2, 3>>] = 1', 'K[<<3, 3>>] = 1', '[i \\in {1, "s"} |-> i][1] = 1',
+];
+const MIXED_REFUSALS = [
+  '4 \\in {1, 2, <<3>>, 4, 5}', '<<3>> \\in {1, 2, <<3>>}', '1 \\in {"x", 1}', 'a_2 \\in {a_1, b_1}', 'a_1 \\in {a, b, 1}', '1 \\in {a_1, a}',
+  '"x" \\in {a, 1, 2, b, 3}', '<<2>> \\in R', 'Cardinality({1, 2, <<3>>}) = 3', '{1, 2, <<3>>} = {1}', '\\E y \\in {1, 2, <<3>>} : y = 1',
+  '1 \\in ({1, <<2>>} \\cup {3})', '1 \\in ({3} \\cup {1, <<2>>})', '1 \\in ({1, <<2>>} \\cap {1})', '1 \\in ({1, <<2>>} \\ {5})',
+  '1 \\in ({1, 2} \\ {1, <<2>>})', '1 \\in ({1} \\cup {"s"})', '{1, <<2>>} \\subseteq {1, <<2>>}', '{3} \\subseteq {1, 2, <<3>>}',
+  '{1} \\in {{1, <<2>>}, {1}}', '1 \\in {y \\in {1, <<2>>} : TRUE}', '1 \\in {y : y \\in {1, <<2>>}}', '2 \\in {IF y = 1 THEN 1 ELSE <<y>> : y \\in {1, 2}}',
+  'LET T == {1, <<2>>} IN 1 \\in T /\\ Cardinality(T) = 2', '1 \\in UNION {{1, <<2>>}, {3}}', '{1, <<2>>} # {}', 'x \\in {0, 1, <<2>>}', 'x \\in {<<2>>, 0, 1}',
+  '1 \\in {1, 2} \\X {1}', 'a_1 \\in {1, 2} \\X {1}', '[p |-> 1] \\in Seq({1})', '<<1>> \\in [p : {1}]', '{1} \\in [{1} -> {1}]', '"s" \\in Nat', 'a_1 \\in Nat',
+  '1 \\in STRING', '"s" \\in 1..3', 'a_1 \\in 1..3', '<<1>> = [p |-> 1]', '<<1>> = ("s" :> 1)', '1 = <<1>>', '{} = <<>>', 'a_1 = <<1>>',
+  'a_1 = b_1', '{a_1} = {b_1}', '<<1, a_1>> = <<"s", a_2>>', '[p |-> 1, q |-> "x"] = [p |-> 1, q |-> 3]', '{1} = {"a"}', '1..2 = {"a", "b"}', '{1, "a"} = {1, "a"}',
+  'F["s"] = 1', 'F[a_1] = 1', 'F[<<1>>] = 1', 'K[<<1, 5>>] = 1', '(1 :> 2 @@ "s" :> 3)[1] = 2', '<<1, 2>>[a] = 1', '[p |-> 1][1] = 1',
+  '[i \\in {1, "s"} |-> i] = <<>>', '[i \\in {1, <<2>>} |-> i][2] = 2', '[F EXCEPT !["s"] = 1][1] = 1',
+];
+// a set that cannot be sorted as the value of a variable, or met while a state is computed: [Init, Next]
+const MIXED_STATES = [
+  ['x = 0', "x = 0 /\\ x' = {1, <<2>>}"], ['x = 0', "x = 0 /\\ x' \\in {{1, <<2>>}}"], ['x = 0', "x = 0 /\\ x' \\in {1, <<2>>}"],
+  ['x = 0', "x = 0 /\\ 1 \\in {1, <<2>>} /\\ x' = 1"], ['x = 0', "x = 0 /\\ 3 \\in {1, <<2>>} /\\ x' = 1"], ['x = 0', "x = 0 /\\ x' \\in {a_1, b_1}"],
+  ['x = {1, <<2>>}', "x' = x"], ['x \\in {1, <<2>>}', "x' = x"], ['x \\in {{1, <<2>>}}', "x' = x"], ['x = 0 \\/ x = {1, <<2>>}', "x' = x"],
+  ['x = {1} \\cup {"a"}', "x' = x"], ['x = <<1, {1, <<2>>}>>', "x' = x"],
+];
 // evaluation errors: E(v) fails for v = 2, in each place TLC evaluates an expression of the specification.
 // TLC's exit status depends on the kind of error and on what its second pass over the state meets
 // (a general error, one of a standard module's operators, Assert, a stack overflow)
@@ -343,6 +397,10 @@ Next == x < 3 /\\ x' = x + 1`) })),
   // way to a violation
   { name: 'worker-values-come-back', file: 'Returns.tla' },
   { name: 'worker-values-come-back-violated', file: 'Returns.tla', cfg: 'SPECIFICATION Spec\nINVARIANT Inv\nPROPERTY Grows Twice\nCHECK_DEADLOCK FALSE\n' },
+  // Values of several kinds: every answer TLC gives in one invariant, and one case for each refusal
+  { name: 'mixed-answers', cfg: MIXED_CFG, tla: MIXED(MIXED_ANSWERS.map(e => `/\\ (${e})`).join('\n       ')) },
+  ...MIXED_REFUSALS.map((e, i) => ({ name: 'mixed-refusal-' + (i + 1), cfg: MIXED_CFG, tla: MIXED('x < 1 \\/ ' + e) })),
+  ...MIXED_STATES.map(([init, next], i) => ({ name: 'mixed-state-' + (i + 1), cfg: MIXED_CFG, tla: MIXED('TRUE', init, next) })),
   // Operators of a LET as actions: Next is taken apart through them (L(1), L(2), the two parts of Op for
   // M, T), and the fairness conditions name the same actions through a LET of their own and directly
   ...['P1', 'P2', 'P3'].map(p => ({ name: 'let-operator-actions-' + p.toLowerCase(), cfg: `SPECIFICATION Spec\nPROPERTY ${p}\n`, tla: m('LetLive', 'Naturals', `VARIABLES x, y

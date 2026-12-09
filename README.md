@@ -349,7 +349,7 @@ Checked against it:
 
 - [tlaplus/Examples](https://github.com/tlaplus/Examples), models up to 5 s: 122 of 122 match on
   result and exact state counts.
-- TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 389 of 414 match.
+- TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 391 of 414 match.
 - pstack `statechart` corpus: 33 of 33 outputs byte-identical.
 
 ## Speed

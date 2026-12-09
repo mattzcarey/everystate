@@ -1928,7 +1928,7 @@ impl Comp {
                                 out.push(e(cx)?);
                                 Ok(false)
                             })?;
-                            mk_set(out)
+                            Ok(set_as_made(out))
                         });
                     }
                 };
@@ -1950,7 +1950,7 @@ impl Comp {
                             out.push(e(cx)?);
                         }
                     }
-                    mk_set(out)
+                    Ok(set_as_made(out))
                 })
             }
             E::FnDef { bounds, body, is_rec, .. } => {
@@ -2595,7 +2595,20 @@ impl Comp {
             }
             K::In | K::NotIn => {
                 let want = k == K::In;
-                let (x, s) = (self.expr(&a[0], sc), self.expr(&a[1], sc));
+                let x = self.expr(&a[0], sc);
+                if let E::Op(K::SetEnum, e) = &a[1].e {
+                    // x \in {e1, ..., en}: the set is not built (as the tree-walker)
+                    let ces: Vec<CE> = e.iter().map(|y| self.expr(y, sc)).collect();
+                    return Box::new(move |cx| {
+                        let x = x(cx)?;
+                        let mut es = Vec::with_capacity(ces.len());
+                        for c in &ces {
+                            es.push(c(cx)?);
+                        }
+                        Ok(Value::Bool(in_as_made(&es, &x)? == want))
+                    });
+                }
+                let s = self.expr(&a[1], sc);
                 if let (Some(idx), true) = (var_of(&a[1]), self.cache) {
                     // x \in var: for the step cache this reads whether one value is in the variable
                     return Box::new(move |cx| {
@@ -2680,6 +2693,9 @@ impl Comp {
                     }
                     let x = as_set(x(cx)?)?;
                     let y = as_set(y(cx)?)?;
+                    if let Some(r) = op_as_made(if diff { 2 } else { 1 }, &x, &y) {
+                        return r;
+                    }
                     if x.reducible() && (diff || y.reducible()) {
                         let mut out = Vec::new();
                         for e in x.elems()? {
@@ -2705,7 +2721,7 @@ impl Comp {
                     for c in &ces {
                         out.push(c(cx)?);
                     }
-                    mk_set(out)
+                    Ok(set_as_made(out))
                 })
             }
             K::Tuple => {

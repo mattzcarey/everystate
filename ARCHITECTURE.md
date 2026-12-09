@@ -177,11 +177,34 @@ constructor not yet enumerated) and `Thunk` (a delayed argument, `eval::Lazy`).
   took from the set built.
 - Composite values cache their hash (`h`, 0 = not computed). Values are immutable once built, and states
   share unchanged values with their parents (`Rc`), so most of a state is never hashed twice.
-- Comparison (`compare`) follows TLC's rules, including its errors for incomparable values. The search
+- Comparison (`compare`) and equality (`val_eq`) follow TLC's rules, including its errors for
+  incomparable values, and are asked of the left value as TLC asks them: a record compares only with
+  a record, a tuple compares as a function over `1..n`, an untyped model value differs from everything,
+  a typed one refuses everything but a model value of its type or an untyped one. The search
   for a key in a domain or an element in a set (`bsearch`) has a loop of its own for a number among
   numbers, a model value among model values and a string among strings, which is most searches; at an
-  element of another kind it starts again as the general search, so the comparisons made, and an error
-  one of them gives, are the same.
+  element of another kind it starts again as the general search (`bsearch_any`), which looks at the
+  elements TLC's search looks at and asks each comparison of the value searched for, so the
+  comparisons made, and an error one of them gives, are TLC's.
+- Values of several kinds in one set. TLC answers or refuses by the comparisons it happens to make.
+  It does not sort the set of `{e1, ..., en}`, of `{e : x \in S}` or of a union when it makes it:
+  until something sorts the set (its size, its elements, a comparison, its fingerprint), `\in` tests the
+  elements in the order written, for equality. `1 \in {1, 2, <<3>>}` is TRUE, `4 \in {1, 2, <<3>>}` and
+  `Cardinality({1, 2, <<3>>})` are errors. Sets are sorted here when they are made, which gives the same
+  answers whenever every pair of elements can be compared. The others keep their elements as made
+  (`SetK::Raw`, from `set_as_made`): a set that cannot be sorted, and one whose elements are `uneven`
+  (two of a tuple, a record and a function of another form, or a typed model value beside something
+  that is not of its type), where the unsorted search can answer differently from the sorted one.
+  `contains` on such a set is TLC's linear search; anything that needs its elements sorts it with
+  TLC's sort (`tlc_sort`, the same comparisons in the same order) and gives its error. `\cup`, `\cap`
+  and `\` with such a set take TLC's steps (`op_as_made`), and `x \in {e1, ..., en}` with the
+  enumeration written there never builds the set (`in_as_made`). A state with such a set has no
+  fingerprint: TLC's error for the state. What is not followed: TLC also keeps a set unsorted when all
+  its elements compare, which shows only in which error is reported, and it tells a function made
+  with `:>` or a constructor over a set from the tuple or record equal to it, where the two forms
+  answer differently: `(a :> 1) = (1 :> 1)` is FALSE and `(a :> 1) = <<1>>` an error in TLC. Where
+  one of the forms answers and the other refuses, the answer is given (`fcn_cmp`, `fcn_eq`), so
+  `(a :> 1) = <<1>>` is FALSE here.
 
 A state (`eval::StateData`) is a vector of values, one per variable, with a process-unique `id` (a
 `Cell`: the search on ids refills one buffer for state after state, with a new id each time, `refill`).

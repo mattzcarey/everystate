@@ -225,6 +225,15 @@ pub(crate) fn ser_set(s: &SetV, out: &mut Vec<u8>) -> bool {
             put_u(out, e.len() as u64);
             e.iter().all(|x| ser_value(x, out))
         }
+        // (an enumeration that was not sorted when it was made: sorted, it is the set above)
+        SetK::Raw(_) => match s.elems() {
+            Ok(e) => {
+                out.push(T_ENUM);
+                put_u(out, e.len() as u64);
+                e.iter().all(|x| ser_value(x, out))
+            }
+            Err(_) => false,
+        },
         SetK::Interval(lo, hi) => {
             out.push(T_INTERVAL);
             put_i(out, *lo);

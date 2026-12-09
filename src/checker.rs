@@ -2170,6 +2170,19 @@ impl<'a> Checker<'a> {
     /// that state, which the initial predicate gave). TLC computes them once more to find the
     /// expressions that failed, fails again, and exits with the status of that: 75, whatever failed.
     fn init_failed(&self, e: &Fail, state: Option<Vec<TraceStep>>) -> CheckResult {
+        // TLC reports the error with the state, and a state it cannot print (a set whose elements
+        // cannot be put in order) ends the run there with the error of printing it: no second pass
+        // and no summary.
+        if let (Fail::Tla(_), Some(st)) = (e, &state) {
+            let s = &st[0].state;
+            let bad = (0..self.nvars).filter(|&i| !s.is_undef(i)).find_map(|i| crate::value::fmt_checked(&s.get(i)).err());
+            if let Some(pe) = bad {
+                let mut r = self.error(self.describe_err(&pe, false), None);
+                r.exit = Some(255);
+                r.print_summary = false;
+                return r;
+            }
+        }
         let mut r = self.error(self.describe_err(e, true), state);
         if matches!(e, Fail::Tla(_)) {
             r.exit = Some(75);
