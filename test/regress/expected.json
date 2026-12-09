@@ -2184,6 +2184,66 @@
   "generated": 13081,
   "distinct": 5000
  },
+ "tableau-order-leads": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-eventually-always-leads": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "tableau-order-implies-always": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-implies-now": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "tableau-order-nested-implies": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-not-eventually": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-plain": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "tableau-order-never": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-enabled": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-leads-to-not": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-not-in-tlc-tableau": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "tableau-order-not-in-tlc-tableau-disjunction": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
  "function-merge": {
   "exit": 0,
   "generated": 14989,

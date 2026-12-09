@@ -158,7 +158,9 @@ from the Java implementation, and the community-module operators (21 of 21 runna
   `BagToSet` of a set that cannot be enumerated (TLC: the module's error, here a general one). A
   successor with an undefined variable is counted as TLC counts it, but TLC also prints it as the last
   state, with `null` for the variable. The WebAssembly command (`wasm/cli.mjs`) exits with 255 for
-  every evaluation error.
+  every evaluation error. The predicates of a property's tableau are asked of every state as in TLC,
+  in TLC's order and up to the first that is false (`[]b ~> Bad` with `b` false never evaluates `Bad`,
+  in both).
 - How a value is printed depends, in TLC, on how it was made and not only on what it is; everystate has
   one form for equal values. Where they differ:
   - TLC remembers that a function was defined over an interval. `DOMAIN [i \in 2..3 |-> i]` is printed

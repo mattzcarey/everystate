@@ -667,7 +667,15 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
   gives the counts the search had then (255, or 14 for `Assert`; no second pass). TLC asks whether a
   state is consistent with a particle of the tableau one predicate after the other, up to the first
   that is false, the initial particles for an initial state and all of them for a successor;
-  `Part::asked` has the predicates in the order of the formula, which is TLC's as far as it is known.
+  `Part::preds` has them in TLC's order: `tlc_orders` builds TLC's tableau (TBPar's particle
+  closure, with `/\` and `\/` split in halves as `LNConj.makeBinary` does) and takes the order of its
+  particles, falling back to the order of the formula where the tableau would be too large (it is
+  built after ours, which fails first on a formula too large to check). Our tableau can have
+  particles TLC's has not (TLC splits a disjunction only when neither side is in the particle yet);
+  `Part::tlc` marks those it has. TLC asks this of every state it finds, also for particles the
+  product graph never reaches, so before the check every particle TLC has is asked of every initial
+  state and every successor (`all_particles`, only for predicates without effects, and not in a
+  state the search has asked already), on the tableaux the check then uses.
 - **Simulation** has no second pass. An exception while a behaviour is generated (the next-state
   relation, a constraint) is reported inside "TLC threw an unexpected exception": as a
   `tlc2.tool.EvalException` and with the statistics for the kinds `"module"` and `"assert"`, as a

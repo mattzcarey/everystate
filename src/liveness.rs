@@ -7,7 +7,7 @@ use crate::eval::*;
 use crate::intern::*;
 use crate::model::*;
 use crate::value::{make_record, TupleV, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 // ---- live expressions ----
@@ -128,11 +128,12 @@ struct Group {
 }
 
 struct Part {
+    /// the predicates in the order TLC evaluates them in (`tlc_orders`): the check stops at the
+    /// first that is false, as TLC does
     preds: Vec<L>,
-    /// the predicates in the order TLC evaluates them in, as far as it is known: that of the formula
-    /// (TLC's particle keeps the terms in the order it derived them). It shows only when one of
-    /// them cannot be evaluated (`Liveness::first_failure`).
-    asked: Vec<L>,
+    /// TLC's tableau has this particle too (ours can have more: TLC splits a disjunction only when
+    /// neither side is in the particle yet)
+    tlc: bool,
     succ: Vec<usize>,
     // insertion-ordered sets (JS Set semantics): the order decides the numbering of particles
     set: Vec<usize>,
@@ -801,14 +802,14 @@ impl<'a, 'b> Liveness<'a, 'b> {
 
     /// Whether state `t` is consistent with the particles of the tableaux `tabs`, as TLC asks it
     /// (TBGraphNode.isConsistent: the predicates of a particle up to the first that is false): of the
-    /// initial particles (`init`) or of all. Only an error matters.
-    fn tableau_preds(&mut self, tabs: &[Tableau], t: usize, init: bool) -> R<()> {
+    /// initial particles (`init`) or of all, or only of those TLC has (`only_tlc`). Only an error matters.
+    fn tableau_preds(&mut self, tabs: &[Tableau], t: usize, init: bool, only_tlc: bool) -> R<()> {
         for tb in tabs {
             for (i, part) in tb.parts.iter().enumerate() {
-                if init && !tb.init.contains(&i) {
+                if (init && !tb.init.contains(&i)) || (only_tlc && !part.tlc) {
                     continue;
                 }
-                for x in &part.asked {
+                for x in &part.preds {
                     let holds = if t < self.s {
                         self.eval_le(x, t, -1)?
                     } else {
@@ -824,10 +825,65 @@ impl<'a, 'b> Liveness<'a, 'b> {
         }
         Ok(())
     }
+    /// TLC asks every state it finds whether it is consistent with the particles of its tableau (the
+    /// initial ones for an initial state), where the check asks only for the pairs of state and
+    /// particle it comes to: so every state found is asked here as TLC asks it, before the check, and
+    /// an error comes before what the check finds. Only the particles TLC has are asked.
+    fn all_particles(&mut self, tabs: &[Tableau]) -> R<()> {
+        // (not a predicate that may print or give another value when evaluated again: that one is
+        // evaluated only where the check asks, as before)
+        fn plain(x: &LE, atoms: &[Atom]) -> bool {
+            match x {
+                LE::Atom { id, .. } => match &atoms[*id].kind {
+                    AtomKind::Expr(e) => crate::compile::same_again_in(e, &atoms[*id].ctx),
+                    _ => false,
+                },
+                LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => plain(a, atoms),
+                LE::And(xs, _) | LE::Or(xs, _) => xs.iter().all(|y| plain(y, atoms)),
+                LE::Bool(_) => true,
+            }
+        }
+        let preds = || tabs.iter().flat_map(|t| &t.parts).flat_map(|p| &p.preds);
+        if preds().next().is_none() || !preds().all(|x| plain(x, &self.atoms)) {
+            return Ok(());
+        }
+        fn ids_of(x: &LE, out: &mut Vec<usize>) {
+            match x {
+                LE::Atom { id, .. } => out.push(*id),
+                LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => ids_of(a, out),
+                LE::And(xs, _) | LE::Or(xs, _) => xs.iter().for_each(|y| ids_of(y, out)),
+                LE::Bool(_) => {}
+            }
+        }
+        let mut ids = vec![];
+        preds().for_each(|x| ids_of(x, &mut ids));
+        ids.sort_unstable();
+        ids.dedup();
+        // (a state where the search has every predicate already did not fail there)
+        let known = |live: &Liveness, t: usize| ids.iter().all(|&id| live.state_cache.get(id).and_then(|v| v.get(t)).is_some_and(|v| *v != 0));
+        let c = self.checker;
+        for &i in &c.inits {
+            if (i as usize) < self.s && !known(self, i as usize) {
+                self.tableau_preds(tabs, i as usize, true, true)?;
+            }
+        }
+        let mut reached = vec![false; self.s];
+        for &t in &self.e_to {
+            if (t as usize) < self.s {
+                reached[t as usize] = true;
+            }
+        }
+        for t in 0..self.s {
+            if reached[t] && !known(self, t) {
+                self.tableau_preds(tabs, t, false, true)?;
+            }
+        }
+        Ok(())
+    }
     /// What TLC evaluates of the temporal formulas when state `s` has been expanded (LiveCheck.addNextState):
     /// the conditions of the possible-error models in `s` and on its steps, and the predicates of the
     /// tableau in the states the steps lead to.
-    fn as_expanded(&mut self, groups: &[Group], tabs: &[Tableau], s: usize) -> R<()> {
+    fn as_expanded(&mut self, groups: &[Group], tabs: &[Tableau], s: usize, only_tlc: bool) -> R<()> {
         let edges = self.e_start[s] as usize..self.e_start[s + 1] as usize;
         for p in groups.iter().flat_map(|g| &g.pems) {
             for x in &p.ae_state {
@@ -840,7 +896,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             }
         }
         for e in edges {
-            self.tableau_preds(tabs, self.e_to[e] as usize, false)?;
+            self.tableau_preds(tabs, self.e_to[e] as usize, false, only_tlc)?;
         }
         Ok(())
     }
@@ -849,20 +905,23 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// the other ones in every state it has expanded, and stops at the first that fails; the check of
     /// the graph evaluates what it needs when it needs it, so it comes to the error later, and maybe to
     /// another one. Gives the first initial state (true) or expanded state (false) at which an
-    /// evaluation fails, taking the states in the order of the search, and the error.
+    /// evaluation fails, taking the states in the order of the search, and the error: first among
+    /// the particles TLC has, then (an error only the check met) among all.
     fn first_failure(&mut self, groups: &[Group]) -> Option<(bool, usize, Box<Fail>)> {
         let tabs: Vec<Tableau> = groups.iter().filter_map(|g| self.build_tableau(&g.tf).ok()).collect();
         let c = self.checker;
-        for &i in &c.inits {
-            match self.tableau_preds(&tabs, i as usize, true) {
-                Err(e) if evaluation_failed(&e) => return Some((true, i as usize, e)),
-                _ => {}
+        for only_tlc in [true, false] {
+            for &i in &c.inits {
+                match self.tableau_preds(&tabs, i as usize, true, only_tlc) {
+                    Err(e) if evaluation_failed(&e) => return Some((true, i as usize, e)),
+                    _ => {}
+                }
             }
-        }
-        for s in 0..self.s {
-            match self.as_expanded(groups, &tabs, s) {
-                Err(e) if evaluation_failed(&e) => return Some((false, s, e)),
-                _ => {}
+            for s in 0..self.s {
+                match self.as_expanded(groups, &tabs, s, only_tlc) {
+                    Err(e) if evaluation_failed(&e) => return Some((false, s, e)),
+                    _ => {}
+                }
             }
         }
         None
@@ -1126,6 +1185,228 @@ impl<'a, 'b> Liveness<'a, 'b> {
         let mut it = Interner { ids: HashMap::new(), forms: vec![], lv: self };
         let root = it.intern(tf);
         let forms = it.forms;
+        /// TLC's tableau (TBGraph, TBPar.particleClosure) on the formula made binary as TLC makes it
+        /// (LNConj.makeBinary): for each particle, by its formulas and those it requires next, the
+        /// predicates in the order its list has them, which is the order TLC evaluates them in
+        /// (TBGraphNode.isConsistent). None if the tableau is too large.
+        #[allow(clippy::type_complexity)]
+        fn tlc_orders(forms: &[Form], lits: &[Option<(bool, String)>], root: usize) -> Option<HashMap<(Vec<usize>, Vec<usize>), Vec<usize>>> {
+            #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+            enum T {
+                Leaf(usize),
+                Conj(u32, u32),
+                Disj(u32, u32),
+                All(u32),
+                Even(u32),
+                Next(u32),
+            }
+            struct Ts {
+                ts: Vec<T>,
+                ids: HashMap<T, u32>,
+            }
+            impl Ts {
+                fn mk(&mut self, t: T) -> u32 {
+                    if let Some(&i) = self.ids.get(&t) {
+                        return i;
+                    }
+                    self.ts.push(t);
+                    self.ids.insert(t, self.ts.len() as u32 - 1);
+                    self.ts.len() as u32 - 1
+                }
+                fn bin(&mut self, forms: &[Form], f: usize) -> u32 {
+                    let ff = &forms[f];
+                    match ff.kind {
+                        Kind::Pred => self.mk(T::Leaf(f)),
+                        Kind::And | Kind::Or => self.list(forms, &ff.kids, ff.kind == Kind::And),
+                        Kind::Always => {
+                            let b = self.bin(forms, ff.kids[0]);
+                            self.mk(T::All(b))
+                        }
+                        Kind::Eventually => {
+                            let b = self.bin(forms, ff.kids[0]);
+                            self.mk(T::Even(b))
+                        }
+                    }
+                }
+                fn list(&mut self, forms: &[Form], kids: &[usize], and: bool) -> u32 {
+                    if kids.len() == 1 {
+                        return self.bin(forms, kids[0]);
+                    }
+                    let mid = kids.len() / 2;
+                    let (l, r) = (self.list(forms, &kids[..mid], and), self.list(forms, &kids[mid..], and));
+                    self.mk(if and { T::Conj(l, r) } else { T::Disj(l, r) })
+                }
+            }
+            struct Cl<'x> {
+                ts: Ts,
+                lits: &'x [Option<(bool, String)>],
+                alphas: Vec<(u32, u32, u32)>,
+                betas: Vec<(u32, u32, u32)>,
+            }
+            impl Cl<'_> {
+                fn consistent(&self, terms: &[u32]) -> bool {
+                    let lit = |t: &u32| match self.ts.ts[*t as usize] {
+                        T::Leaf(f) => self.lits[f].as_ref(),
+                        _ => None,
+                    };
+                    let pos: Vec<&String> = terms.iter().filter_map(lit).filter(|l| l.0).map(|l| &l.1).collect();
+                    !terms.iter().filter_map(lit).any(|l| !l.0 && pos.contains(&&l.1))
+                }
+                fn closure(&mut self, terms: Vec<u32>) -> Vec<Vec<u32>> {
+                    // the positive closure, for the alpha and beta triples
+                    let (mut tps, mut pos) = (terms.clone(), vec![]);
+                    while let Some(ln) = tps.pop() {
+                        pos.push(ln);
+                        match self.ts.ts[ln as usize] {
+                            T::Next(b) => tps.push(b),
+                            T::Even(b) | T::All(b) => {
+                                pos.push(self.ts.mk(T::Next(ln)));
+                                tps.push(b);
+                            }
+                            T::Conj(a, b) | T::Disj(a, b) => {
+                                tps.push(a);
+                                tps.push(b);
+                            }
+                            T::Leaf(_) => {}
+                        }
+                    }
+                    let (mut alphas, mut betas) = (vec![], vec![]);
+                    for &ln in &pos {
+                        match self.ts.ts[ln as usize] {
+                            T::All(b) => alphas.push((ln, b, self.ts.mk(T::Next(ln)))),
+                            T::Conj(a, b) => alphas.push((ln, a, b)),
+                            T::Even(b) => betas.push((ln, b, self.ts.mk(T::Next(ln)))),
+                            T::Disj(a, b) => betas.push((ln, a, b)),
+                            _ => {}
+                        }
+                    }
+                    self.alphas = alphas;
+                    self.betas = betas;
+                    self.pc(terms)
+                }
+                fn pc(&mut self, terms: Vec<u32>) -> Vec<Vec<u32>> {
+                    if !self.consistent(&terms) {
+                        return vec![];
+                    }
+                    let mut t1 = terms.clone();
+                    let mut i = 0;
+                    while i < t1.len() {
+                        let ln = t1[i];
+                        let k = match self.ts.ts[ln as usize] {
+                            T::All(b) => Some((b, self.ts.mk(T::Next(ln)))),
+                            T::Conj(a, b) => Some((a, b)),
+                            _ => None,
+                        };
+                        if let Some((k1, k2)) = k {
+                            match (t1.contains(&k1), t1.contains(&k2)) {
+                                (true, true) => {}
+                                (true, false) => t1.push(k2),
+                                (false, true) => t1.push(k1),
+                                (false, false) => t1.extend([k1, k2]),
+                            }
+                        }
+                        i += 1;
+                    }
+                    loop {
+                        let mut done = true;
+                        for &(a, b, c) in &self.alphas {
+                            if t1.contains(&b) && t1.contains(&c) && !t1.contains(&a) {
+                                t1.push(a);
+                                done = false;
+                            }
+                        }
+                        if done {
+                            break;
+                        }
+                    }
+                    if t1.len() > terms.len() && !self.consistent(&t1) {
+                        return vec![];
+                    }
+                    self.pcb(t1)
+                }
+                fn pcb(&mut self, terms: Vec<u32>) -> Vec<Vec<u32>> {
+                    for &ln in &terms {
+                        let k = match self.ts.ts[ln as usize] {
+                            T::Even(b) => Some((b, self.ts.mk(T::Next(ln)))),
+                            T::Disj(a, b) => Some((a, b)),
+                            _ => None,
+                        };
+                        if let Some((k1, k2)) = k {
+                            if !terms.contains(&k1) && !terms.contains(&k2) {
+                                let ps1 = self.pc([&terms[..], &[k1]].concat());
+                                let ps2 = self.pc([&terms[..], &[k2]].concat());
+                                let in2: HashSet<Vec<u32>> = ps2.iter().map(|q| set_of(q)).collect();
+                                let mut res: Vec<Vec<u32>> = ps1.into_iter().filter(|p| !in2.contains(&set_of(p))).collect();
+                                res.extend(ps2);
+                                return res;
+                            }
+                        }
+                    }
+                    for i in 0..self.betas.len() {
+                        let (a, b, c) = self.betas[i];
+                        if (terms.contains(&b) || terms.contains(&c)) && !terms.contains(&a) {
+                            return self.pc([&terms[..], &[a]].concat());
+                        }
+                    }
+                    vec![terms]
+                }
+            }
+            // (a particle is a set of terms: compared as sorted lists, not pair by pair)
+            fn set_of(p: &[u32]) -> Vec<u32> {
+                let mut k = p.to_vec();
+                k.sort_unstable();
+                k.dedup();
+                k
+            }
+            let mut cl = Cl { ts: Ts { ts: vec![], ids: HashMap::new() }, lits, alphas: vec![], betas: vec![] };
+            let of_form: Vec<u32> = (0..forms.len()).map(|f| cl.ts.bin(forms, f)).collect();
+            let mut form_of: HashMap<u32, usize> = HashMap::new();
+            for (f, t) in of_form.iter().enumerate() {
+                form_of.entry(*t).or_insert(f);
+            }
+            let mut nodes: Vec<Vec<u32>> = vec![];
+            let mut seen = HashSet::new();
+            for p in cl.closure(vec![of_form[root]]) {
+                if seen.insert(set_of(&p)) {
+                    nodes.push(p);
+                }
+            }
+            let mut i = 0;
+            while i < nodes.len() {
+                let imps: Vec<u32> = nodes[i].iter().filter_map(|t| if let T::Next(b) = cl.ts.ts[*t as usize] { Some(b) } else { None }).collect();
+                for p in cl.closure(imps) {
+                    if seen.insert(set_of(&p)) {
+                        nodes.push(p);
+                    }
+                }
+                if nodes.len() > 20000 {
+                    return None;
+                }
+                i += 1;
+            }
+            let mut out = HashMap::new();
+            for n in &nodes {
+                let (mut set, mut next, mut order) = (vec![], vec![], vec![]);
+                for t in n {
+                    match cl.ts.ts[*t as usize] {
+                        T::Next(b) => next.extend(form_of.get(&b)),
+                        T::Leaf(f) => {
+                            set.push(f);
+                            if !order.contains(&f) {
+                                order.push(f);
+                            }
+                        }
+                        _ => set.extend(form_of.get(t)),
+                    }
+                }
+                set.sort_unstable();
+                set.dedup();
+                next.sort_unstable();
+                next.dedup();
+                out.entry((set, next)).or_insert(order);
+            }
+            Some(out)
+        }
         let mut promises = vec![];
         for (i, f) in forms.iter().enumerate() {
             if f.kind == Kind::Eventually {
@@ -1185,6 +1466,15 @@ impl<'a, 'b> Liveness<'a, 'b> {
             rec(&forms, start, Vec::new(), Vec::new(), &mut out);
             out
         };
+        let lits: Vec<Option<(bool, String)>> = forms
+            .iter()
+            .map(|f| match &*f.le {
+                _ if f.kind != Kind::Pred => None,
+                LE::Atom { .. } | LE::Bool(_) => Some((true, self.key(&f.le))),
+                LE::Not(a, _) if matches!(&**a, LE::Atom { .. } | LE::Bool(_)) => Some((false, self.key(a))),
+                _ => None,
+            })
+            .collect();
         let mut part_ids: HashMap<P, usize> = HashMap::new();
         let mut parts: Vec<Part> = vec![];
         let mut add = |p: P, parts: &mut Vec<Part>| -> usize {
@@ -1195,11 +1485,10 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 return *id;
             }
             let id = parts.len();
-            let preds = p.0.iter().filter(|f| forms[**f].kind == Kind::Pred).map(|f| forms[*f].le.clone()).collect();
             let mut ids: Vec<usize> = p.0.iter().copied().filter(|f| forms[*f].kind == Kind::Pred).collect();
             ids.sort_unstable();
-            let asked = ids.iter().map(|f| forms[*f].le.clone()).collect();
-            parts.push(Part { preds, asked, succ: vec![], set: p.0, next: p.1 });
+            let preds = ids.iter().map(|f| forms[*f].le.clone()).collect();
+            parts.push(Part { preds, tlc: false, succ: vec![], set: p.0, next: p.1 });
             part_ids.insert(key, id);
             id
         };
@@ -1224,16 +1513,32 @@ impl<'a, 'b> Liveness<'a, 'b> {
             }
             i += 1;
         }
+        // the predicates in TLC's order where TLC has the particle, else in the order of the formula
+        // (after the tableau, so that one too large to check fails as fast as before)
+        if let Some(orders) = tlc_orders(&forms, &lits, root) {
+            for p in &mut parts {
+                let mut key = (p.set.clone(), p.next.clone());
+                key.0.sort_unstable();
+                key.1.sort_unstable();
+                if let Some(o) = orders.get(&key) {
+                    p.preds = o.iter().map(|f| forms[*f].le.clone()).collect();
+                    p.tlc = true;
+                }
+            }
+        }
         Ok(Tableau { init, parts, promises })
     }
 
-    fn check_group(&mut self, index: usize, tf: &L, pems: &[Pem]) -> R<Option<CheckResult>> {
+    fn check_group(&mut self, index: usize, tf: &L, pems: &[Pem], tb: Option<Tableau>) -> R<Option<CheckResult>> {
         let c = self.checker;
-        let mut tb = self.build_tableau(tf)?;
+        let mut tb = match tb {
+            Some(tb) => tb,
+            None => self.build_tableau(tf)?,
+        };
         if !self.view && matches!(&**tf, LE::Bool(true)) {
             // TLC has no tableau for such a branch: one node per state, and the node of an initial
             // state is the one its steps lead back to (`tlc_search` starts the cycle there).
-            tb = Tableau { init: vec![0], parts: vec![Part { preds: vec![], asked: vec![], succ: vec![0], set: vec![], next: vec![] }], promises: vec![] };
+            tb = Tableau { init: vec![0], parts: vec![Part { preds: vec![], tlc: false, succ: vec![0], set: vec![], next: vec![] }], promises: vec![] };
         }
         let p_count = tb.parts.len();
         let s_count = self.s;
@@ -4182,9 +4487,18 @@ impl PreparedLiveness {
                 live.build_graph(limit);
             }
         }
+        // (built once for both; a tableau that cannot be built is reported by the check of its group, as before)
+        let mut tabs: Vec<Option<Tableau>> = if searched { self.groups.iter().map(|g| live.build_tableau(&g.tf).ok()).collect() } else { vec![] };
         let mut found = Ok(None);
-        for (i, g) in self.groups.iter().enumerate() {
-            match live.check_group(i, &g.tf, &g.pems) {
+        if searched && tabs.iter().all(|t| t.is_some()) {
+            let built: Vec<Tableau> = tabs.iter_mut().map(|t| t.take().unwrap()).collect();
+            found = live.all_particles(&built).map(|_| None);
+            tabs = built.into_iter().map(Some).collect();
+        }
+        // (an error TLC meets while it searches comes before any verdict)
+        let groups = if found.is_ok() { &self.groups[..] } else { &[] };
+        for (i, g) in groups.iter().enumerate() {
+            match live.check_group(i, &g.tf, &g.pems, tabs.get_mut(i).and_then(|t| t.take())) {
                 Ok(None) => {}
                 r => {
                     found = r;

@@ -400,6 +400,22 @@ Next == x < 3 /\\ x' = x + 1`) })),
   { name: 'issue63-many-combinations-quiet', cfg: WIDE_CFG, tla: WIDE("x' > x /\\ y >= 0", 'x') },
   { name: 'issue63-many-combinations-violated', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y /\\ ~(x = 39 /\\ y = 37 /\\ x' = 40)") },
   { name: 'issue63-many-combinations-quiet-violated', cfg: WIDE_CFG, tla: WIDE("x' > x /\\ y >= 0 /\\ ~(x = 39 /\\ y = 37)", 'x') },
+  // A predicate TLC never evaluates (FuzzTLA EagerLeads): TLC checks the predicates of a tableau node in the
+  // order of its particle closure and stops at the first false one, on every state it finds; where `b` is
+  // false first, `Bad` (an error) is not reached, where `Bad` comes first or alone, it is
+  ...Object.entries({
+    leads: '[]b ~> Bad', 'eventually-always-leads': '<>[]b ~> Bad', 'implies-always': '[]b => []Bad',
+    'implies-now': '[]b => Bad', 'nested-implies': '[]([]b => <>Bad)', 'not-eventually': '~<>([]b /\\ []~Bad)',
+    plain: 'b ~> Bad', never: '[](x = 5) ~> Bad', enabled: '[]b ~> ENABLED Bad', 'leads-to-not': '[]b ~> ~Bad',
+    // (particles of our tableau that TLC's has not: it splits a disjunction only when neither side is in
+    // the particle yet, and it never asks them)
+    'not-in-tlc-tableau': '(~Bad ~> ~b) => <>~b', 'not-in-tlc-tableau-disjunction': '((x = 1 ~> ~Bad) \\/ Bad) ~> ~b',
+  }).map(([n, p]) => ({ name: 'tableau-order-' + n, cfg: 'SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n', tla: m('T', 'Integers, Sequences', `VARIABLES x, b
+Init == x = 0 /\\ b = FALSE
+Next == x < 2 /\\ x' = x + 1 /\\ b' = FALSE
+Spec == Init /\\ [][Next]_<<x, b>>
+Bad == Head(<<>>) = x
+Prop == ${p}`) })),
   ...evalErrors, ...javaErrors, ...incomplete, ...hugeSets,
   // `f @@ g` over keys that are all numbers or all strings is one merging pass, any other keys are sorted:
   // the first function's value stands for a key of both, and the result is a tuple or a record when its
