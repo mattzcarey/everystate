@@ -44,13 +44,24 @@ const SYMBOLS: &[&str] = &[
     "'",
 ];
 
+// The words SANY reads after a backslash (tla+.jj). It takes the longest one that the source starts
+// with, so `\inS` is `\in` then `S` and `\intersectS` is `\intersect`; with none, the backslash alone
+// is set difference and the letters are the next token.
+const BACKSLASH_WORDS: &[&str] = &[
+    "A", "AA", "E", "EE", "X", "approx", "asymp", "bigcirc", "bullet", "cap", "cdot", "circ", "cong", "cup", "div",
+    "doteq", "equiv", "exists", "forall", "geq", "gg", "in", "intersect", "land", "leq", "ll", "lnot", "lor", "neg",
+    "notin", "o", "odot", "ominus", "oplus", "oslash", "otimes", "prec", "preceq", "propto", "sim", "simeq", "sqcap",
+    "sqcup", "sqsubset", "sqsubseteq", "sqsupset", "sqsupseteq", "star", "subset", "subseteq", "succ", "succeq",
+    "supset", "supseteq", "times", "union", "uplus", "wr",
+];
+
 fn canon(s: &str) -> &str {
     match s {
         "\\land" => "/\\",
         "\\lor" => "\\/",
         "\\lnot" | "\\neg" => "~",
         "\\equiv" => "<=>",
-        "#" | "\\neq" => "/=",
+        "#" => "/=",
         "=<" | "\\leq" => "<=",
         "\\geq" => ">=",
         "\\union" => "\\cup",
@@ -106,9 +117,6 @@ fn unicode(c: char) -> Option<&'static str> {
     })
 }
 
-fn is_alpha(c: char) -> bool {
-    c.is_ascii_alphabetic()
-}
 fn is_digit(c: char) -> bool {
     c.is_ascii_digit()
 }
@@ -363,7 +371,9 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
                 push!(T::Op, "\\/", start, i, 0);
                 continue;
             }
-            if matches!(nx, 'b' | 'B' | 'o' | 'O' | 'h' | 'H') && at(i + 2).is_ascii_hexdigit() {
+            // the longest token SANY can read here: a numeral, a backslash word or the backslash alone
+            let word = BACKSLASH_WORDS.iter().filter(|w| starts_with(&src, i + 1, w)).map(|w| w.len()).max().unwrap_or(0);
+            if matches!(nx, 'b' | 'B' | 'o' | 'O' | 'h' | 'H') {
                 let radix = match nx {
                     'b' | 'B' => 2,
                     'o' | 'O' => 8,
@@ -373,7 +383,7 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
                 while j < n && src[j].is_digit(radix) {
                     j += 1;
                 }
-                if j > i + 2 && !is_id_char(at(j)) {
+                if j > i + 2 && j - i - 1 > word {
                     let digits: String = src[i + 2..j].iter().collect();
                     let v = i64::from_str_radix(&digits, radix).unwrap_or(i64::MAX);
                     i = j;
@@ -383,11 +393,8 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
                     continue;
                 }
             }
-            if is_alpha(nx) {
-                i += 1;
-                while i < n && is_alpha(src[i]) {
-                    i += 1;
-                }
+            if word > 0 {
+                i += 1 + word;
                 let w: String = src[start..i].iter().collect();
                 push!(T::Op, canon(&w), start, i, 0);
                 continue;

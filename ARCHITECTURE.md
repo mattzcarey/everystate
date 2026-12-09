@@ -85,7 +85,7 @@ the string table and the settings as well as for the memory.
 | `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. |
 | `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. |
 | `src/host.rs` | The `Host` trait (files, environment, processes, printing, clock), `NullHost` and `NativeHost`. |
-| `src/lexer.rs` | Tokens for one source file. |
+| `src/lexer.rs` | Tokens for one source file, as SANY reads them: after a backslash the longest word SANY knows (`\inS` is `\in` and `S`), else the backslash alone (set difference). |
 | `src/parser.rs` | Recursive descent with precedence climbing and column-sensitive junction lists. Reports SANY's precedence conflicts. Proofs are parsed and dropped. A label is not a node: it is recorded on the node it labels (`Node::wraps`). Nor are parentheses: an expression keeps its own position inside them and where the outermost one opens (`Node::paren`), and an expression whose first operand is in parentheses begins at that parenthesis, as in SANY (TLC locates the action `(A) /\ B` there). |
 | `src/ast.rs` | `Node` / `E`: the expression tree. Nodes carry caches filled later (resolution, level, interned string id). |
 | `src/modules.rs` | `Loader`: reads the modules in SANY's order (`parse_ahead`), loads them (files, bundled modules, built-in modules), builds symbol tables, resolves every name to a `Decl` or `Def`, computes levels (`level_of`: 0 constant, 1 state, 2 action, 3 temporal). Subexpression selectors are resolved here (`sub_def`). |

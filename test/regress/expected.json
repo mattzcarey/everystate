@@ -2673,5 +2673,30 @@
   "exit": 0,
   "generated": 4,
   "distinct": 4
+ },
+ "issue142-backslash-words": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue142-numeral-then-identifier": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "issue142-no-numeral": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "issue142-hex-digits": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "issue142-not-a-word": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
  }
 }

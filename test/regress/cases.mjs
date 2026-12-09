@@ -381,6 +381,11 @@ Next == x < 3 /\\ x' = x + 1`) })),
   ...['Spec', 'PerProc', 'PerAction', 'Strong', 'Whole', 'Mixed', 'Let', 'Other'].flatMap(spec => ['Live', 'Some', 'Often', 'Settles', 'Enters'].flatMap(prop =>
     [['', ''], ['-view', 'VIEW V\n'], ['-constraint', 'CONSTRAINT Few\n']].map(([n, extra]) => ({ name: `issue101-${spec}-${prop}${n}`.toLowerCase(), file: 'Issue101.tla',
       cfg: `SPECIFICATION ${spec}\nCONSTANT N = 3\nINVARIANT Mutex\nPROPERTY ${prop}\n${extra}` })))),
+  // issue 142: a backslash word followed directly by letters is the longest word SANY knows, then an
+  // identifier; a numeral is read as far as its digits go, and the backslash alone is set difference
+  { name: 'issue142-backslash-words', file: 'Issue142.tla', cfg: INV0 },
+  ...Object.entries({ 'numeral-then-identifier': '\\o17x = 1', 'no-numeral': '\\bX = 1', 'hex-digits': '\\hFG = 1', 'not-a-word': 'S \\mod 2 = 0' })
+    .map(([n, e]) => ({ name: 'issue142-' + n, cfg: '', tla: m('T', 'Naturals', `S == {1, 2}\nASSUME ${e}`) })),
   { name: 'issue63-many-combinations', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y") },
   { name: 'issue63-many-combinations-quiet', cfg: WIDE_CFG, tla: WIDE("x' > x /\\ y >= 0", 'x') },
   { name: 'issue63-many-combinations-violated', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y /\\ ~(x = 39 /\\ y = 37 /\\ x' = 40)") },
