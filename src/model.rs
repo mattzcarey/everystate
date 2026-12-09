@@ -900,7 +900,10 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
     if let Some((e, ctx, nm)) = b.next_pred.take() {
         let nm = if nm.is_empty() { "Action".to_string() } else { nm };
         let held = b.next_subs.take().map(|(loc, m)| (e as *const Node as usize, loc, m));
-        b.split(e, &ctx, &nm, &[], root_name, &InDef { held, ..InDef::default() })?;
+        // (a step written in the specification is in the module that defines it, which the root module
+        // may extend; NEXT names a definition, which says where it is)
+        let module = e.module_str().unwrap_or_else(|| root_name.to_string());
+        b.split(e, &ctx, &nm, &[], &module, &InDef { held, ..InDef::default() })?;
         if let Some((_, loc, m)) = held {
             b.hold(0, &nm, (String::new(), vec![]), loc, m);
         }

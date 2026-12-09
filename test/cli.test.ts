@@ -967,6 +967,30 @@ test('the steps of a trace are located and named as in TLC: a leading parenthesi
   assert.deepEqual(json.trace.slice(1).map((s: { action: string }) => s.action), letop.map(l => l.split(/[ (]/)[0]));
 });
 
+// Issue 136: a step written inline in the specification is located in the module that defines the
+// specification, not in the root module that extends it: in the trace, the coverage report and
+// TLCGet("spec").actions (the lines are TLC's).
+test('a step written in a specification of an extended module is located in that module', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-inline-step-'));
+  fs.writeFileSync(path.join(dir, 'A.tla'), "---- MODULE A ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nUp == x < 2 /\\ x' = x + 1\nSpec == Init /\\ [][Up \\/ \\E i \\in {1, 2} : x' = i]_x\nSpec2 == Init /\\ [][LET L == x' = 1 IN Up \\/ L \\/ x' = 2]_x\n====\n");
+  fs.writeFileSync(path.join(dir, 'B.tla'), '---- MODULE B ----\nEXTENDS A\n====\n');
+  fs.writeFileSync(path.join(dir, 'R.tla'), '---- MODULE R ----\nEXTENDS B, TLC\nSmall == x < 2\nWhere == TLCGet("level") > 1 \\/ PrintT({a.location.module : a \\in TLCGet("spec").actions})\n====\n');
+  for (const [spec, step, counts] of [['Spec', 'line 6, col 44 to line 6, col 49', '1:6'], ['Spec2', 'line 7, col 51 to line 7, col 56', '1:3']]) {
+    fs.writeFileSync(path.join(dir, 'R.cfg'), `SPECIFICATION ${spec}\nINVARIANT Small\n`);
+    for (const [args, env] of [[[], {}], [['-workers', '4'], { EVERYSTATE_PAR_MIN: '1' }], [[], { EVERYSTATE_EVAL: 'tree' }]] as [string[], Record<string, string>][]) {
+      const r = spawnSync(bin, [...args, '-coverage', '1', 'R.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+      assert.equal(r.status, 12);
+      assert.ok(r.stdout.includes(`\nState 2: <Action ${step} of module A>\n`), r.stdout);
+      assert.ok(r.stdout.includes(`\n<Action ${step} of module A>: ${counts}\n`), r.stdout);
+    }
+  }
+  fs.writeFileSync(path.join(dir, 'R.cfg'), 'SPECIFICATION Spec\nINVARIANT Where\n');
+  const r = spawnSync(bin, ['R.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.ok(r.stdout.includes('\n{"A"}\n'), r.stdout);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // TLCGet("config") and TLCGet("revision") have the fields of TLC's records. `install` is where the program
 // is (TLC: its jar); the seed and the fingerprint polynomial are strings, the polynomial that of -fp (TLC's
 // value for -fp 5). The time and the date of the revision are those of the TLC build followed (the
