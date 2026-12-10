@@ -1890,6 +1890,37 @@ fn bsearch_any(arr: &[Value], v: &Value) -> R<Option<usize>> {
     }
 }
 
+/// `bsearch` of the record with the sorted field names `names` and the values `vals` in `arr`, without
+/// making it: the steps of `bsearch_any`, with the comparisons of `record_cmp`. None when an element it
+/// meets is not a record, or two values it compares are not scalars, for the general search to answer.
+pub fn bsearch_record(arr: &[Value], names: &[StrId], vals: &[Value]) -> Option<Option<usize>> {
+    let (mut lo, mut hi) = (0, arr.len());
+    while lo < hi {
+        let mid = (lo + hi) >> 1;
+        let Value::Record(y) = &arr[mid] else { return None };
+        let mut c = names.len().cmp(&y.names.len());
+        if c == Ordering::Equal {
+            if let Some(i) = (0..names.len()).find(|&i| names[i] != y.names[i]) {
+                c = names[i].0.cmp(&y.names[i].0);
+            }
+        }
+        if c == Ordering::Equal {
+            for (p, q) in vals.iter().zip(&y.vals) {
+                c = scalar_cmp(p, q)?;
+                if c != Ordering::Equal {
+                    break;
+                }
+            }
+        }
+        match c {
+            Ordering::Equal => return Some(Some(mid)),
+            Ordering::Greater => lo = mid + 1,
+            Ordering::Less => hi = mid,
+        }
+    }
+    Some(None)
+}
+
 /// Stable sort with a fallible comparator: the first comparison error is reported.
 pub fn try_sort_by<T>(a: &mut [T], mut f: impl FnMut(&T, &T) -> R<Ordering>) -> R<()> {
     let mut error: Option<Box<Fail>> = None;

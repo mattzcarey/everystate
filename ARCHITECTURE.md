@@ -414,6 +414,22 @@ measured slower than the scan for records of up to 32 fields.) A field of a boun
 `\E m \in msgs : ...`), a variable applied to an argument (`rmState[rm]`) and `x \in var` with an explicit
 set read the value where the frame or the state holds it, instead of taking a copy to drop again: the
 increment and decrement of its count were a tenth of PaxosCommit's time.
+An EXCEPT with several paths into the same element, `[f EXCEPT ![a][b].x = .., ![a][b].y = ..]`,
+changes in place the levels that its first path made, which nothing else holds (`except_with`): the
+element is taken out while its new value is computed, so the levels below it are changed in place too
+instead of copied for each path.
+`[f |-> e, ...] \in S` with an explicit set evaluates the fields, in the order written, and searches
+the set for them with the comparisons of the order of records (number of fields, names, then values:
+`RecIn`, `bsearch_record`). The record is made only when the search meets an element that is not a
+record or a value that is not a scalar, and `contains` answers. PaxosCommit's `Decide` made and dropped
+a record for every message it looked for.
+`x = "s"` with a string literal compares the string by its id, without a value for the literal,
+and `m.type = "phase1b"` reads the field where the frame holds the record.
+In `\E m \in S : m.f = "s" /\ ...`, in an action or an expression, and in `{m \in S : m.f = "s" /\ ...}`,
+the first conjunct is tested on each element before it is bound (`Pre`): an element that is a record
+whose field is another string is passed over, since the body is false for it or gives no successor.
+Anything else, a missing field or a value of another kind, is left to the body, which reports what TLC
+reports. Most of PaxosCommit's messages are of another type than the one an action looks for.
 
 The search evaluates the invariants of a new state, an initial state too, with
 `Checker::broken_invariant` only: in the order of the configuration, up to the first that does not hold

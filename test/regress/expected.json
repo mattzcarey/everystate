@@ -3318,5 +3318,55 @@
   "exit": 75,
   "generated": 1,
   "distinct": 0
+ },
+ "except-paths-in-place": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "except-path-into-non-function": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "record-in-without-record": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 5
+ },
+ "record-in-mixed-values": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "string-eq-non-string": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "string-eq-field-non-string": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "exists-field-skip": {
+  "exit": 0,
+  "generated": 58,
+  "distinct": 10
+ },
+ "exists-field-skip-missing": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "exists-field-skip-filter": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "exists-field-skip-negated": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
  }
 }

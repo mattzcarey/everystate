@@ -1258,6 +1258,116 @@ fn locate(es: &[Value], e: &Value) -> Option<(usize, bool)> {
     }
     Some((lo, false))
 }
+/// A record constructor on the left of `\in`: its fields are evaluated (in the order written, as when
+/// the record is made) and the set searched for them, while the elements met are records compared by
+/// scalars (`bsearch_record`); otherwise the record is made from them and the set asked as before. In
+/// PaxosCommit's `Decide` the record was made and freed again for every message looked for.
+struct RecIn {
+    fields: &'static [(StrId, Node)],
+    shape: &'static OnceCell<RecShape>,
+    ces: Vec<CE>,
+}
+impl RecIn {
+    const MAX: usize = 8;
+    /// The values of the fields, in the order of the sorted names.
+    fn vals(&self, cx: &Cx) -> R<([Value; RecIn::MAX], &'static Rc<Vec<StrId>>)> {
+        let mut vals: [Value; RecIn::MAX] = std::array::from_fn(|_| Value::Undef);
+        for (i, c) in self.ces.iter().enumerate() {
+            vals[i] = c(cx)?;
+        }
+        let sh = rec_shape(self.fields, self.shape);
+        if let Some(idx) = &sh.order {
+            let mut sorted: [Value; RecIn::MAX] = std::array::from_fn(|_| Value::Undef);
+            for (j, &i) in idx.iter().enumerate() {
+                sorted[j] = std::mem::replace(&mut vals[i], Value::Undef);
+            }
+            vals = sorted;
+        }
+        Ok((vals, &sh.names))
+    }
+    /// Whether the record is in `s`, when that can be told without it.
+    fn find(&self, s: &SetV, names: &[StrId], vals: &[Value; RecIn::MAX]) -> Option<bool> {
+        match &s.k {
+            SetK::Enum(es) => bsearch_record(es, names, &vals[..self.ces.len()]).map(|r| r.is_some()),
+            _ => None,
+        }
+    }
+    fn make(&self, names: &Rc<Vec<StrId>>, vals: &mut [Value; RecIn::MAX]) -> Value {
+        let vals = vals[..self.ces.len()].iter_mut().map(|v| std::mem::replace(v, Value::Undef)).collect();
+        Value::Record(Rc::new(RecordV::new(names.clone(), vals)))
+    }
+}
+/// Field `field` of `rec`. `at` is where the field was in the record read here last: mostly the same
+/// place again, and looking there first saves the scan of the names, which costs when a record has many.
+#[inline]
+fn field_at<'r>(rec: &'r RecordV, field: StrId, at: &Cell<usize>) -> R<&'r Value> {
+    let i = at.get();
+    if rec.names.get(i) == Some(&field) {
+        return Ok(&rec.vals[i]);
+    }
+    match rec.names.iter().position(|n| *n == field) {
+        Some(i) => {
+            at.set(i);
+            Ok(&rec.vals[i])
+        }
+        None => bail(),
+    }
+}
+/// The first conjunct of the body of `\E m \in S : m.f = "s" /\ ...` (in an action or an expression)
+/// or of `{m \in S : m.f = "s" /\ ...}`, tested on an element before it is bound: where it is false,
+/// which it is for most messages of the wrong type, the body is false or gives nothing, and the element
+/// is passed over without being bound and the body run for it.
+struct Pre {
+    field: StrId,
+    at: Cell<usize>,
+    s: &'static Rc<str>,
+    id: &'static Cell<Option<StrId>>,
+}
+impl Pre {
+    fn of(body: N, inner: &Rc<Sc>, slot: usize) -> Option<Pre> {
+        let first = match &body.e {
+            E::Op(K::And, a) if !a.is_empty() => &a[0],
+            _ => body,
+        };
+        let E::Op(K::Eq, a) = &first.e else { return None };
+        let E::Str(s, id) = &a[1].e else { return None };
+        match slot_field(&a[0], inner) {
+            Some((sl, field)) if sl == slot => Some(Pre { field, at: Cell::new(0), s, id }),
+            _ => None,
+        }
+    }
+    /// The conjunct is false for `x`. (Anything else, even an error, is left to the body.)
+    #[inline]
+    fn fails(&self, cx: &Cx, x: &Value) -> bool {
+        match x {
+            Value::Record(r) => match field_at(r, self.field, &self.at) {
+                Ok(Value::Str(v)) => *v != cx.ev.str_node(self.s, self.id),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+/// `m.f` with `m` a name bound here to a slot: the slot and the field.
+fn slot_field(n: N, sc: &Rc<Sc>) -> Option<(usize, StrId)> {
+    let E::Dot { e, field } = &n.e else { return None };
+    match &e.e {
+        E::App { name, args, r, .. } if args.is_empty() && matches!(r.get(), Res::Local) => match lookup(sc, *name) {
+            Found::Slot(slot) => Some((slot, *field)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// The field names of a record constructor in sorted order, and where each comes from.
+fn rec_shape<'a>(fields: &[(StrId, Node)], shape: &'a OnceCell<RecShape>) -> &'a RecShape {
+    shape.get_or_init(|| {
+        let mut idx: Vec<usize> = (0..fields.len()).collect();
+        idx.sort_by_key(|&i| fields[i].0 .0);
+        let sorted = idx.iter().enumerate().all(|(i, &j)| i == j);
+        RecShape { names: Rc::new(idx.iter().map(|&i| fields[i].0).collect()), order: if sorted { None } else { Some(idx) } }
+    })
+}
 /// `s \cup {e}` (add) or `s \ {e}` for an explicit set; None for the general code to decide.
 fn set_one(s: &Rc<SetV>, e: &Value, add: bool) -> Option<Value> {
     let es = match &s.k {
@@ -1957,7 +2067,9 @@ impl Comp {
                 };
                 let set = self.expr(set, sc);
                 let slot = self.slot();
-                let body = self.expr(body, &push(sc, ScK::Slot { name: nm, slot }));
+                let inner = push(sc, ScK::Slot { name: nm, slot });
+                let pre = if *forall { None } else { Pre::of(body, &inner, slot) };
+                let body = self.expr(body, &inner);
                 let forall = *forall;
                 Box::new(move |cx| {
                     let s = as_set(set(cx)?)?;
@@ -1981,6 +2093,9 @@ impl Comp {
                         }
                     };
                     for x in es {
+                        if pre.as_ref().is_some_and(|p| p.fails(cx, x)) {
+                            continue;
+                        }
                         cx.f.set(slot, x.clone());
                         if truth(body(cx)?)? != forall {
                             return Ok(Value::Bool(!forall));
@@ -2041,7 +2156,9 @@ impl Comp {
                 };
                 let set = self.expr(set, sc);
                 let slot = self.slot();
-                let pred = self.expr(pred, &push(sc, ScK::Slot { name: nm, slot }));
+                let inner = push(sc, ScK::Slot { name: nm, slot });
+                let pre = Pre::of(pred, &inner, slot);
+                let pred = self.expr(pred, &inner);
                 // over a set that is not explicit the tree-walker builds a lazy set that keeps its context
                 let lazy = self.fallback(n, sc);
                 Box::new(move |cx| {
@@ -2051,6 +2168,9 @@ impl Comp {
                     }
                     let mut out = Vec::new();
                     for x in s.elems()? {
+                        if pre.as_ref().is_some_and(|p| p.fails(cx, x)) {
+                            continue;
+                        }
                         cx.f.set(slot, x.clone());
                         if truth(pred(cx)?)? {
                             out.push(x.clone());
@@ -2138,12 +2258,7 @@ impl Comp {
                     for c in &ces {
                         vals.push(c(cx)?);
                     }
-                    let sh = shape.get_or_init(|| {
-                        let mut idx: Vec<usize> = (0..fields.len()).collect();
-                        idx.sort_by_key(|&i| fields[i].0 .0);
-                        let sorted = idx.iter().enumerate().all(|(i, &j)| i == j);
-                        RecShape { names: Rc::new(idx.iter().map(|&i| fields[i].0).collect()), order: if sorted { None } else { Some(idx) } }
-                    });
+                    let sh = rec_shape(fields, shape);
                     let vals = match &sh.order {
                         None => vals,
                         Some(idx) => {
@@ -2389,33 +2504,17 @@ impl Comp {
             }
             E::Dot { e, field } => {
                 let field = *field;
-                // where the field was in the record read here last: mostly the same place again, and
-                // looking there first saves the scan of the names, which costs when a record has many
                 let at = Cell::new(0usize);
-                let get = move |rec: &RecordV| {
-                    let i = at.get();
-                    if rec.names.get(i) == Some(&field) {
-                        return Ok(rec.vals[i].clone());
-                    }
-                    match rec.names.iter().position(|n| *n == field) {
-                        Some(i) => {
-                            at.set(i);
-                            Ok(rec.vals[i].clone())
-                        }
-                        None => bail(),
-                    }
-                };
-                if let E::App { name, args, r, .. } = &e.e {
-                    if let (Res::Local, true, Found::Slot(slot)) = (r.get(), args.is_empty(), lookup(sc, *name)) {
-                        // `m.f` with `m` bound here (`\E m \in msgs : m.type = ...`): the field is read
-                        // where the record is, without a copy of the record to drop again
-                        return Box::new(move |cx| {
-                            cx.f.with(|vs| match vs.get(slot) {
-                                Some(Value::Record(rec)) => get(rec),
-                                _ => bail(),
-                            })
-                        });
-                    }
+                let get = move |rec: &RecordV| field_at(rec, field, &at).map(|v| v.clone());
+                if let Some((slot, _)) = slot_field(n, sc) {
+                    // `m.f` with `m` bound here (`\E m \in msgs : m.type = ...`): the field is read
+                    // where the record is, without a copy of the record to drop again
+                    return Box::new(move |cx| {
+                        cx.f.with(|vs| match vs.get(slot) {
+                            Some(Value::Record(rec)) => get(rec),
+                            _ => bail(),
+                        })
+                    });
                 }
                 let e = self.expr(e, sc);
                 Box::new(move |cx| match e(cx)? {
@@ -2773,6 +2872,36 @@ impl Comp {
                         Ok(Value::Bool(eq == want))
                     });
                 }
+                if let E::Str(ys, yid) = &a[1].e {
+                    // x = "s": the string is compared by its id, without a value for the literal
+                    if let Some((slot, field)) = slot_field(&a[0], sc) {
+                        // `m.f = "s"` with `m` bound here: the field is compared where the record is
+                        let at = Cell::new(0usize);
+                        return Box::new(move |cx| {
+                            let eq = cx.f.with(|vs| match vs.get(slot) {
+                                Some(Value::Record(rec)) => {
+                                    let v = field_at(rec, field, &at)?;
+                                    let y = cx.ev.str_node(ys, yid);
+                                    match v {
+                                        Value::Str(x) => Ok(*x == y),
+                                        v => val_eq(v, &Value::Str(y)),
+                                    }
+                                }
+                                _ => bail(),
+                            })?;
+                            Ok(Value::Bool(eq == want))
+                        });
+                    }
+                    return Box::new(move |cx| {
+                        let x = x(cx)?;
+                        let y = cx.ev.str_node(ys, yid);
+                        let eq = match &x {
+                            Value::Str(x) => *x == y,
+                            x => val_eq(x, &Value::Str(y))?,
+                        };
+                        Ok(Value::Bool(eq == want))
+                    });
+                }
                 let y = self.expr(&a[1], sc);
                 Box::new(move |cx| {
                     let (x, y) = (x(cx)?, y(cx)?);
@@ -2834,10 +2963,30 @@ impl Comp {
                     });
                 }
                 let s = self.expr(&a[1], sc);
+                // [f |-> e, ...] \in S: the record is looked for without being made (`RecIn`). (Boxed:
+                // held inline it made every \in closure larger, and Queue, which has none, ran 0.45% more
+                // instructions in the allocator.)
+                let rec = match &a[0].e {
+                    E::Rec(fields, shape) if fields.len() <= RecIn::MAX => Some(Box::new(RecIn { fields, shape, ces: fields.iter().map(|(_, e)| self.expr(e, sc)).collect() })),
+                    _ => None,
+                };
                 if let (Some(idx), true) = (var_of(&a[1]), self.cache) {
                     // x \in var: for the step cache this reads whether one value is in the variable
                     return Box::new(move |cx| {
-                        let x = x(cx)?;
+                        let x = match &rec {
+                            Some(rec) if !cx.rec_on.get() => {
+                                let (mut vals, names) = rec.vals(cx)?;
+                                let r = cx.cur.with(|vs| match vs.get(idx) {
+                                    Some(Value::Set(s)) => rec.find(s, names, &vals),
+                                    _ => None,
+                                });
+                                if let Some(r) = r {
+                                    return Ok(Value::Bool(r == want));
+                                }
+                                rec.make(names, &mut vals)
+                            }
+                            _ => x(cx)?,
+                        };
                         // (an explicit set is searched where the state has it)
                         let r = cx.cur.with(|vs| match vs.get(idx) {
                             Some(Value::Set(s)) if matches!(s.k, SetK::Enum(_)) => s.contains(&x),
@@ -2850,7 +2999,18 @@ impl Comp {
                     });
                 }
                 Box::new(move |cx| {
-                    let x = x(cx)?;
+                    let x = match &rec {
+                        Some(rec) => {
+                            let (mut vals, names) = rec.vals(cx)?;
+                            let s = as_set(s(cx)?)?;
+                            if let Some(r) = rec.find(&s, names, &vals) {
+                                return Ok(Value::Bool(r == want));
+                            }
+                            let x = rec.make(names, &mut vals);
+                            return Ok(Value::Bool(s.contains(&x)? == want));
+                        }
+                        None => x(cx)?,
+                    };
                     Ok(Value::Bool(as_set(s(cx)?)?.contains(&x)? == want))
                 })
             }
@@ -3358,7 +3518,9 @@ impl Comp {
                 if desc {
                     self.top_slots.push(slot);
                 }
-                let body = self.act_inner(body, &push(sc, ScK::Slot { name: nm, slot }));
+                let inner = push(sc, ScK::Slot { name: nm, slot });
+                let pre = Pre::of(body, &inner, slot);
+                let body = self.act_inner(body, &inner);
                 let body_skel = self.skel.take();
                 if desc {
                     self.top_slots.pop();
@@ -3385,6 +3547,9 @@ impl Comp {
                         }
                     };
                     for x in es {
+                        if pre.as_ref().is_some_and(|p| p.fails(cx, x)) {
+                            continue;
+                        }
                         cx.f.set(slot, x.clone());
                         body(cx, k)?;
                     }

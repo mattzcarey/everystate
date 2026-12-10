@@ -589,4 +589,20 @@ Init == x = ${n === 'init' ? '[t \\in {1} |-> Head(<<>>)]' : '0'}`) })),
 Init == x = 0
 Next == x' = (x + 1) % 3
 V == IF x = ${at} THEN [t \\in {1} |-> Head(<<>>)] ELSE x`) })),
+  // An EXCEPT with several paths changes in place what its earlier paths made (and only that).
+  { name: 'except-paths-in-place', file: 'ExceptPaths.tla' },
+  { name: 'except-path-into-non-function', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('ExceptErr', 'Naturals', 'VARIABLES msgs\nInit == msgs = [i \\in 1..2 |-> [j \\in 1..2 |-> 0]]\nNext == msgs\' = [msgs EXCEPT ![1] = 5, ![1][2] = 3]') },
+  // A record constructor on the left of \in is looked for in the set without being made.
+  { name: 'record-in-without-record', file: 'RecordIn.tla' },
+  { name: 'record-in-mixed-values', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('RecInMixed', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[a |-> 1], [a |-> 2]}\nNext == [a |-> 1, b |-> {1}] \\notin msgs /\\ [b |-> 2, a |-> 1] \\notin msgs /\\ msgs\' = msgs \\cup {[a |-> 3, b |-> {3}], [a |-> 3, b |-> 3]}') },
+  // x = "s" compares the string by its id; m.f = "s" reads the field where the record is.
+  { name: 'string-eq-non-string', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('StrEqErr', 'Naturals', 'VARIABLES msgs\nInit == msgs = 1\nNext == msgs = "a" /\\ msgs\' = msgs') },
+  { name: 'string-eq-field-non-string', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('StrEqFieldErr', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[type |-> 1]}\nNext == \\E m \\in msgs : m # 0 /\\ m.type = "a" /\\ msgs\' = msgs') },
+  // \E m \in S : m.f = "s" /\ ... and {m \in S : m.f = "s" /\ ...} pass over the elements for
+  // which the first conjunct is false; an element without the field or with a value of another kind
+  // is left to the body, which reports the error TLC reports.
+  { name: 'exists-field-skip', file: 'ExistsField.tla' },
+  { name: 'exists-field-skip-missing', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('PreErrField', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[type |-> "b", v |-> 0], [v |-> 1]}\nNext == \\E m \\in msgs : m.type = "a" /\\ msgs\' = msgs') },
+  { name: 'exists-field-skip-filter', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('PreErrFilter', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[type |-> "b", v |-> 0], [v |-> 1]}\nNext == {m \\in msgs : m.type = "a"} = {} /\\ msgs\' = msgs') },
+  { name: 'exists-field-skip-negated', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('PreErrExists', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[type |-> "b", v |-> 0], [type |-> 2]}\nNext == ~\\E m \\in msgs : m.type = "a" /\\ msgs\' = msgs') },
 ];
