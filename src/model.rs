@@ -892,12 +892,22 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
     let mut postconditions = vec![];
 
     // ---- invariants / constraints ----
+    // (TLC refuses an operator with parameters for these before it computes a state: an invariant
+    // at once, a constraint, an action constraint and the view after INIT, NEXT and the properties)
+    let with_args = |d: Sym, what: &str, n: &str| -> Option<String> {
+        let takes = match d {
+            Sym::Def(dd) => !dd.params.is_empty(),
+            Sym::Decl(dd) => dd.arity > 0,
+        };
+        takes.then(|| format!("TLC requires {} not to take any argument, but one was given: {}", what, n))
+    };
+    let mut late_args: Option<String> = None;
     for n in &cfg.invariants {
         let d = get_def(n, "invariant")?;
+        if let Some(m) = with_args(d, "invariant", n) {
+            return config_err(m);
+        }
         if let Sym::Def(dd) = d {
-            if !dd.params.is_empty() {
-                return config_err(format!("The invariant {} cannot take arguments.", n));
-            }
             if def_level(dd) >= 2 {
                 return config_err(format!("The invariant {} is not a state predicate (it has primed variables or temporal operators).", n));
             }
@@ -912,13 +922,21 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
         b.invariants.push(Pred { name: n.clone(), e: mk_app(n, d), ctx: None });
     }
     for n in &cfg.constraints {
-        constraints.push(Pred { name: n.clone(), e: mk_app(n, get_def(n, "constraint")?), ctx: None });
+        let d = get_def(n, "constraint")?;
+        late_args = late_args.or_else(|| with_args(d, "constraint", n));
+        constraints.push(Pred { name: n.clone(), e: mk_app(n, d), ctx: None });
     }
     for n in &cfg.action_constraints {
-        action_constraints.push(Pred { name: n.clone(), e: mk_app(n, get_def(n, "action constraint")?), ctx: None });
+        let d = get_def(n, "action constraint")?;
+        late_args = late_args.or_else(|| with_args(d, "action constraint", n));
+        action_constraints.push(Pred { name: n.clone(), e: mk_app(n, d), ctx: None });
     }
     let view = match &cfg.view {
-        Some(v) => Some(Pred { name: v.clone(), e: mk_app(v, get_def(v, "view")?), ctx: None }),
+        Some(v) => {
+            let d = get_def(v, "view")?;
+            late_args = late_args.or_else(|| with_args(d, "view function", v));
+            Some(Pred { name: v.clone(), e: mk_app(v, d), ctx: None })
+        }
         None => None,
     };
     let alias = match &cfg.alias {
@@ -994,13 +1012,11 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
         b.init_labels.clear();
         b.next_pred = None;
     }
-    let no_behavior = (cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none()) || vars.is_empty();
+    let no_behavior = vars.is_empty();
     if b.inits.is_empty() && !no_behavior {
         return config_err("The configuration file did not specify the initial state predicate.".into());
     }
-    if b.next_pred.is_none() && cfg.spec.is_none() && !no_behavior {
-        return config_err("The configuration file did not specify the next state predicate.".into());
-    }
+    let no_next = b.next_pred.is_none() && !no_behavior;
 
     // ---- split Next into actions ----
     if let Some((e, ctx, nm)) = b.next_pred.take() {
@@ -1026,6 +1042,14 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
             None => {}
         }
         b.process_prop(mk_app(n, d), &None, n)?;
+    }
+    // TLC asks for NEXT only when something is checked on the steps or on every state; without it
+    // the search stops at the first state it has to expand (SpecProcessor.processConfig)
+    if no_next && !(b.invariants.is_empty() && b.implied_actions.is_empty() && b.live_props.is_empty()) {
+        return config_err("The configuration file did not specify the next state predicate.".into());
+    }
+    if let Some(m) = late_args {
+        return config_err(m);
     }
 
     // ---- symmetry ----

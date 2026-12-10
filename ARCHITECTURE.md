@@ -1366,7 +1366,6 @@ Read by the binary:
 | `EVERYSTATE_LNCHECK_FIRST` | Number of expanded states at the first periodic liveness check (default 65536). Test hook. |
 | `EVERYSTATE_STORE_CHUNK` | Bytes per chunk of `-store sqlite:FILE` (default 65536). Test hook: with small chunks a small model reads its states back from the database. |
 | `EVERYSTATE_SIM_REPLAY=1` | Simulation replays every trace it reports against the exhaustive successor function (self-check used by `scripts/gates/simulate-check.mjs`). |
-| `EVERYSTATE_DEBUG_ASSUMES` | Report every failing ASSUME instead of stopping at the first; `=2` also lists each one checked. |
 
 Read by the launcher and the scripts:
 

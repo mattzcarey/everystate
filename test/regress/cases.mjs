@@ -757,4 +757,20 @@ Inv == TRUE`) },
   { name: 'function-of-the-state-dense-outside-string', file: 'FnDense.tla', cfg: INV + 'INVARIANT Out4\n' },
   // A new state clears only the places given a value in the state before.
   { name: 'function-of-the-state-dense-reset', file: 'FnDenseReset.tla', cfg: INV },
+  // A configuration that names no behaviour for a module with variables is refused; with INIT alone
+  // the search has no action for the first state (review C2).
+  ...Object.entries({ 'empty': '', 'invariant-only': 'INVARIANT Inv\n', 'init-only': 'INIT Init\n', 'init-invariant': 'INIT Init\nINVARIANT Inv\n' }).map(([n, cfg]) => ({ name: 'config-' + n, cfg, tla: m('NoBehavior', 'Naturals', "VARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInv == x = 5") })),
+  // A keyword that may be given once given twice, CHECK_DEADLOCK with anything but TRUE or FALSE, and
+  // a module name that is not closed with ] are errors in the configuration file (review C5). Without
+  // the CHECK_DEADLOCK line the model deadlocks.
+  ...Object.entries({
+    'init-twice': 'INIT Init\nINIT Init2\nNEXT Next\n',
+    'deadlock-twice': 'INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE\nCHECK_DEADLOCK FALSE\n',
+    'deadlock-maybe': 'INIT Init\nNEXT Next\nCHECK_DEADLOCK maybe\n',
+    'deadlock-lower-case': 'INIT Init\nNEXT Next\nCHECK_DEADLOCK true\n',
+    'module-closer': 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nCONSTANT c = [CfgWords) 3\n',
+  }).map(([n, cfg]) => ({ name: 'config-' + n, cfg, tla: m('CfgWords', 'Naturals', "CONSTANT c\nVARIABLE x\nInit == x = 0\nInit2 == x = 1\nNext == x < 2 /\\ x' = x + 1") })),
+  // An invariant, a constraint, an action constraint or a view with parameters is refused before the
+  // search (review C6).
+  ...Object.entries({ 'invariant': 'INVARIANT C', 'constraint': 'CONSTRAINT C', 'action-constraint': 'ACTION_CONSTRAINT C', 'view': 'VIEW C' }).map(([n, line]) => ({ name: 'config-parameters-' + n, cfg: `INIT Init\nNEXT Next\n${line}\n`, tla: m('CfgArity', 'Naturals', "VARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 4\nC(y) == x < 2") })),
 ];

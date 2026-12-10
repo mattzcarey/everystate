@@ -1423,3 +1423,152 @@ test('an error in a function value is reported as TLC does', async () => {
   assert.match(r.stdout, /Error: TLC was unable to fingerprint\.\n/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// Review C2: a configuration that names no behaviour, or that cannot be read, is an error as in TLC (the
+// words and exit statuses are TLC's); with INIT and nothing to check on a step TLC computes the initial
+// states and stops there.
+test('a configuration without a behaviour or one that cannot be read is refused', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-nobehavior-'));
+  fs.writeFileSync(path.join(dir, 'E.tla'), "---- MODULE E ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInv == x = 5\nSpec == Init\nT == TRUE\nBad == x = 7\nAct == [][x' = 1 - x]_x\nFair == Init /\\ WF_x(Next)\n====\n");
+  const noInit = 'The configuration file did not specify the initial state predicate.';
+  const noNext = 'The configuration file did not specify the next state predicate.';
+  const noActions = 'No next state actions defined to generate successor states from.';
+  for (const [cfg, exit, message] of [
+    ['', 151, noInit],
+    ['INVARIANT Inv\n', 151, noInit],
+    ['NEXT Next\n', 151, noInit],
+    ['INIT Init\nINVARIANT Inv\n', 151, noNext],
+    ['INIT Init\nPROPERTY T\n', 75, noActions],
+    ['INIT Init\n', 75, noActions],
+    ['SPECIFICATION Spec\n', 75, noActions],
+    // a specification without a [][Next]_v is asked for the same
+    ['SPECIFICATION Fair\n', 75, noActions],
+    ['SPECIFICATION Spec\nINVARIANT Inv\n', 151, noNext],
+    ['SPECIFICATION Fair\nPROPERTY Act\n', 151, noNext],
+    ['INIT Init\nPROPERTY Bad\n', 13, 'Property Bad is violated by the initial state:\nx = 0'],
+  ] as [string, number, string][]) {
+    fs.writeFileSync(path.join(dir, 'E.cfg'), cfg);
+    for (const flags of [[], ['-workers', '2']]) {
+      const r = spawnSync(bin, [...flags, 'E.tla'], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, exit, cfg + r.stdout);
+      assert.ok(r.stdout.includes(`\nError: ${message}\n`), r.stdout);
+      assert.equal(r.stdout.includes('Computing initial states...'), exit !== 151, cfg);
+      assert.doesNotMatch(r.stdout, /states generated,/);
+    }
+  }
+  // a directory where the file should be
+  fs.mkdirSync(path.join(dir, 'D.cfg'));
+  for (const c of ['D.cfg', 'None.cfg']) {
+    const r = spawnSync(bin, ['-config', c, 'E.tla'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 151, c);
+    assert.ok(r.stdout.includes(`Error: TLC encountered the following error when trying to read the configuration file ${c}:\nFile not found.\n`), r.stdout);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Review C5: what TLC refuses in a configuration file (its words, with the line it names): a keyword
+// that may be given once given twice, CHECK_DEADLOCK without TRUE or FALSE, a module name without its ].
+test('a keyword given twice, a CHECK_DEADLOCK that is not a Boolean and an open module name are refused', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-cfgwords-'));
+  fs.writeFileSync(path.join(dir, 'W.tla'), "---- MODULE W ----\nEXTENDS Naturals, TLC\nCONSTANTS S, c\nVARIABLE x\nInit == x = 0\nInit2 == x = 1\nNext == x < 2 /\\ x' = x + 1\nNext2 == x' = x\nSpec == Init /\\ [][Next]_x\nSpec2 == Init2 /\\ [][Next2]_x\nV1 == x\nV2 == x % 2\nP1 == Permutations(S)\nP2 == Permutations(S)\n====\n");
+  const twice = (k: string) => `The keyword ${k} appeared twice.`;
+  const bool = 'It was expecting TRUE or FALSE, but did not find it.';
+  const closer = 'It was expecting ], but did not find it.';
+  const head = 'INIT Init\nNEXT Next\nCONSTANTS S = {a, b} c = 1\n';
+  for (const [cfg, line, message] of [
+    ['INIT Init\nINIT Init2\nNEXT Next\n', 2, twice('INIT')],
+    ['INIT Init\nNEXT Next\nNEXT Next2\n', 3, twice('NEXT')],
+    ['SPECIFICATION Spec\nSPECIFICATION Spec2\n', 2, twice('SPECIFICATION')],
+    [head + 'VIEW V1\nVIEW V2\n', 5, twice('VIEW')],
+    [head + 'ALIAS V1\nALIAS V2\n', 5, twice('ALIAS')],
+    [head + 'SYMMETRY P1\nSYMMETRY P2\n', 5, twice('SYMMETRY')],
+    [head + 'CHECK_DEADLOCK TRUE\nCHECK_DEADLOCK FALSE\n', 5, twice('CHECK_DEADLOCK')],
+    [head + '\nINIT\n\nInit2\n', 5, twice('INIT')],
+    [head + 'CHECK_DEADLOCK maybe\n', 4, bool],
+    [head + 'CHECK_DEADLOCK true\n', 4, bool],
+    [head + 'CHECK_DEADLOCK 1\n', 4, bool],
+    [head + 'CHECK_DEADLOCK "TRUE"\n', 4, bool],
+    [head + 'CHECK_DEADLOCK\n\nmaybe\n', 6, bool],
+    [head + 'CHECK_DEADLOCK\nINVARIANT V1\n', 5, bool],
+    ['INIT Init\nNEXT Next\nCONSTANTS S = {a, b}\nc = [W) 3\n', 4, closer],
+    ['INIT Init\nNEXT Next\nCONSTANTS S = {a, b}\nc = [W 3\n', 4, closer],
+    ['INIT Init\nNEXT Next\nCONSTANTS S = {a, b}\nc = [W\n) 3\n', 5, closer],
+    ['INIT Init\nNEXT Next\nCONSTANTS S = {a, b}\nc <- [W) V1\n', 4, closer],
+  ] as [string, number, string][]) {
+    fs.writeFileSync(path.join(dir, 'W.cfg'), cfg);
+    const r = spawnSync(bin, ['W.tla'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 151, cfg + r.stdout);
+    assert.ok(r.stdout.includes(`Error: TLC found an error in the configuration file at line ${line}\n${message}\n`), cfg + r.stdout);
+  }
+  // TRUE and FALSE are what they were
+  for (const [value, exit] of [['TRUE', 11], ['FALSE', 0]] as [string, number][]) {
+    fs.writeFileSync(path.join(dir, 'W.cfg'), head + `CHECK_DEADLOCK ${value}\n`);
+    assert.equal(spawnSync(bin, ['W.tla'], { cwd: dir, encoding: 'utf8' }).status, exit, value);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Review C6: TLC refuses an invariant, a constraint, an action constraint and a view that take parameters
+// before it computes a state (its sentence; the first one in this order is the one reported).
+test('an invariant, a constraint, an action constraint or a view with parameters is refused before the search', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-cfgarity-'));
+  fs.writeFileSync(path.join(dir, 'Y.tla'), "---- MODULE Y ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 4\nC(y, z) == x < 2\nAC(y) == x' > y\nInv == x < 10\n====\n");
+  for (const [cfg, what, name] of [
+    ['INVARIANT C', 'invariant', 'C'],
+    ['CONSTRAINT C', 'constraint', 'C'],
+    ['ACTION_CONSTRAINT AC\nINVARIANT Inv', 'action constraint', 'AC'],
+    ['VIEW C', 'view function', 'C'],
+    ['VIEW C\nCONSTRAINT C', 'constraint', 'C'],
+    ['ACTION_CONSTRAINT AC\nCONSTRAINT C', 'constraint', 'C'],
+    ['VIEW C\nACTION_CONSTRAINT AC\nCONSTRAINT C\nINVARIANT C', 'invariant', 'C'],
+  ]) {
+    fs.writeFileSync(path.join(dir, 'Y.cfg'), `INIT Init\nNEXT Next\n${cfg}\n`);
+    for (const flags of [[], ['-workers', '2']]) {
+      const r = spawnSync(bin, [...flags, 'Y.tla'], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, 151, cfg + r.stdout);
+      assert.ok(r.stdout.includes(`\nError: TLC requires ${what} not to take any argument, but one was given: ${name}\n`), cfg + r.stdout);
+      assert.doesNotMatch(r.stdout, /Computing initial states/);
+    }
+  }
+  // after INIT, NEXT and the properties: what is wrong with those is reported first
+  for (const [cfg, message] of [
+    ['INIT Init\nNEXT Next\nACTION_CONSTRAINT AC\nPROPERTY Nope\n', 'The property Nope specified in the configuration file\nis not defined in the specification.'],
+    ['INIT Init\nINVARIANT Inv\nVIEW C\n', 'The configuration file did not specify the next state predicate.'],
+    ['CONSTRAINT C\n', 'The configuration file did not specify the initial state predicate.'],
+    ['INIT Init\nNEXT Next\nVIEW C\nACTION_CONSTRAINT AC\n', 'TLC requires action constraint not to take any argument, but one was given: AC'],
+  ]) {
+    fs.writeFileSync(path.join(dir, 'Y.cfg'), cfg);
+    const r = spawnSync(bin, ['Y.tla'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 151, cfg + r.stdout);
+    assert.ok(r.stdout.includes(`\nError: ${message}\n`), cfg + r.stdout);
+  }
+  // an operator constant replaced by a definition has its parameters too
+  fs.writeFileSync(path.join(dir, 'Z.tla'), "---- MODULE Z ----\nEXTENDS Naturals\nCONSTANT K(_)\nVARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 4\nFoo(a) == x < 3\n====\n");
+  for (const [line, what] of [['INVARIANT K', 'invariant'], ['CONSTRAINT K', 'constraint'], ['ACTION_CONSTRAINT K', 'action constraint'], ['VIEW K', 'view function']]) {
+    fs.writeFileSync(path.join(dir, 'Z.cfg'), `INIT Init\nNEXT Next\nCONSTANT K <- Foo\n${line}\n`);
+    const r = spawnSync(bin, ['Z.tla'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 151, line + r.stdout);
+    assert.ok(r.stdout.includes(`\nError: TLC requires ${what} not to take any argument, but one was given: K\n`), line + r.stdout);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Review C4: EVERYSTATE_DEBUG_ASSUMES went on to "No error has been found" after a false assumption.
+// The switch is gone: the variable changes nothing (the message and the exit status are TLC's).
+test('a false assumption ends the run whatever the environment says', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-assumes-'));
+  fs.writeFileSync(path.join(dir, 'A.tla'), "---- MODULE A ----\nEXTENDS Naturals\nVARIABLE x\nASSUME 1 = 2\nASSUME 3 = 4\nInit == x = 0\nNext == x' = (x + 1) % 3\n====\n");
+  fs.writeFileSync(path.join(dir, 'A.cfg'), 'INIT Init\nNEXT Next\n');
+  for (const env of [{}, { EVERYSTATE_DEBUG_ASSUMES: '1' }, { EVERYSTATE_DEBUG_ASSUMES: '2' }]) {
+    const r = spawnSync(bin, ['A.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+    assert.equal(r.status, 10, JSON.stringify(env));
+    assert.ok(r.stdout.includes('\nError: Assumption line 4, col 8 to line 4, col 12 of module A is false.\n'), r.stdout);
+    assert.doesNotMatch(r.stdout, /No error has been found|states generated/);
+    assert.equal(r.stderr, '');
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

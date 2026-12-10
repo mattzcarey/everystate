@@ -242,6 +242,8 @@ pub(crate) fn exit_of(res: &CheckResult) -> i32 {
     match res.code {
         Some(2111) => 76,
         Some(2253) => 77,
+        // initial states and no action to expand them with
+        Some(2115) => 75,
         // an assumption or postcondition that is false or cannot be evaluated
         Some(2105 | 2404 | 2405 | 2780) => 10,
         // TLC: a temporal counterexample completed during the search ends the run like an invariant violation
@@ -808,10 +810,12 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         }
     }
     let setup: R<Model> = (|| {
-        if !host.exists(&cfg_path) {
-            return err("config", format!("TLC encountered the following error reading the configuration file {}:\nFile not found.", cfg_path));
-        }
-        let text = String::from_utf8_lossy(&host.read_file(&cfg_path).unwrap_or_default()).into_owned();
+        // (a file that is there and cannot be read, a directory for one, is "not found" to TLC as well)
+        let bytes = match host.read_file(&cfg_path) {
+            Ok(b) if host.exists(&cfg_path) => b,
+            _ => return err("config", format!("TLC encountered the following error when trying to read the configuration file {}:\nFile not found.", cfg_path)),
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let cfg = parse_config(&text)?;
         *cfg_text.borrow_mut() = text;
         if !json && tool {

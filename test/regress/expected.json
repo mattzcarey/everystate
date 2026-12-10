@@ -3713,5 +3713,70 @@
   "exit": 0,
   "generated": 91,
   "distinct": 30
+ },
+ "config-empty": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-invariant-only": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-init-only": {
+  "exit": 75,
+  "generated": null,
+  "distinct": null
+ },
+ "config-init-invariant": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-init-twice": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-deadlock-twice": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-deadlock-maybe": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-deadlock-lower-case": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-module-closer": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-parameters-invariant": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-parameters-constraint": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-parameters-action-constraint": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "config-parameters-view": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
  }
 }
