@@ -98,6 +98,27 @@ The two crashes:
 - **`Head(<<>>)` in an operator argument that becomes part of the next state:** the argument is the value of a function constructor (`Variant` of the Variants module). TLC builds the function inside its value, and its second pass reports what fails there as "TLC was unable to fingerprint", exit 75. everystate exited with 255, the status of the error of `Head`; it now gives TLC's 75 and message, without TLC's stack trace.
 - **`Head(<<>>)` in a function that TLC evaluates keep-lazy** (the function of `f[x]`, and whatever that value is made of): TLC does not build such a function inside a value, so its error is `Head`'s own, exit 255, where everystate gave 75 after the change above. It now evaluates the actions of the failing state again as TLC does and gives 255 when the error comes again outside a function value, with one worker and with four.
 
+A second campaign, on 2026-12-10:
+- 3000 new modules, property-based generation, seed 4876940245720186194.
+- everystate at 5e44822 (main after #176; the conformance changes since the first campaign are #169 to #174).
+- TLC 2026.12.06 (ee917f6), and the same triager and catalogue as above.
+
+| | TLC | everystate |
+|---|---:|---:|
+| No error | 782 | 782 |
+| Counterexample | 979 | 981 |
+| Error reported | 1235 | 1235 |
+| Crash | 4 | 2 |
+| Summed checking time | 36 min 37 s | 1 min |
+
+The two checkers agree on all 2996 modules that FuzzTLA compares. FuzzTLA leaves out the 4 modules where TLC crashed:
+- **Two crashes that both checkers share** (`Head` and `Tail` of the empty sequence): both exit 255.
+- **Two where TLC reports two errors:**
+  - Each module has an invariant that the initial state violates, and a temporal property whose state predicate fails to evaluate on that state (a `CHOOSE` with no element; index 0 of a tuple).
+  - TLC prints the evaluation error, then the invariant violation, and exits 255.
+  - everystate reports the invariant violation and exits 12, with one worker and with four.
+  - This is listed under known differences below.
+
 FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in that repository) all give TLC's results since #157 to #160.
 
 ## Known differences from TLC
@@ -180,7 +201,10 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
   a temporal property is met when the temporal properties are checked and then reported from the
   state TLC's search stops at: progress lines have been printed by then (on an initial state TLC
   stops before "Finished computing initial states"), and a violation that the search finds first is
-  reported instead (`InitialLivenessEvaluationError`). TLC exits with 255 where it fails before it
+  reported instead (`InitialLivenessEvaluationError`). Two exceptions found by FuzzTLA:
+  - When an initial state also violates an invariant, TLC prints both errors, the property's first, and exits 255. everystate reports only the invariant violation and exits 12 (two modules of the campaign of 2026-12-10).
+  - In module c84a2ba1 of the campaign of 2026-12-09 (one where TLC crashed, which FuzzTLA does not compare), TLC exits 255 from its check of the property with a tableau, and everystate exits 75.
+  TLC exits with 255 where it fails before it
   computes initial states (a definition that overrides itself, `CyclicRedefineVars`) or cannot print
   the state the error is in (`Github696b`); everystate meets these errors in the initial predicate
   and exits with 75.

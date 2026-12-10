@@ -388,24 +388,24 @@ Checked against it:
   result and exact state counts.
 - TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 391 of 414 match.
 - pstack `statechart` corpus: 33 of 33 outputs byte-identical.
-- [FuzzTLA](https://github.com/tlaplus/model-checker-hardening), 3000 random modules run with both checkers: everystate agreed with TLC on 2281 of them. The 716 that differed were all invariants or properties that TLC refuses before checking because they are constant; everystate now refuses them too, with TLC's message and exit status on all 716 (see CONFORMANCE.md).
+- [FuzzTLA](https://github.com/tlaplus/model-checker-hardening): in a campaign of 3000 random modules, run with both checkers, everystate agrees with TLC on all 2996 that FuzzTLA compares. FuzzTLA leaves out the 4 where TLC crashes: both checkers crash on 2, and on the other 2 TLC reports an extra error and exits 255 where everystate exits 12 (a known difference). See CONFORMANCE.md.
 
 ## Speed
 
-Wall-clock seconds for the whole process, 1 worker, best of 3, on a shared 4-core Linux machine (2026-12-09). Every checker that finishes a model reports TLC's distinct count; "fails" means it does not run the model.
+Wall-clock seconds for the whole process, 1 worker, best of 3, on a shared 4-core Linux machine (2026-12-10). Every checker that finishes a model reports TLC's distinct count; "fails" means it does not run the model.
 
 | Model | Distinct states | everystate | manyan | tla-ts | tlc-rs | tla-rs | TLC | tlx | warpspec |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Queue | 44,044 | 0.12 | 0.12 | 0.37 | 0.17 | 0.47 | 1.67 | 0.12 | 0.21 |
-| GameOfLife | 65,536 | 4.81 | 5.11 | 1.92 | 30.66 | fails | 13.14 | 0.32 | 0.27 |
-| Philosophers | 128,889 | 0.27 | 0.62 | 0.67 | 1.12 | 12.87 | 3.44 | 0.21 | 0.52 |
-| Commit | 282,251 | 0.82 | 2.73 | 1.78 | 6.46 | 27.59 | 8.13 | 0.42 | 0.92 |
-| MCbtree | 374,727 | 2.03 | fails | fails | fails | fails | 35.53 | 2.93 | fails |
-| MCBakery | 655,200 | 6.12 | 4.54 | 3.54 | 10.97 | fails | 11.63 | 1.17 | 1.47 |
-| MCLamportMutex | 724,274 | 12.79 | 8.76 | 4.88 | 19.56 | 256.25 | 16.77 | 4.07 | 1.52 |
-| PaxosCommit | 1,321,761 | 51.57 | 53.51 | 31.86 | 175.63 | fails | 149.79 | 9.80 | 2.48 |
-| EWD840 with liveness | 172,286 | 2.23 | 3.53 | 5.41 | 15.38 | 37.36 | 19.48 | 1.32 | 0.82 |
-| Philosophers, 14M states | 14,267,241 | 54.41 | 104.73 | 56.78 | 220.80 | fails | 222.57 | 38.99 | 8.86 |
+| Queue | 44,044 | 0.07 | 0.07 | 0.32 | 0.17 | 0.52 | 0.92 | 0.12 | 0.17 |
+| GameOfLife | 65,536 | 1.93 | 5.69 | 1.27 | 33.97 | fails | 13.12 | 0.32 | 0.21 |
+| Philosophers | 128,889 | 0.27 | 0.62 | 0.57 | 1.27 | 12.26 | 2.23 | 0.21 | 0.42 |
+| Commit | 282,251 | 0.67 | 2.73 | 1.37 | 6.75 | 27.04 | 7.35 | 0.47 | 0.72 |
+| MCbtree | 374,727 | 1.77 | fails | fails | fails | fails | 36.57 | 2.32 | fails |
+| MCBakery | 655,200 | 3.38 | 4.64 | 2.63 | 11.57 | fails | 10.86 | 1.07 | 1.07 |
+| MCLamportMutex | 724,274 | 8.55 | 8.95 | 3.73 | 21.60 | 254.3 | 17.15 | 4.24 | 1.22 |
+| PaxosCommit | 1,321,761 | 26.38 | 52.10 | 25.13 | 190.0 | fails | 153.9 | 9.05 | 1.92 |
+| EWD840 with liveness | 172,286 | 1.72 | 3.78 | 3.13 | 16.32 | 34.70 | 17.29 | 1.27 | 0.57 |
+| Philosophers, 14M states | 14,267,241 | 42.01 | 94.75 | 43.64 | 208.5 | fails | 205.5 | 35.93 | 5.74 |
 
 How the checkers differ:
 - everystate, [manyan](https://github.com/soasme/manyan), [tla-ts](https://github.com/aidenybai/tla-ts), [tlc-rs](https://github.com/samuraisatoshi/tlc-rs), [tla-rs](https://github.com/fabracht/tla-rs) and TLC interpret the model.
@@ -414,8 +414,9 @@ How the checkers differ:
 
 Results:
 - everystate is the fastest checker on MCbtree.
-- Among the interpreters it is the fastest on Philosophers, Commit and EWD840.
-- tla-ts or manyan is faster on GameOfLife, Bakery, LamportMutex and PaxosCommit. We are working on those.
+- Among the interpreters it is the fastest on Philosophers, Commit and EWD840. It is level with manyan on Queue, and with tla-ts on PaxosCommit and the 14M-state Philosophers.
+- tla-ts is faster on GameOfLife, Bakery and LamportMutex. We are working on those.
+- With four workers everystate is the fastest interpreter on every model except Queue and LamportMutex, where manyan is faster, and Bakery and PaxosCommit, where the two are level.
 - The two compiling checkers are faster on most models.
 
 everystate stays an interpreter so that it needs no compiler and runs in the browser through WebAssembly. Four-worker results, versions and the method are in [BENCHMARK.md](BENCHMARK.md).
