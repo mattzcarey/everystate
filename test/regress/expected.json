@@ -3778,5 +3778,105 @@
   "exit": 151,
   "generated": null,
   "distinct": null
+ },
+ "caught-error-call-depth-flat": {
+  "exit": 0,
+  "generated": 0,
+  "distinct": 0
+ },
+ "caught-error-call-depth-deep": {
+  "exit": 0,
+  "generated": 0,
+  "distinct": 0
+ },
+ "except-recursive-function-except-first": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "except-recursive-function-function-first": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "except-recursive-function-invariant": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "except-recursive-function-assume": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "string-open-at-end-of-file": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "string-backslash-at-end-of-file": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "string-open-at-end-of-line": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-function-definition": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-function-definition-alone": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-function-in-let": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-set-of-values": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-set-of-values-after-set": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-quantifier-after-set": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-quantifier": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bound-without-set-take-after-set": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-pick-after-set": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "bound-without-set-take-and-pick": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "bound-without-set-with-set": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
  }
 }

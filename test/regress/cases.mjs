@@ -773,4 +773,46 @@ Inv == TRUE`) },
   // An invariant, a constraint, an action constraint or a view with parameters is refused before the
   // search (review C6).
   ...Object.entries({ 'invariant': 'INVARIANT C', 'constraint': 'CONSTRAINT C', 'action-constraint': 'ACTION_CONSTRAINT C', 'view': 'VIEW C' }).map(([n, line]) => ({ name: 'config-parameters-' + n, cfg: `INIT Init\nNEXT Next\n${line}\n`, tla: m('CfgArity', 'Naturals', "VARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 4\nC(y) == x < 2") })),
+  // An error that is caught (here by AssertError) leaves the depth of operator calls as it was: 7000 caught
+  // errors, or 70 of them 100 calls deep, are not a recursion 6000 deep.
+  ...Object.entries({
+    'flat': ['F(n) == Assert(n < 0, "boom")', 7000, 'F(i)'],
+    'deep': ['RECURSIVE Deep(_)\nDeep(n) == IF n = 0 THEN Assert(FALSE, "boom") ELSE Deep(n - 1)', 70, 'Deep(100)'],
+  }).map(([n, [def, k, e]]) => ({ name: 'caught-error-call-depth-' + n, cfg: '', tla: m('CaughtDepth', 'TLC, TLCExt, Naturals', `${def}
+ASSUME \\A i \\in 1..${k} : AssertError("The first argument of Assert evaluated to FALSE; the second argument was:\\n\\"boom\\"", ${e})`) })),
+  // [f EXCEPT ![k] = v] on a recursive function that is not enumerated: inside the body the name is still f,
+  // whichever of the two is applied first.
+  ...Object.entries({
+    'except-first': ['x = g[3]', 'x = 6 /\\ f[3] = 6'],
+    'function-first': ['x = f[3]', 'x = 6 /\\ g[3] = 6'],
+    'invariant': ['x = 0', 'g[3] = 6 /\\ g[0] = 5 /\\ h[4] = 24 /\\ h[2] = 100 /\\ f[4] = 24'],
+    'assume': ['x = 0', 'f[3] = 6', 'ASSUME g[3] = 6'],
+  }).map(([n, [init, inv, extra = '']]) => ({ name: 'except-recursive-function-' + n, cfg: INV0, tla: m('ExceptRec', 'Naturals', `VARIABLE x
+f[n \\in Nat] == IF n = 0 THEN 1 ELSE n * f[n - 1]
+g == [f EXCEPT ![0] = 5]
+h == [g EXCEPT ![2] = 100]
+${extra}
+Init == ${init}
+Next == x' = x
+Inv == ${inv}`) })),
+  // A module that ends inside a string is a parse error (the configuration file is there so that it is read).
+  { name: 'string-open-at-end-of-file', cfg: '', tla: '---- MODULE StrEof ----\nA == "abc' },
+  { name: 'string-backslash-at-end-of-file', cfg: '', tla: '---- MODULE StrEof ----\nA == "abc\\' },
+  { name: 'string-open-at-end-of-line', cfg: '', tla: '---- MODULE StrEof ----\nA == "abc\n====\n' },
+  // Bound names without a set: a parse error in a function definition and in {e : ...}, and after a
+  // bound with a set anywhere; alone in a quantifier they parse, and TLC refuses to evaluate them.
+  ...Object.entries({
+    'function-definition': ['f[x \\in {1}, y] == x', 'f[1, 1] = 1'],
+    'function-definition-alone': ['f[x] == x', 'f[1] = 1'],
+    'function-in-let': ['', 'LET g[x \\in {1}, y] == x IN g[1, 1] = 1'],
+    'set-of-values': ['', '{x + y : x, y} = {1}'],
+    'set-of-values-after-set': ['', '{x : x \\in {1}, y} = {1}'],
+    'quantifier-after-set': ['', '\\A q \\in {1}, r : TRUE'],
+    'quantifier': ['', '\\E q, r : q = r'],
+    // (TAKE and PICK read their names as a quantifier does)
+    'take-after-set': ['THEOREM T == \\A x, y : x = y\nPROOF <1>1. TAKE x \\in {1}, y\n<1>2. QED', 'TRUE'],
+    'pick-after-set': ['THEOREM T == \\E x, y : x = y\nPROOF <1>1. PICK x \\in {1}, y : x = y OBVIOUS\n<1>2. QED', 'TRUE'],
+    'take-and-pick': ['THEOREM T == \\A x, y : x = y\nPROOF <1>1. TAKE x, y\n<1>2. TAKE z, w \\in {1}, <<s, t>> \\in {<<1, 2>>}\n<1>3. PICK p, q : p = q OBVIOUS\n<1>4. PICK r \\in {1}, u \\in {2} : r = u OBVIOUS\n<1>5. QED', 'TRUE'],
+    'with-set': ['f[x, y \\in {1}, <<z, w>> \\in {<<1, 2>>}] == x + w', 'f[1, 1, <<1, 2>>] = 3 /\\ {x + y : x, y \\in {1}} = {2} /\\ \\A q, r \\in {1}, <<s, t>> \\in {<<1, 2>>} : q + r = t'],
+  }).map(([n, [def, inv]]) => ({ name: 'bound-without-set-' + n, cfg: INV0, tla: m('Bounds', 'Naturals', `VARIABLE v\n${def}\nInit == v = 0\nNext == v' = v\nInv == ${inv}`) })),
 ];

@@ -479,7 +479,7 @@ impl Parser {
             } else if is_op(&n1, "[") {
                 self.next()?;
                 self.js.push(-1);
-                fn_bounds = Some(self.parse_bounds()?);
+                fn_bounds = Some(self.parse_bounds(false)?);
                 self.js.pop();
                 self.expect_op("]")?;
             } else if n1.t == T::Op && infix(&n1.v).is_some() && self.peek_at(1).t == T::Id {
@@ -709,20 +709,7 @@ impl Parser {
     }
 
     fn parse_take_bounds(&mut self) -> R<()> {
-        let save = self.p;
-        if let Ok(b) = self.parse_bounds() {
-            if !b.is_empty() {
-                return Ok(());
-            }
-        }
-        self.p = save;
-        loop {
-            self.expect_id()?;
-            if !self.eat_op(",")? {
-                break;
-            }
-        }
-        Ok(())
+        self.parse_bounds(true).map(|_| ())
     }
 
     // ---------- expressions ----------
@@ -986,7 +973,9 @@ impl Parser {
     }
 
     // names (\in set)? groups separated by commas.
-    fn parse_bounds(&mut self) -> R<Vec<Bound>> {
+    /// `free`: the names may come without a set, `\A x, y : P` (a quantifier, CHOOSE, TAKE). As in SANY
+    /// that is the whole list: `x \in S, y` is refused everywhere.
+    fn parse_bounds(&mut self, free: bool) -> R<Vec<Bound>> {
         let mut out = vec![];
         loop {
             if self.isop("<<") {
@@ -1008,11 +997,12 @@ impl Parser {
                 while self.eat_op(",")? {
                     names.push(name(&self.expect_id()?.v));
                 }
-                if self.eat_op("\\in")? {
-                    out.push(Bound { names: Some(names), tuple: None, set: Some(Box::new(self.parse_expr()?)) });
-                } else {
+                if free && out.is_empty() && !self.isop("\\in") {
                     out.push(Bound { names: Some(names), tuple: None, set: None });
+                    break;
                 }
+                self.expect_op("\\in")?;
+                out.push(Bound { names: Some(names), tuple: None, set: Some(Box::new(self.parse_expr()?)) });
             }
             if !self.eat_op(",")? {
                 break;
@@ -1108,7 +1098,7 @@ impl Parser {
             "[" => return self.parse_bracket(&t),
             "\\A" | "\\E" => {
                 self.next()?;
-                let bounds = self.parse_bounds()?;
+                let bounds = self.parse_bounds(true)?;
                 self.expect_op(":")?;
                 let body = self.parse_expr()?;
                 return Ok(self.mk_t(&t, E::Quant { forall: &*t.v == "\\A", bounds, body: Box::new(body) }));
@@ -1302,7 +1292,7 @@ impl Parser {
             }
             "CHOOSE" => {
                 self.next()?;
-                let mut b = self.parse_bounds()?;
+                let mut b = self.parse_bounds(true)?;
                 if b.len() != 1 || b[0].names.as_ref().map_or(false, |n| n.len() != 1) {
                     return self.fail("CHOOSE takes one bound variable");
                 }
@@ -1381,7 +1371,7 @@ impl Parser {
         }
         let first = self.parse_expr()?;
         if self.eat_op(":")? {
-            let bounds = self.parse_bounds()?;
+            let bounds = self.parse_bounds(false)?;
             self.expect_op("}")?;
             return Ok(self.mk_t(t, E::SetMap { e: Box::new(first), bounds }));
         }
@@ -1433,10 +1423,7 @@ impl Parser {
         // [x \in S |-> e]
         if p0.t == T::Id || is_op(&p0, "<<") {
             let r = self.attempt(|s| {
-                let bounds = s.parse_bounds()?;
-                if bounds.iter().any(|b| b.set.is_none()) {
-                    return s.fail("Expected bound");
-                }
+                let bounds = s.parse_bounds(false)?;
                 s.expect_op("|->")?;
                 let body = s.parse_expr()?;
                 s.expect_op("]")?;

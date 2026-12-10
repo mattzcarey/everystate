@@ -305,7 +305,9 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
             i += 1;
             let mut s = String::new();
             while i < n && src[i] != '"' {
-                if src[i] == '\\' {
+                if src[i] == '\n' {
+                    break;
+                } else if src[i] == '\\' {
                     let e = at(i + 1);
                     s.push(match e {
                         'n' => '\n',
@@ -315,18 +317,21 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
                         _ => e,
                     });
                     i += 2;
-                } else if src[i] == '\n' {
-                    return Err(Box::new(Fail::Tla(TlaError {
-                        msg: "Unterminated string".into(),
-                        loc: Some([line, (start - line_start + 1) as u32, line, (i - line_start) as u32]),
-                        module: Some(module_name.to_string()),
-                        kind: "parse",
-                        in_fcn: false,
-                    })));
                 } else {
                     s.push(src[i]);
                     i += 1;
                 }
+            }
+            // the line or the file ends inside the string (after a backslash, `i` is past the end)
+            if i >= n || src[i] != '"' {
+                let i = i.min(n);
+                return Err(Box::new(Fail::Tla(TlaError {
+                    msg: "Unterminated string".into(),
+                    loc: Some([line, (start - line_start + 1) as u32, line, (i - line_start) as u32]),
+                    module: Some(module_name.to_string()),
+                    kind: "parse",
+                    in_fcn: false,
+                })));
             }
             i += 1;
             push!(T::Str, s.as_str(), start, i, 0);

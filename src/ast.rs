@@ -61,6 +61,7 @@ pub struct Param {
 pub struct Bound {
     pub names: Option<Vec<Name>>,
     pub tuple: Option<Vec<Name>>,
+    /// None only in a quantifier or CHOOSE over names alone (`\A x, y : P`): the parser refuses it elsewhere
     pub set: Option<Box<Node>>,
 }
 

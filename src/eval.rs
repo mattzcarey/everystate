@@ -219,6 +219,9 @@ pub struct LazyFcn {
     forced: RefCell<Option<Value>>,
     /// [f EXCEPT ![k] = v] on a function that is not enumerated: later entries win
     over: Vec<(Value, Value)>,
+    /// the function `over` was put on: inside the body the function's own name is still that one
+    /// (`[f EXCEPT ![0] = 5][3]` is `f[3]`), which is also why the two can share `memo`
+    origin: Option<Rc<LazyFcn>>,
     /// the evaluated domain sets, one per bound (TLC evaluates them when it creates the function value)
     doms: RefCell<Option<Rc<Vec<Rc<SetV>>>>>,
     /// Made under TLC's keep-lazy evaluation (`Evaluator::kl`): TLC's FcnLambdaValue without a source.
@@ -242,7 +245,7 @@ fn fn_parts(n: N) -> FnParts {
 impl LazyFcn {
     fn self_ctx(self: &Rc<Self>) -> C {
         match fn_parts(self.node).recname {
-            Some(rn) => cons(rn, Value::LazyFcn(self.clone()), &self.ctx),
+            Some(rn) => cons(rn, Value::LazyFcn(self.origin.as_ref().unwrap_or(self).clone()), &self.ctx),
             None => self.ctx.clone(),
         }
     }
@@ -314,7 +317,7 @@ impl LazyFcn {
         Ok(c)
     }
     pub fn new(node: N, ctx: C) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), doms: RefCell::new(None), kl: false })
+        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false })
     }
     fn is_rec(&self) -> bool {
         matches!(&self.node.e, E::FnDef { is_rec, .. } if is_rec.get())
@@ -344,7 +347,7 @@ impl LazyFcn {
     pub fn with_override(self: &Rc<Self>, key: Value, val: Value) -> Rc<LazyFcn> {
         let mut over = self.over.clone();
         over.push((key, val));
-        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl })
+        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl })
     }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
@@ -1741,18 +1744,19 @@ impl Evaluator {
         };
         let cd = self.call_depth.get() + 1;
         self.call_depth.set(cd);
-        if cd > 6000 {
-            self.call_depth.set(0);
+        // (the depth is that of the caller again after an error too: AssertError and the like catch
+        // one and go on)
+        let r = if cd > 6000 {
             // (kind "deep": where TLC's stack overflows, `Checker::failed`)
             let msg = format!("Evaluation of {} exceeded the maximum recursion depth; the definition is probably non-terminating.", def.name);
-            return Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "deep", in_fcn: false })));
-        }
-        if cd & 63 == 0 {
-            check_stack()?;
-        }
-        let v = self.eval(body, &c)?;
-        self.call_depth.set(self.call_depth.get().wrapping_sub(1));
-        Ok(v)
+            Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "deep", in_fcn: false })))
+        } else if cd & 63 == 0 {
+            check_stack().and_then(|_| self.eval(body, &c))
+        } else {
+            self.eval(body, &c)
+        };
+        self.call_depth.set(cd - 1);
+        r
     }
 
     #[inline]
@@ -2897,7 +2901,7 @@ impl Evaluator {
                 sets.push(s.clone());
             }
         }
-        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), doms: RefCell::new(Some(Rc::new(sets))), kl: true })))
+        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true })))
     }
     /// `x = y` under `kl`: TLC asks `x.equals(y)`, so a `kl` function on the left is built by itself,
     /// and so is one on the right of it; on the right of anything else it is built by that value

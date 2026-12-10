@@ -1327,6 +1327,8 @@ Where a rule was learned from a bug, the bug is named.
    `cur.id` and is not reused in init mode or under a prime. Anything that reads the state without going
    through the variable lookup must bump the counter (rule 1 is the case that was missed; `TLCGet`,
    `Trace` and `CounterExample` do it in `stdlib.rs`). `LazyFcn` memoises recursive functions under the same test.
+   `[f EXCEPT ![k] = v]` on one that is not enumerated shares the memo of `f`, which holds because in the body
+   the name stays bound to `f` (`LazyFcn::origin`), as in TLC: the EXCEPT is looked up first and never recorded.
    State buffers are reused during enumeration, so never key a cache on a buffer's address.
 
 3. **String order is TLC's interning order** (see "String order"). Breaking it does not crash; it changes
