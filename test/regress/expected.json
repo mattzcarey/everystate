@@ -3368,5 +3368,130 @@
   "exit": 75,
   "generated": 1,
   "distinct": 1
+ },
+ "fcn-value-keep-lazy-selected": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-in-tuple": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-in-set": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-in-record": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-member": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-applied-again": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-compared": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-compared-inside": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-scalar-compared": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-string-compared": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-member-inside": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-set-selected": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-tuple-selected": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-tuple-applied": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-operator": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-operator-in-tuple": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-let": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-field": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-field-applied": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-inner": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-inner-applied": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-appended": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-third": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 3
+ },
+ "fcn-value-keep-lazy-fold": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-keep-lazy-fold-built": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
  }
 }

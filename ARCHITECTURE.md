@@ -763,7 +763,19 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
   written (`[x \in S |-> e][a]`, also through a LET) is not built, in TLC as here: its error is the
   operator's own. A VIEW is evaluated outside TLC's second-pass tool, so its errors lose the mark
   (`intern::not_in_fcn`). Marking happens only on the way out of an error, so the search pays nothing
-  for it.
+  for it. TLC evaluates the function of `f[x]` keep-lazy: under it a constructor is not built
+  (`FcnLambdaValue` is kept), and the flag reaches everything that value is made of (tuples, sets,
+  records, IF, LET, operator bodies). A function so kept and later applied, on the left of `=` (or on the right of one so kept), or put
+  bare into a successor is forced without a source, and its error is the operator's own (255); a
+  scalar on the left of `=` does not build it at all and fails on its own, still 75. When a
+  marked error stops the second pass, the checker evaluates the actions of that state again in this
+  mode (`kl_own`, `kl_again`; `Evaluator::kl`, `LazyFcn::kl`, `fn_def_kl`, `kl_built`) and gives the
+  error unmarked only if the same error comes again from the same action; otherwise 75 stands. The
+  replay also runs in TLC's first-pass order, where the successors yielded before the error were
+  counted as generated. It is skipped when an action has an effect (`may_have_effect`), and with a
+  constraint, VIEW or symmetry the successor's own value counts as sourced. Every other use of a kept
+  function (`DOMAIN`, `Len`, ...) counts as sourced here, which leaves 75 where TLC may say otherwise;
+  a kept function TLC never forces at all is still built here, so TLC's 0 is not reproduced.
 - **Initial states.** TLC goes through them a second time as well, and there the error always comes
   again: 75, and the state is printed after "While working on the initial state:" (`init_failed`).
 - **`<<A>>_v` of a property** (written so, also behind LETs; not behind an operator's name, which

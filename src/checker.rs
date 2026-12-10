@@ -1591,11 +1591,92 @@ impl<'a> Checker<'a> {
             (Ok(true), Err(e)) if !matches!(**e, Fail::Check { .. }) => Some(e),
             _ => None,
         };
-        r.exit = Some(thrown.map_or(quiet, |e| Self::thrown_exit(e)));
-        if let Some(e) = thrown {
+        let (own, more) = match (&pass, &found) {
+            (Ok(true), Err(e)) => {
+                let act = self.act_now.get();
+                self.kl_own(&s, e, act as usize, acts.iter().filter(|&&a| a == act).count())
+            }
+            _ => (false, 0),
+        };
+        r.generated += more;
+        r.exit = Some(thrown.map_or(quiet, |e| match &**e {
+            Fail::Tla(t) if own => Self::thrown_exit(&Fail::Tla(TlaError { in_fcn: false, ..t.clone() })),
+            _ => Self::thrown_exit(e),
+        }));
+        if let (Some(e), false) = (thrown, own) {
             r.unfingerprinted = self.unfingerprinted(e);
         }
         stuck
+    }
+    /// TLC evaluates the function of an application keep-lazy (Tool's OPCODE_fa): a function constructor
+    /// anywhere under it is not built there, and the value it makes has no source (CallStackTool drops
+    /// it). What fails when that function is built later is "unable to fingerprint" only when a value that
+    /// has a source builds it: a tuple, set or record the step made, as it is fingerprinted, compared or
+    /// asked for a member. Built by itself (a variable's value, applied, on the left of `=`) the error is
+    /// its own. So for an error in a function value (`in_fcn`) in action `act` from `s`, the actions are
+    /// evaluated once more as TLC does (`Evaluator::kl`, `kl_again`), and when the same error comes
+    /// unmarked it is the error's own (`.0`). `.1`: the successors TLC's search counted that ours did not
+    /// (`known` of that action): it fingerprints a successor as its action gives it, so it counts one that
+    /// cannot be fingerprinted. Only on this path: the search pays nothing. Not for an action with an
+    /// effect, which would be seen again.
+    fn kl_own(&self, s: &StateRef, e: &Fail, act: usize, known: usize) -> (bool, u64) {
+        let m = self.model;
+        if !matches!(e, Fail::Tla(t) if t.in_fcn) || self.ev.gen.get() || m.actions.iter().any(|a| crate::compile::may_have_effect(a.e)) {
+            return (false, 0);
+        }
+        let same = |r: &R<()>| match (e, r.as_ref().map_err(|x| &**x)) {
+            (Fail::Tla(t), Err(Fail::Tla(u))) => u.msg == t.msg && u.loc == t.loc && u.module == t.module && u.kind == t.kind,
+            _ => false,
+        };
+        let (r, at, _) = self.kl_again(s, false);
+        let own = at == act && same(&r) && matches!(r.as_ref().map_err(|x| &**x), Err(Fail::Tla(u)) if !u.in_fcn);
+        let (r, at, given) = self.kl_again(s, true);
+        (own, if at == act && same(&r) { given.saturating_sub(known) as u64 } else { 0 })
+    }
+    /// The actions from `s` evaluated as TLC does (`kl`), up to the first error: as TLC's search, which
+    /// fingerprints each successor as its action gives it (`first`), or as its second pass, which does
+    /// once the action has given them all (`Evaluator::kl_built`). A variable's value is fingerprinted as
+    /// a value's own unless something else looks at the successor first (constraints, a view, symmetry).
+    /// Gives the error, the action it came in and how many successors that action gave.
+    fn kl_again(&self, s: &StateRef, first: bool) -> (R<()>, usize, usize) {
+        let m = self.model;
+        let ev = self.ev;
+        let own = m.constraints.is_empty() && m.action_constraints.is_empty() && m.view.is_none() && m.symmetry.is_none();
+        let n = self.nvars;
+        let extra = ev.extra_generated.get();
+        ev.kl.set(1);
+        let (mut at, mut given) = (0, 0);
+        let r = (|| -> R<()> {
+            for (ai, a) in m.actions.iter().enumerate() {
+                (at, given) = (ai, 0);
+                let nxt = StateData::blank(n);
+                ev.set_state(s, Some(&nxt));
+                ev.init_mode.set(false);
+                ev.prime_depth.set(0);
+                ev.call_depth.set(0);
+                ev.n_assigned.set(0);
+                let mut succs: Vec<Vec<Value>> = vec![];
+                ev.enumerate(a.e, &a.ctx, &mut || {
+                    if !nxt.all_defined(n) {
+                        return Err(Box::new(Fail::Check { status: "incomplete", message: String::new() }));
+                    }
+                    given += 1;
+                    let t = nxt.with(|v| v[..n].to_vec());
+                    if first {
+                        return t.iter().try_for_each(|v| ev.kl_built(v, own));
+                    }
+                    succs.push(t);
+                    Ok(())
+                })?;
+                for t in &succs {
+                    t.iter().try_for_each(|v| ev.kl_built(v, own))?;
+                }
+            }
+            Ok(())
+        })();
+        ev.kl.set(0);
+        ev.extra_generated.set(extra);
+        (r, at, given)
     }
     /// TLC's reason for "TLC was unable to fingerprint", when `e` is an error in a function value.
     fn unfingerprinted(&self, e: &Fail) -> Option<String> {

@@ -221,6 +221,10 @@ pub struct LazyFcn {
     over: Vec<(Value, Value)>,
     /// the evaluated domain sets, one per bound (TLC evaluates them when it creates the function value)
     doms: RefCell<Option<Rc<Vec<Rc<SetV>>>>>,
+    /// Made under TLC's keep-lazy evaluation (`Evaluator::kl`): TLC's FcnLambdaValue without a source.
+    /// It is passed on as it is, not built where it is named, and what fails when it is built is the
+    /// error's own unless a value that has a source builds it (`force_as`).
+    pub kl: bool,
 }
 
 struct FnParts {
@@ -310,7 +314,7 @@ impl LazyFcn {
         Ok(c)
     }
     pub fn new(node: N, ctx: C) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), doms: RefCell::new(None) })
+        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), doms: RefCell::new(None), kl: false })
     }
     fn is_rec(&self) -> bool {
         matches!(&self.node.e, E::FnDef { is_rec, .. } if is_rec.get())
@@ -340,7 +344,7 @@ impl LazyFcn {
     pub fn with_override(self: &Rc<Self>, key: Value, val: Value) -> Rc<LazyFcn> {
         let mut over = self.over.clone();
         over.push((key, val));
-        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, doms: RefCell::new(self.doms.borrow().clone()) })
+        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl })
     }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
@@ -372,7 +376,8 @@ impl LazyFcn {
         // like TLC, the body of a recursive function is evaluated in keep-lazy mode
         let v = if lazy || self.is_rec() { ev.eval_lazy(self.body(), &c)? } else { ev.eval(self.body(), &c)? };
         if let Some(k) = key {
-            if ev.st_touch.get() == s0 && ev.pr_touch.get() == p0 {
+            // (nor a value with an unbuilt function of `kl`)
+            if ev.st_touch.get() == s0 && ev.pr_touch.get() == p0 && (ev.kl.get() == 0 || !has_kl(&v)) {
                 self.memo.borrow_mut().entry(k).or_default().push((arg.clone(), v.clone()));
             }
         }
@@ -407,6 +412,19 @@ impl LazyFcn {
     }
     /// The enumerated function, or the lazy function itself when its domain cannot be enumerated.
     pub fn force(self: &Rc<Self>, ev: &Evaluator) -> R<Value> {
+        self.force_as(ev, true)
+    }
+    /// The value of the function where it is named: built, unless TLC passes it on lazily (`kl`).
+    #[inline]
+    pub fn named(self: &Rc<Self>, ev: &Evaluator) -> R<Value> {
+        if self.kl {
+            return Ok(Value::LazyFcn(self.clone()));
+        }
+        self.force(ev)
+    }
+    /// `force`; `sourced`: built by a value with a source (TLC's tuple, set or record, which turns an error
+    /// into "unable to fingerprint"), which a function that is not `kl` always is (its constructor).
+    pub fn force_as(self: &Rc<Self>, ev: &Evaluator, sourced: bool) -> R<Value> {
         if let Some(f) = self.forced.borrow().as_ref() {
             return Ok(f.clone());
         }
@@ -418,20 +436,42 @@ impl LazyFcn {
         d.counted()?;
         let dom = d.elems()?;
         let mut vals = Vec::with_capacity(dom.len());
-        let rec = self.is_rec();
+        let mark = !self.is_rec() && (sourced || !self.kl);
+        // (TLC builds a function in the mode it was made in: keep-lazy for one made so)
+        let k0 = ev.kl.get();
+        if self.kl {
+            ev.kl.set(2);
+        }
         for x in dom {
             let v = self.apply(ev, x, false).and_then(|v| match &v {
                 Value::LazyFcn(f) => f.force(ev),
                 _ => Ok(v),
             });
             // (TLC's error of a function value, as in `eval_fn_def`; a recursive function is not one)
-            vals.push(if rec { v? } else { v.map_err(in_fcn)? });
+            let v = if mark { v.map_err(in_fcn) } else { v };
+            if v.is_err() {
+                ev.kl.set(k0);
+            }
+            vals.push(v?);
         }
+        ev.kl.set(k0);
         let f = make_fcn(dom, vals);
-        if ev.st_touch.get() == s0 && ev.pr_touch.get() == p0 {
+        if ev.st_touch.get() == s0 && ev.pr_touch.get() == p0 && ev.kl.get() == 0 {
             *self.forced.borrow_mut() = Some(f.clone());
         }
         Ok(f)
+    }
+}
+
+/// Does `v` hold a function TLC has not built (`LazyFcn::kl`)?
+pub fn has_kl(v: &Value) -> bool {
+    match v {
+        Value::LazyFcn(f) => f.kl,
+        Value::Tuple(t) => t.e.iter().any(has_kl),
+        Value::Record(r) => r.vals.iter().any(has_kl),
+        Value::Fcn(f) => f.vals.iter().any(has_kl) || f.dom.iter().any(has_kl),
+        Value::Set(s) => matches!(&s.k, SetK::Enum(es) if es.iter().any(has_kl)),
+        _ => false,
     }
 }
 
@@ -765,6 +805,10 @@ pub struct Evaluator {
     /// of its successors ends at the first one `gen_found` is set for (TLC: `nss.hasStates()`).
     pub gen: Cell<bool>,
     pub gen_found: Cell<bool>,
+    /// TLC's keep-lazy evaluation, only while `Checker::kl_own` evaluates a step once more: 0 off, 1 on,
+    /// 2 on and inside the function of an application (`fn_app_kl`), where a function constructor is
+    /// not built (`LazyFcn::kl`).
+    pub kl: Cell<u8>,
     pub(crate) at: Name,
     lambda: Name,
     enabled_mark: Name,
@@ -822,6 +866,7 @@ impl Evaluator {
             rng: Cell::new(0x9E3779B97F4A7C15),
             gen: Cell::new(false),
             gen_found: Cell::new(false),
+            kl: Cell::new(0),
             at: name("@"),
             lambda: name("LAMBDA"),
             enabled_mark: name("\u{0}enabled"),
@@ -1270,7 +1315,8 @@ impl Evaluator {
                 let val = self.force_cell(body, &Some(head), v, st, lazy)?;
                 // A closed constant (no state, no free local, no side effect) has one value: keep it on the
                 // definition, so that later evaluations of the LET bind it directly.
-                if st.get() == ANY && node.base.is_none() && !node.env && d.cval.borrow().is_none() && crate::modules::let_closed(d) {
+                // (not a value of TLC's keep-lazy evaluation, `kl`, which is made once more only to see an error)
+                if st.get() == ANY && node.base.is_none() && !node.env && d.cval.borrow().is_none() && crate::modules::let_closed(d) && self.kl.get() == 0 {
                     if !captures_ctx(&val) {
                         *d.cval.borrow_mut() = Some(val.clone());
                     } else if let Value::Set(fs) = &val {
@@ -1365,7 +1411,7 @@ impl Evaluator {
             Value::Thunk(lz) => {
                 let v = self.force(lz)?;
                 match &v {
-                    Value::LazyFcn(f) => f.force(self),
+                    Value::LazyFcn(f) => f.named(self),
                     _ => Ok(v),
                 }
             }
@@ -1375,7 +1421,8 @@ impl Evaluator {
 
     pub(crate) fn build_env(&self, def: &'static Def, thunks: &[Value], caller_base: &C) -> C {
         let inst = def.inst.as_ref().unwrap();
-        if inst.nparams == 0 && caller_base.is_none() {
+        // (`kl` keeps what it forces out of the substitutions kept here)
+        if inst.nparams == 0 && caller_base.is_none() && self.kl.get() == 0 {
             if let Some(c) = inst.env_cache.borrow().as_ref() {
                 return c.clone();
             }
@@ -1390,7 +1437,7 @@ impl Evaluator {
             let v = self.mk_arg(s.e, &pc).unwrap_or_else(|_| Lazy::new(s.e, pc.clone()));
             head = Some(Rc::new(Ctx { name: s.name, val: Bind::Val(v), next: head, base: None, env: true, let_head: false }));
         }
-        if inst.nparams == 0 && caller_base.is_none() {
+        if inst.nparams == 0 && caller_base.is_none() && self.kl.get() == 0 {
             *inst.env_cache.borrow_mut() = Some(head.clone());
         }
         head
@@ -1643,7 +1690,7 @@ impl Evaluator {
                 let v = self.eval(body, &None)?;
                 // (only a definition of constant level is a constant, as in TLC: reads that a delayed
                 // value will make later are not counted yet)
-                if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_level(def) == 0 {
+                if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_level(def) == 0 && self.kl.get() == 0 {
                     *def.cache.borrow_mut() = Some(v.clone());
                 }
                 return Ok(v);
@@ -2052,7 +2099,7 @@ impl Evaluator {
                                         // a delayed argument: force it here (as eval_app would after a second lookup)
                                         let v = self.force(lz)?;
                                         return match &v {
-                                            Value::LazyFcn(f) => f.force(self),
+                                            Value::LazyFcn(f) => f.named(self),
                                             _ => Ok(v),
                                         };
                                     }
@@ -2085,7 +2132,7 @@ impl Evaluator {
             _ => self.eval_app(n, ctx)?,
         };
         if let Value::LazyFcn(f) = &v {
-            return f.force(self);
+            return f.named(self);
         }
         Ok(v)
     }
@@ -2128,6 +2175,7 @@ impl Evaluator {
                 let (x, y) = (self.eval(&a[0], ctx)?, self.eval(&a[1], ctx)?);
                 let eq = match scalar_cmp(&x, &y) {
                     Some(c) => c == std::cmp::Ordering::Equal,
+                    None if self.kl.get() != 0 => self.eq_kl(x, y)?,
                     None => val_eq(&x, &y)?,
                 };
                 Ok(Value::Bool(eq == (k == K::Eq)))
@@ -2152,7 +2200,7 @@ impl Evaluator {
             E::App { .. } => {
                 let v = self.eval_app(n, ctx)?;
                 if let Value::LazyFcn(f) = &v {
-                    return f.force(self);
+                    return f.named(self);
                 }
                 Ok(v)
             }
@@ -2330,11 +2378,14 @@ impl Evaluator {
                 Ok(f)
             }
             E::FnApp { f, args } => {
+                if self.kl.get() != 0 {
+                    return self.fn_app_kl(n, f, args, ctx);
+                }
                 let fv = self.eval_fn_operand(f, ctx)?;
                 let arg = self.eval_fn_arg(args, ctx)?;
                 let v = self.apply_fcn(&fv, &arg, Some(n))?;
                 if let Value::LazyFcn(lf) = &v {
-                    return lf.force(self);
+                    return lf.named(self);
                 }
                 Ok(v)
             }
@@ -2667,7 +2718,7 @@ impl Evaluator {
                                 let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
                                 let _in_const = (top && late_waits() && crate::modules::def_level(def) == 0).then(InConst::enter);
                                 let v = self.eval_lazy(b, &c)?;
-                                if top && crate::modules::def_level(def) == 0 && self.st_touch.get() == s0 && self.pr_touch.get() == p0 {
+                                if top && crate::modules::def_level(def) == 0 && self.st_touch.get() == s0 && self.pr_touch.get() == p0 && self.kl.get() == 0 {
                                     // a constant: evaluate it completely once (TLC precomputes constant definitions),
                                     // unless that fails
                                     let mut w = v.clone();
@@ -2768,6 +2819,79 @@ impl Evaluator {
         Ok(SetV::of(out))
     }
 
+    // ---------- TLC's keep-lazy evaluation (`kl`, `Checker::kl_own`) ----------
+    /// The function of an application, as TLC evaluates it: keep-lazy (Tool's OPCODE_fa).
+    #[cold]
+    #[inline(never)]
+    fn fn_operand_kl(&self, f: N, ctx: &C) -> R<Value> {
+        let k0 = self.kl.replace(2);
+        let fv = self.eval_fn_operand(f, ctx);
+        self.kl.set(k0);
+        fv
+    }
+    /// `f[args]` under `kl`: the argument in the mode of the application, a `kl` function applied as it
+    /// is (where its error is the error's own), and a function that results passed on unbuilt.
+    #[cold]
+    #[inline(never)]
+    fn fn_app_kl(&self, n: N, f: N, args: &'static [Node], ctx: &C) -> R<Value> {
+        let fv = self.fn_operand_kl(f, ctx)?;
+        let arg = self.eval_fn_arg(args, ctx)?;
+        let v = self.apply_fcn(&fv, &arg, Some(n))?;
+        if let Value::LazyFcn(lf) = &v {
+            return lf.named(self);
+        }
+        Ok(v)
+    }
+    /// A function constructor under keep-lazy evaluation: its domain is evaluated, its values are not.
+    #[cold]
+    #[inline(never)]
+    fn fn_def_kl(&self, n: N, bounds: &'static [Bound], ctx: &C) -> R<Value> {
+        let mut sets = vec![];
+        for b in bounds {
+            let s = self.eval_set(b.set.as_ref().unwrap(), ctx)?;
+            let cnt = if b.tuple.is_some() { 1 } else { b.names.as_ref().unwrap().len() };
+            for _ in 0..cnt {
+                sets.push(s.clone());
+            }
+        }
+        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), doms: RefCell::new(Some(Rc::new(sets))), kl: true })))
+    }
+    /// `x = y` under `kl`: TLC asks `x.equals(y)`, so a `kl` function on the left is built by itself,
+    /// and so is one on the right of it; on the right of anything else it is built by that value
+    /// (`force`). (A scalar does not build it at all: it refuses with an error of its own, which TLC
+    /// reports as "unable to fingerprint" all the same.)
+    #[cold]
+    #[inline(never)]
+    fn eq_kl(&self, x: Value, y: Value) -> R<bool> {
+        let built = |v: Value, sourced: bool| match v {
+            Value::LazyFcn(lf) if lf.kl => lf.force_as(self, sourced),
+            v => Ok(v),
+        };
+        let own = matches!(&x, Value::LazyFcn(lf) if lf.kl);
+        let x = built(x, false)?;
+        let y = built(y, !own)?;
+        val_eq(&x, &y)
+    }
+
+    /// TLC's fingerprint of a value of a successor under `kl`: a function it has not built is built by
+    /// itself when it is the value (`own`), else by the value that holds it.
+    pub fn kl_built(&self, v: &Value, own: bool) -> R<()> {
+        match v {
+            Value::LazyFcn(f) if f.kl => match f.force_as(self, !own)? {
+                Value::LazyFcn(_) => Ok(()),
+                w => self.kl_built(&w, false),
+            },
+            Value::Tuple(t) => t.e.iter().try_for_each(|x| self.kl_built(x, false)),
+            Value::Record(r) => r.vals.iter().try_for_each(|x| self.kl_built(x, false)),
+            Value::Fcn(f) => f.vals.iter().try_for_each(|x| self.kl_built(x, false)),
+            Value::Set(s) => match &s.k {
+                SetK::Enum(es) => es.iter().try_for_each(|x| self.kl_built(x, false)),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
     fn eval_fn_def(&self, n: N, ctx: &C) -> R<Value> {
         let (bounds, body, is_rec) = match &n.e {
             E::FnDef { bounds, body, is_rec, .. } => (bounds, &**body, is_rec.get()),
@@ -2776,6 +2900,9 @@ impl Evaluator {
         let lazy = || Value::LazyFcn(LazyFcn::new(n, ctx.clone()));
         if is_rec {
             return Ok(lazy());
+        }
+        if self.kl.get() == 2 {
+            return self.fn_def_kl(n, bounds, ctx);
         }
         // (an error in the body is one of TLC's function value: `in_fcn`)
         if bounds.len() == 1 && (bounds[0].tuple.is_some() || bounds[0].names.as_ref().unwrap().len() == 1) {
@@ -3507,7 +3634,7 @@ impl Evaluator {
             }
             E::FnApp { f, args } => {
                 // TLC enters the body of a lazily evaluated (recursive) function
-                let fv = self.eval_fn_operand(f, ctx)?;
+                let fv = if self.kl.get() != 0 { self.fn_operand_kl(f, ctx)? } else { self.eval_fn_operand(f, ctx)? };
                 if let Value::LazyFcn(lf) = &fv {
                     let arg = if args.len() == 1 {
                         self.eval(&args[0], ctx)?

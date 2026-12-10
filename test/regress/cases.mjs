@@ -589,6 +589,50 @@ Init == x = ${n === 'init' ? '[t \\in {1} |-> Head(<<>>)]' : '0'}`) })),
 Init == x = 0
 Next == x' = (x + 1) % 3
 V == IF x = ${at} THEN [t \\in {1} |-> Head(<<>>)] ELSE x`) })),
+  // TLC evaluates the function of an application keep-lazy: a function constructor under it is not built
+  // there, and its value has no source. Built later inside a tuple, set or record the step made (as it is
+  // fingerprinted, compared or asked for a member), its error is "unable to fingerprint" (75); built by
+  // itself (a variable's value, applied, on the left of =), the error is its own (255).
+  ...Object.entries({
+    selected: "x' = <<G(1)>>[1]",
+    'in-tuple': "x' = <<<<G(1)>>[1]>>",
+    'in-set': "x' = {<<G(1)>>[1]}",
+    'in-record': "x' = [f |-> <<G(1)>>[1]]",
+    'member': "x' = IF <<G(1)>>[1] \\in {1} THEN 1 ELSE 2",
+    'applied-again': "x' = <<G(1)>>[1][1]",
+    'compared': "x' = (<<G(1)>>[1] = <<G(1)>>[1])",
+    'compared-inside': "x' = <<G(1) = G(1)>>[1]",
+    // (a scalar on the left refuses without building it: TLC's error is its own, and 75 all the same)
+    'scalar-compared': "x' = (1 = <<G(1)>>[1])",
+    'string-compared': "x' = (\"a\" = <<G(1)>>[1])",
+    'member-inside': "x' = <<G(1) \\in {G(1)}>>[1]",
+    'set-selected': "x' = <<{G(1)}>>[1]",
+    'tuple-selected': "x' = <<<<G(1)>>>>[1]",
+    'tuple-applied': "x' = <<<<G(1)>>>>[1][1]",
+    'operator': "x' = Op(G(1))[1]",
+    'operator-in-tuple': "x' = <<Op(G(1))[1]>>",
+    'let': "x' = (LET t == <<G(1)>> IN t)[1]",
+    'field': "x' = [a |-> G(1)].a",
+    'field-applied': "x' = [a |-> G(1)].a[1]",
+    'inner': "x' = <<[u \\in {1} |-> G(1)]>>[1][1]",
+    'inner-applied': "x' = <<[u \\in {1} |-> G(1)]>>[1][1][1]",
+    'appended': "x' = Append(<<>>, <<G(1)>>[1])[1]",
+    // (TLC's search counts the successor it cannot fingerprint, after the two before it)
+    'third': "\\E v \\in {1, 2, 3} : x' = IF v = 3 THEN <<G(1)>>[1] ELSE v",
+    // (FuzzTLA d5bd85b0: the error comes in a guard, where an argument of the function is an error)
+    'fold': "x' = <<1, C>>[1]",
+    'fold-built': "x' = C",
+  }).map(([n, e]) => ({ name: 'fcn-value-keep-lazy-' + n, cfg: 'INIT Init\nNEXT Next\n', tla: m('T', 'Naturals, Sequences', `VARIABLE x
+G(k) == [t \\in {k} |-> Head(<<>>)]
+Op(s) == <<s>>
+Variant(tag, v) == [t \\in {tag} |-> v]
+GetOrElse(tag, v, d) == IF tag \\in DOMAIN v THEN v[tag] ELSE d
+RECURSIVE Fold(_, _, _)
+Fold(F(_, _), v, S) == IF S = {} THEN v ELSE LET w == CHOOSE y \\in S : TRUE IN Fold(F, F(v, w), S \\ {w})
+Step(acc, n) == GetOrElse("A", Head(SubSeq(Append(<<Variant("A", 1)>>, Variant("A", acc)), n, 1)), acc) % n
+C == CASE Fold(Step, 1, {1, 2, 3}) >= 1 -> Variant("B", "d")
+Init == x = 0
+Next == ${e}`) })),
   // An EXCEPT with several paths changes in place what its earlier paths made (and only that).
   { name: 'except-paths-in-place', file: 'ExceptPaths.tla' },
   { name: 'except-path-into-non-function', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('ExceptErr', 'Naturals', 'VARIABLES msgs\nInit == msgs = [i \\in 1..2 |-> [j \\in 1..2 |-> 0]]\nNext == msgs\' = [msgs EXCEPT ![1] = 5, ![1][2] = 3]') },

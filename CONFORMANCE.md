@@ -96,6 +96,7 @@ everystate at 96f1496 instead checked such an invariant or property against the 
 The two crashes:
 - **`Head(<<>>)` that both checkers crash on:** both exit 255. This is TLC's own known defect `tlc-002`.
 - **`Head(<<>>)` in an operator argument that becomes part of the next state:** the argument is the value of a function constructor (`Variant` of the Variants module). TLC builds the function inside its value, and its second pass reports what fails there as "TLC was unable to fingerprint", exit 75. everystate exited with 255, the status of the error of `Head`; it now gives TLC's 75 and message, without TLC's stack trace.
+- **`Head(<<>>)` in a function that TLC evaluates keep-lazy** (the function of `f[x]`, and whatever that value is made of): TLC does not build such a function inside a value, so its error is `Head`'s own, exit 255, where everystate gave 75 after the change above. It now evaluates the actions of the failing state again as TLC does and gives 255 when the error comes again outside a function value, with one worker and with four.
 
 FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in that repository) all give TLC's results since #157 to #160.
 
