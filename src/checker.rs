@@ -3044,11 +3044,20 @@ impl<'a> Checker<'a> {
         }
         Ok((to, by, class))
     }
+    /// What `rebuild_trace` evaluates (the initial predicate, the actions, the constraints, the VIEW)
+    /// gives the same states and has no effect when evaluated again, with what a LET around it or an
+    /// operator's argument means looked at too. `lean` and `can_take_again` both ask here.
+    fn same_states_again(&self) -> bool {
+        let m = self.model;
+        m.inits.iter().chain(&m.constraints).chain(&m.action_constraints).chain(&m.view).all(|p| crate::compile::same_again_in(p.e, &p.ctx))
+            && m.actions.iter().all(|a| crate::compile::same_again_in(a.e, &a.ctx))
+    }
     /// Taking the steps of the search again gives the same states and has no effect, and nothing
     /// reads the states the search has left behind: a state that was released can be found again.
     pub(crate) fn can_take_again(&self) -> bool {
         let m = self.model;
-        self.ext.is_none() && self.tlog.is_none() && preds_of(m).iter().all(|p| crate::compile::same_again_in(p.e, &p.ctx)) && m.actions.iter().all(|a| crate::compile::same_again_in(a.e, &a.ctx))
+        let rest = m.invariants.iter().chain(&m.implied_inits).chain(&m.implied_actions).chain(&m.fairness).chain(&m.live_props);
+        self.ext.is_none() && self.tlog.is_none() && self.same_states_again() && rest.into_iter().all(|p| crate::compile::same_again_in(p.e, &p.ctx))
     }
 
     pub fn run(&mut self, events: &mut dyn Events) -> CheckResult {
@@ -3108,8 +3117,7 @@ impl<'a> Checker<'a> {
             && !self.steps.keeps_real()
             && self.ext.is_none()
             && self.tlog.is_none()
-            && m.inits.iter().chain(&m.constraints).chain(&m.action_constraints).chain(&m.view).all(|p| crate::compile::same_again(p.e))
-            && m.actions.iter().all(|a| crate::compile::same_again(a.e));
+            && self.same_states_again();
         if let Some(p) = &self.plans {
             // (workers that search on ids intern every state: they take this thread's verdicts as they are)
             p.spare(self.lean && !self.idmode && !(parallel && self.is_flat() && !self.opts.record_graph));
@@ -3153,7 +3161,8 @@ impl<'a> Checker<'a> {
         if m.inits.is_empty() {
             return self.result("ok");
         }
-        if m.actions.is_empty() {
+        // (TLC says so only when there is a state to expand)
+        if m.actions.is_empty() && self.head < self.states.len() {
             let mut r = self.error("No next state actions defined to generate successor states from.".into(), None);
             r.code = Some(2115);
             r.print_summary = false;

@@ -819,4 +819,10 @@ Inv == ${inv}`) })),
   // same set written another way in an edge (the graph operators of the community modules).
   { name: 'graph-nodes-by-value', file: 'GraphNodes.tla', cfg: INV },
   { name: 'graph-nodes-by-value-undirected', file: 'UGraphNodes.tla', cfg: INV },
+  // Without a next-state action TLC stops only at a state it has to expand: with no initial state, or
+  // none inside the CONSTRAINT, there is none and the run ends without error, before any POSTCONDITION.
+  ...Object.entries({
+    'unsatisfiable-init': ['x = 0 /\\ x = 1', 'INIT Init\n'], 'constraint-excludes-init': ['x \\in 0..2', 'INIT Init\nCONSTRAINT C\n'], 'specification-unsatisfiable-init': ['x = 0 /\\ x = 1', 'SPECIFICATION Spec\n'],
+    'unsatisfiable-init-postcondition': ['x = 0 /\\ x = 1', 'INIT Init\nPOSTCONDITION Post\n'], 'constraint-excludes-init-postcondition': ['x \\in 0..2', 'SPECIFICATION Spec\nCONSTRAINT C\nPOSTCONDITION Post\n'],
+  }).map(([n, [init, cfg]]) => ({ name: 'config-no-next-' + n, cfg, tla: m('NoNext', 'Naturals', `VARIABLE x\nInit == ${init}\nSpec == Init\nC == x > 5\nPost == FALSE`) })),
 ];

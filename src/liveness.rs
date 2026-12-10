@@ -3489,7 +3489,8 @@ pub fn model_check<'a>(model: &'a Model, opts: CheckOptions, events: &mut dyn Ev
     }
     // (the last state a temporal property was evaluated in is not where anything else is)
     model.ev.trace_at.take();
-    if result.status == "ok" {
+    // (without a next-state action TLC ends before its postconditions: ModelChecker.modelCheckImpl)
+    if result.status == "ok" && !(model.actions.is_empty() && !model.inits.is_empty()) {
         if let Some(r) = check_postconditions(model, &checker) {
             result = r;
         }

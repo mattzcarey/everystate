@@ -3888,5 +3888,30 @@
   "exit": 0,
   "generated": 4,
   "distinct": 4
+ },
+ "config-no-next-unsatisfiable-init": {
+  "exit": 0,
+  "generated": 0,
+  "distinct": 0
+ },
+ "config-no-next-constraint-excludes-init": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 0
+ },
+ "config-no-next-specification-unsatisfiable-init": {
+  "exit": 0,
+  "generated": 0,
+  "distinct": 0
+ },
+ "config-no-next-unsatisfiable-init-postcondition": {
+  "exit": 0,
+  "generated": 0,
+  "distinct": 0
+ },
+ "config-no-next-constraint-excludes-init-postcondition": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 0
  }
 }

@@ -778,9 +778,11 @@ So unless something else will read the states, the search does not keep them (`C
   unless the search evaluates their predicates itself (`Checker::bits`, "Liveness checking": then the
   states are released as in a safety check, and the graph is recorded with the values of the
   predicates); with a state store; when the initial predicate, an action, a constraint or the VIEW may
-  have an effect (`compile::may_have_effect`: Print, TLCSet, a file, a random choice), since taking a
-  step again would repeat it; and in a model that reads `Trace` (below), which may ask for any state's
-  ancestors.
+  have an effect or give another value when evaluated again (`compile::same_again_in`: Print, TLCSet,
+  a file, a random choice, in the expression itself or in what a LET around it or an operator's
+  argument stands for), since taking a step again would repeat it or lead elsewhere
+  (`Checker::same_states_again`, which `can_take_again` asks too); and in a model that reads `Trace`
+  (below), which may ask for any state's ancestors.
 - **The states of a recorded graph** are all kept and read again in any order, so they are kept small:
   as rows of value ids in `Checker::store` (`Checker::rows`), four bytes per variable, with every
   distinct value once in the table of `hashcons`; `states` holds the placeholder for them and

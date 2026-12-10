@@ -761,11 +761,6 @@ fn run(sim: &mut Sim, events: &mut dyn SimEvents) -> SimOutcome {
         return sim.outcome(r, false, false);
     }
     events.init_done(start.len() as u64);
-    if model.actions.is_empty() {
-        let mut r = sim.error("No next state actions defined to generate successor states from.".into(), None);
-        r.code = Some(2115);
-        return sim.outcome(r, false, false);
-    }
 
     // ---- behaviours ----
     let first = init_label(model);

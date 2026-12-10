@@ -171,6 +171,32 @@ test('a counterexample rebuilt from released states is the one the search stored
   fs.rmSync(dir, { recursive: true });
 });
 
+// The steps of an action whose LET makes a random choice cannot be taken again, so its states are kept:
+// the violation is reported with its behaviour (it was "The counterexample could not be rebuilt", 255).
+// The same when the choice is in an operator given as an argument, or in what an instance substitutes.
+test('a counterexample through an action with a random choice in its LET is printed', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-leanlet-'));
+  fs.writeFileSync(path.join(dir, 'M.tla'), "---- MODULE M ----\nEXTENDS Naturals\nVARIABLES x, y, c\nNext == x < 6 /\\ x' = x + 1 /\\ y' = c\n====\n");
+  fs.writeFileSync(path.join(dir, 'R.cfg'), 'INIT Init\nNEXT Next\nINVARIANT Inv\n');
+  for (const next of [
+    "LET r == RandomElement(1..(1000000 + x)) IN (x < 6 /\\ x' = x + 1 /\\ y' = r)",
+    'Act(LAMBDA n : RandomElement(1..(1000000 + n)))',
+    'I!Next',
+  ]) {
+    fs.writeFileSync(path.join(dir, 'R.tla'), `---- MODULE R ----\nEXTENDS Naturals, TLC\nVARIABLES x, y\nAct(Op(_)) == x < 6 /\\ x' = x + 1 /\\ y' = Op(x)\nI == INSTANCE M WITH c <- RandomElement(1..(1000000 + x))\nInit == x = 0 /\\ y = 0\nNext == ${next}\nInv == x < 5\n====\n`);
+    for (const [args, env] of [[[], {}], [[], { EVERYSTATE_EVAL: 'tree' }], [[], { EVERYSTATE_STEP_CACHE: 'off' }], [['-workers', '2'], {}], [['-workers', '2'], { EVERYSTATE_PAR_MIN: '1' }]] as [string[], Record<string, string>][]) {
+      const r = spawnSync(bin, [...args, 'R.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+      assert.equal(r.status, 12, next + r.stdout);
+      assert.match(r.stdout, /Error: Invariant Inv is violated\.\n/);
+      assert.match(r.stdout, /State 6: <[^\n]+ of module R>\n\/\\ x = 5\n\/\\ y = \d+\n/);
+      if (next.startsWith('LET')) assert.ok(r.stdout.includes('State 6: <Next line 7, col 54 to line 7, col 82 of module R>\n'), r.stdout);
+      assert.match(r.stdout, /\n6 states generated, 6 distinct states found, 0 states left on queue\.\n/);
+    }
+  }
+  fs.rmSync(dir, { recursive: true });
+});
+
 // An invariant is not evaluated on a new state when each of its conjuncts reads nothing the step
 // changed, or was found to hold with the values it reads (`StepMemo`). What is reported is what
 // evaluating every invariant on every state reports (`-dump` makes the search do that): a violation
@@ -1480,6 +1506,37 @@ test('a configuration without a behaviour or one that cannot be read is refused'
     const r = spawnSync(bin, ['-config', c, 'E.tla'], { cwd: dir, encoding: 'utf8' });
     assert.equal(r.status, 151, c);
     assert.ok(r.stdout.includes(`Error: TLC encountered the following error when trying to read the configuration file ${c}:\nFile not found.\n`), r.stdout);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// The simulator of TLC does not ask for a next-state action: a behaviour is an initial state alone, which
+// is a deadlock unless CHECK_DEADLOCK is FALSE (it was "No next state actions defined", 75).
+test('-simulate without a next-state action stops at the initial state', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-simnonext-'));
+  fs.writeFileSync(path.join(dir, 'S.tla'), "---- MODULE S ----\nEXTENDS Naturals\nVARIABLE x\nInit == x \\in 0..2\nSpec == Init\nNone == x = 0 /\\ x = 1\n====\n");
+  for (const [cfg, exit] of [
+    ['INIT Init\nCHECK_DEADLOCK FALSE\n', 0],
+    ['INIT Init\n', 11],
+    ['SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n', 0],
+    ['SPECIFICATION Spec\n', 11],
+    ['INIT None\nCHECK_DEADLOCK FALSE\n', 255],
+  ] as [string, number][]) {
+    fs.writeFileSync(path.join(dir, 'S.cfg'), cfg);
+    for (const flags of [['-simulate', 'num=5'], ['-simulate', 'num=5', '-workers', '3'], ['-generate', 'num=5']]) {
+      const r = spawnSync(bin, [...flags, 'S.tla'], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, exit, cfg + r.stdout);
+      assert.doesNotMatch(r.stdout, /No next state actions/);
+      if (exit === 255) {
+        assert.ok(r.stdout.includes('\nError: There is no state satisfying the initial state predicate.\n'), r.stdout);
+        continue;
+      }
+      assert.ok(r.stdout.includes('\nThe number of states generated: 3\n'), r.stdout);
+      assert.equal(r.stdout.includes('\nError: Deadlock reached.\nError: The behavior up to this point is:\nState 1: <'), exit === 11, r.stdout);
+      if (exit === 0) assert.ok(r.stdout.includes('\nProgress: 3 states checked, 5 traces generated (trace length: mean=1, var(x)=0, sd=0)\n'), r.stdout);
+      if (exit === 11 && cfg.startsWith('INIT')) assert.match(r.stdout, /\nState 1: <Init line 4, col 9 to line 4, col 18 of module S>\nx = [012]\n/);
+    }
   }
   fs.rmSync(dir, { recursive: true, force: true });
 });
