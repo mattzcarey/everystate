@@ -175,20 +175,13 @@ fn bag_add(x: i64, y: i64) -> R<i64> {
     }
     Ok(r)
 }
-/// A product / function set / record set that an empty component makes empty although another one is infinite.
-fn empty_product(x: &SetV) -> bool {
-    fn empty(y: &SetV) -> bool {
-        match &y.k {
-            SetK::Interval(lo, hi) => hi < lo,
-            SetK::Enum(e) => e.is_empty(),
-            _ => empty_product(y),
-        }
-    }
-    match &x.k {
-        SetK::Cross(ss) | SetK::RecSet(_, ss) => ss.iter().any(|s| empty(s)),
-        SetK::FcnSet(d, r) => empty(r) && !empty(d),
-        _ => false,
-    }
+/// The error of a value's method that TLC raises with Assert.fail (`count_msg`), as the Java method of
+/// a module's operator that met it reports it (MethodValue.apply); any other error as it is.
+fn java_wrapped<T>(r: R<T>, method: &str) -> R<T> {
+    r.or_else(|e| match count_msg(&e) {
+        Some(m) => fail(format!("Attempted to apply the operator overridden by the Java method\n{},\nbut it produced the following error:\n{}", method, m)),
+        None => Err(e),
+    })
 }
 /// A set known to be empty without enumerating it (components are asked in order, like TLC).
 fn known_empty(x: &SetV) -> R<bool> {
@@ -618,27 +611,22 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
     let sequences = m.done();
 
     let mut m = MB::new("FiniteSets", &[]);
-    m.op("IsFiniteSet", 1, |_, a| Ok(Value::Bool(general(set(&a[0], "IsFiniteSet", 0))?.finite())));
+    m.op("IsFiniteSet", 1, |_, a| {
+        let s = general(set(&a[0], "IsFiniteSet", 0))?;
+        Ok(Value::Bool(java_wrapped(s.tlc_finite(), "public static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value)")?))
+    });
     m.op("Cardinality", 1, |_, a| {
         let s = set(&a[0], "Cardinality", 0)?;
-        if !s.finite() {
-            if empty_product(s) {
-                return Ok(Value::Int(0));
-            }
-            return fail(format!("Attempted to compute the cardinality of the infinite set {}", fmt_set(s)));
+        // (TLC counts every set but an overridden value, which its Java method refuses itself)
+        if s.overridden() {
+            return fail(format!("Attempted to compute cardinality of the value\n{}", ppr(&fmt_set(s))));
         }
         // What TLC cannot count, or cannot keep to count it, is the error of its Java method, in the
         // words of the set that refuses (`SetV::counted`)
-        let java = |why: &str| fail(format!("Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),\nbut it produced the following error:\n{}", why));
-        let n = match s.size() {
-            Err(e) if count_msg(&e).is_some() => return java(count_msg(&e).unwrap()),
-            n => n?,
-        };
+        let java = "public static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value)";
+        let n = java_wrapped(s.counted(), java)?;
         if n > 2147483647 {
-            return match s.counted() {
-                Err(e) if count_msg(&e).is_some() => java(count_msg(&e).unwrap()),
-                _ => java(&format!("Overflow when computing the number of elements in:\n{}", fmt_set(s))),
-            };
+            return java_wrapped(count_err(format!("Overflow when computing the number of elements in:\n{}", fmt_set(s))), java);
         }
         Ok(Value::Int(n))
     });
@@ -646,11 +634,12 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
 
     let mut m = MB::new("TLC", &[]);
     m.op("Print", 2, |_, a| {
-        print(&format!("{}  {}", ppr(&fmt_checked(&a[0])?), ppr(&fmt_checked(&a[1])?)));
+        let java = "public static tlc2.value.impl.Value tlc2.module.TLC.Print(tlc2.value.impl.Value,tlc2.value.impl.Value)";
+        print(&format!("{}  {}", ppr(&java_wrapped(fmt_checked(&a[0]), java)?), ppr(&java_wrapped(fmt_checked(&a[1]), java)?)));
         Ok(a[1].clone())
     });
     m.op("PrintT", 1, |_, a| {
-        print(&ppr(&fmt_checked(&a[0])?));
+        print(&ppr(&java_wrapped(fmt_checked(&a[0]), "public static tlc2.value.impl.Value tlc2.module.TLC.PrintT(tlc2.value.impl.Value)")?));
         Ok(Value::Bool(true))
     });
     m.op("Assert", 2, |_, a| match &a[0] {
@@ -824,7 +813,7 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
         Ok(s[((ev.random() * s.len() as f64) as usize).min(s.len() - 1)].clone())
     });
     m.val("Any", Value::Set(Rc::new(SetV::new(SetK::Any))));
-    m.op("ToString", 1, |_, a| Ok(mk_str(&fmt_checked(&a[0])?)));
+    m.op("ToString", 1, |_, a| Ok(mk_str(&java_wrapped(fmt_checked(&a[0]), "public static tlc2.value.impl.Value tlc2.module.TLC.ToString(tlc2.value.impl.Value)")?)));
     m.op("TLCEval", 1, |_, a| Ok(a[0].clone()));
     let tlc = m.done();
 

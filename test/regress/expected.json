@@ -3198,5 +3198,45 @@
   "exit": 151,
   "generated": null,
   "distinct": null
+ },
+ "issue155-infinite-domain-nat": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue155-infinite-domain-int": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue155-infinite-domain-string": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue155-infinite-domain-subset": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 2
+ },
+ "issue155-init-empty": {
+  "exit": 0,
+  "generated": 0,
+  "distinct": 0
+ },
+ "issue155-init-one": {
+  "exit": 75,
+  "generated": 0,
+  "distinct": 0
+ },
+ "issue155-state-value-one": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 0
+ },
+ "issue155-not-empty-set": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
  }
 }

@@ -396,6 +396,15 @@ impl LazyFcn {
         }
         Ok(if sets.len() == 1 { sets.pop().unwrap() } else { Rc::new(SetV::new(SetK::Cross(sets))) })
     }
+    /// The refusal of TLC's conversion of this function to an enumerated one (FcnLambdaValue.toFcnRcd,
+    /// which an equality or a membership in a set of functions asks for), which counts the domain and
+    /// then enumerates it: Ok when the domain can be both.
+    pub fn refusal(self: &Rc<Self>, ev: &Evaluator) -> R<()> {
+        let d = self.domain(ev)?;
+        d.counted()?;
+        d.elems()?;
+        Ok(())
+    }
     /// The enumerated function, or the lazy function itself when its domain cannot be enumerated.
     pub fn force(self: &Rc<Self>, ev: &Evaluator) -> R<Value> {
         if let Some(f) = self.forced.borrow().as_ref() {
@@ -2399,6 +2408,13 @@ impl Evaluator {
                     y = by;
                 }
                 if !x.enumerable() {
+                    // (TLC refuses Nat, Int, STRING, Seq(S) and Any here, and enumerates any other set,
+                    // which refuses in its own words)
+                    if x.overridden() {
+                        let at = crate::model::loc_str(&n.loc, &n.module_str().unwrap_or_default());
+                        return self.fail(format!("Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n{}", at), n);
+                    }
+                    self.at_node(x.elems().map(|_| ()), n)?;
                     return self.fail(format!("Attempted to check if the non-enumerable set {} is a subset of {}", fmt_set(&x), fmt_set(&y)), n);
                 }
                 if let (SetK::Interval(l1, h1), SetK::Interval(l2, h2)) = (&x.k, &y.k) {
@@ -2711,7 +2727,13 @@ impl Evaluator {
             return r;
         }
         if !a.reducible() || !b.reducible() {
-            return Ok(Value::Set(Rc::new(SetV::new(SetK::Cup(a, b)))));
+            // TLC unites an enumeration or an interval with the other side when it meets one
+            // (Reducible.cup): the empty one is the other side, and a lazy union starts with it
+            let (x, y) = if !a.reducible() && b.reducible() { (b, a) } else { (a, b) };
+            if x.reducible() && x.void() == Some(true) {
+                return Ok(Value::Set(y));
+            }
+            return Ok(Value::Set(Rc::new(SetV::new(SetK::Cup(x, y)))));
         }
         let (x, y) = (a.elems()?, b.elems()?);
         if x.is_empty() {

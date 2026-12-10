@@ -152,6 +152,13 @@ constructor not yet enumerated) and `Thunk` (a delayed argument, `eval::Lazy`).
   union, intersection, difference and filter. `elems()` enumerates a symbolic set once and caches the
   result; `contains()` answers membership without enumerating where it can. `[S -> T]` can be
   enumerated when S and T can, and when S is empty whatever T is: it is then `{<<>>}`, as in TLC.
+  Emptiness, finiteness and the count are TLC's `isEmpty`, `isFinite` and `size` (`tlc_empty`,
+  `tlc_finite`, `counted`), which do not enumerate: `[Nat -> {}]` is empty, `[Nat -> {1}]` has one
+  element, and both are finite, while enumerating the second is refused as TLC refuses it
+  (`starts_empty`). Equality of two sets that cannot be enumerated compares their parts as TLC's
+  classes do (`set_eq_unbuilt`), and printing such a set prints its expression when its count is
+  2000 or more or fails (`print_size`). Where the count fails, `PrintT`, `Print` and `ToString` refuse
+  as TLC's toStringUnchecked does, while a value of a state is printed (`fmt_state_checked`).
 - `walk()` gives the elements for one pass, in the order of `elems()`. `SUBSET S` with more than 20
   elements in S (2^20 subsets take 0.3 GB built) and a `kSubset(k, S)` kept symbolic are not built for
   it: the subsets are made one at a time, by size and then by position in S, by the generator that

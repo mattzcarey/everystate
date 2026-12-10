@@ -396,6 +396,15 @@ Next == x < 3 /\\ x' = x + 1`) })),
   ...[['nat', 'Nat'], ['string', 'STRING'], ['seq', 'Seq({1})'], ['int', 'Int']].map(([n, r]) => ({ name: 'issue144-empty-domain-' + n, cfg: INV0,
     tla: m('T', 'Integers, Sequences, FiniteSets', `VARIABLES x, y\nS == [{} -> ${r}]\nInit == x \\in S /\\ y \\in {S, {<<>>}, {}}\nNext == y' \\in {S, {<<>>}} /\\ UNCHANGED x\n`
       + `Inv == Cardinality(S) = 1 /\\ S = {<<>>} /\\ Cardinality({S, {<<1>>}}) = 2 /\\ x \\in S /\\ \\A f \\in S : f = x /\\ (y # {} => y = S)`) })),
+  // issue 155: [D -> {1}] and [D -> {}] over an infinite D are counted, compared and enumerated without
+  // enumerating D; [Nat -> {}] has no initial state, while [Nat -> {1}] as a state value and S # {} are
+  // refused as TLC refuses them
+  ...[['nat', 'Nat'], ['int', 'Int'], ['string', 'STRING'], ['subset', 'SUBSET Nat']].map(([n, d]) => ({ name: 'issue155-infinite-domain-' + n, cfg: INV0,
+    tla: m('T', 'Integers, FiniteSets', `VARIABLE y\nS == [${d} -> {1}]\nE == [${d} -> {}]\nInit == y \\in {1, 2}\nNext == y' = 3 - y\n`
+      + `Inv == Cardinality(S) = 1 /\\ IsFiniteSet(S) /\\ S = [${d} -> {1}] /\\ Cardinality(E) = 0 /\\ IsFiniteSet(E) /\\ E = {} /\\ {} = E`
+      + ` /\\ ~\\E f \\in E : TRUE /\\ \\A g \\in E : FALSE /\\ SUBSET E = {{}} /\\ E \\subseteq S /\\ Cardinality(SUBSET S) = 2`) })),
+  ...Object.entries({ 'init-empty': ['y \\in [Nat -> {}]', 'TRUE'], 'init-one': ['y \\in [Nat -> {1}]', 'TRUE'], 'state-value-one': ['y = [Nat -> {1}]', 'TRUE'], 'not-empty-set': ['y = 1', '[Nat -> {1}] # {}'] })
+    .map(([n, [init, inv]]) => ({ name: 'issue155-' + n, cfg: INV0, tla: m('T', 'Integers', `VARIABLE y\nInit == ${init}\nNext == UNCHANGED y\nInv == ${inv}`) })),
   { name: 'issue63-many-combinations', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y") },
   { name: 'issue63-many-combinations-quiet', cfg: WIDE_CFG, tla: WIDE("x' > x /\\ y >= 0", 'x') },
   { name: 'issue63-many-combinations-violated', cfg: WIDE_CFG, tla: WIDE("x' + y' > x + y /\\ ~(x = 39 /\\ y = 37 /\\ x' = 40)") },

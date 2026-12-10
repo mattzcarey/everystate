@@ -2186,7 +2186,7 @@ impl<'a> Checker<'a> {
         // and no summary.
         if let (Fail::Tla(_), Some(st)) = (e, &state) {
             let s = &st[0].state;
-            let bad = (0..self.nvars).filter(|&i| !s.is_undef(i)).find_map(|i| crate::value::fmt_checked(&s.get(i)).err());
+            let bad = (0..self.nvars).filter(|&i| !s.is_undef(i)).find_map(|i| crate::value::fmt_state_checked(&s.get(i)).err());
             if let Some(pe) = bad {
                 let mut r = self.error(self.describe_err(&pe, false), None);
                 r.exit = Some(255);

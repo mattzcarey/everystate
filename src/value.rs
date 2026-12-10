@@ -289,9 +289,10 @@ impl SetV {
         match &self.k {
             SetK::Enum(_) | SetK::Raw(_) | SetK::Interval(..) => true,
             SetK::Subset(b) => b.enumerable(),
-            // ([{} -> S] is {<<>>}, whatever S is)
-            SetK::FcnSet(d, r) => d.enumerable() && (r.enumerable() || d.size().map_or(false, |n| n == 0)),
-            SetK::RecSet(_, s) | SetK::Cross(s) => s.iter().all(|x| x.enumerable()),
+            // ([{} -> S] is {<<>>}, whatever S is; and a set of functions, of records or of tuples that
+            // TLC finds empty without its elements is {}, whatever its other components are)
+            SetK::FcnSet(d, r) => (d.enumerable() && (r.enumerable() || d.size().map_or(false, |n| n == 0))) || self.void() == Some(true),
+            SetK::RecSet(_, s) | SetK::Cross(s) => s.iter().all(|x| x.enumerable()) || self.void() == Some(true),
             SetK::Seq(_) | SetK::Inf(_) | SetK::Any => false,
             SetK::KSubset(k, _) => *k == 0, // kSubset(0, S) = {{}} whatever S is
             SetK::Cup(a, b) => a.enumerable() && b.enumerable(),
@@ -311,6 +312,7 @@ impl SetV {
                 if n >= 62 { i64::MAX } else { 1i64 << n }
             }
             SetK::FcnSet(d, _) if d.enumerable() && d.size()? == 0 => 1,
+            SetK::FcnSet(..) | SetK::RecSet(..) | SetK::Cross(_) if self.void() == Some(true) => 0,
             SetK::FcnSet(d, r) => {
                 let (r, d) = (r.size()?, d.size()?);
                 r.checked_pow(d.min(u32::MAX as i64) as u32).unwrap_or(i64::MAX)
@@ -344,7 +346,9 @@ impl SetV {
     /// The number of elements as TLC's `size()` counts them, in 31 bits and without building the set,
     /// or its error for a set it cannot count: an interval, a set of subsets, of functions, of
     /// records and a product each have their own words (two of them under an error code:
-    /// `count_coded_err`). Any other set is counted as `size` counts it.
+    /// `count_coded_err`), and Nat, Int, STRING, Seq(S) and Any are not counted (`no_size`). A set of
+    /// functions with an empty domain, an empty range or a range of one element is counted without
+    /// its domain. Any other set is counted as `size` counts it.
     pub fn counted(&self) -> R<i64> {
         let over = |coded: bool, sep: &str| {
             let msg = format!("Overflow when computing the number of elements in{}{}", sep, crate::pprint::ppr(&fmt_set(self)));
@@ -354,23 +358,7 @@ impl SetV {
                 count_err(msg)
             }
         };
-        // (TLC's isEmpty: of these sets it asks the components)
-        fn none(s: &SetV) -> R<bool> {
-            Ok(match &s.k {
-                SetK::Interval(lo, hi) => hi < lo,
-                SetK::Subset(_) => false,
-                SetK::FcnSet(d, r) => !none(d)? && none(r)?,
-                SetK::RecSet(_, ss) | SetK::Cross(ss) => {
-                    for x in ss {
-                        if none(x)? {
-                            return Ok(true);
-                        }
-                    }
-                    false
-                }
-                _ => s.size()? == 0,
-            })
-        }
+        let none = |s: &SetV| s.tlc_empty();
         let max = i32::MAX as i64;
         match &self.k {
             SetK::Interval(lo, hi) if hi - lo >= max => count_err(format!("Size of interval value exceeds the maximum representable size (32bits): {}..{}.", lo, hi)),
@@ -411,8 +399,189 @@ impl SetV {
                 }
                 Ok(n)
             }
+            SetK::Seq(_) | SetK::Inf(_) | SetK::Any => self.no_size(),
             _ => self.size(),
         }
+    }
+    /// The number of elements by which TLC decides to print a set of functions, of records or of
+    /// tuples by its elements (fewer than 2000), counted as its toString counts them: a set of
+    /// functions by the sizes of its domain and its range unless the domain is empty, the other two by
+    /// the sizes of their components up to the first empty one.
+    fn print_size(&self) -> R<i64> {
+        let max = i32::MAX as i64;
+        let mut n: i64 = 1;
+        match &self.k {
+            SetK::FcnSet(d, r) => {
+                if !d.tlc_empty()? {
+                    let (ds, rs) = (d.counted()?, r.counted()?);
+                    let mut i = 0;
+                    while i < ds && n <= max {
+                        n *= rs;
+                        i += 1;
+                    }
+                }
+            }
+            SetK::RecSet(_, ss) | SetK::Cross(ss) => {
+                for x in ss {
+                    let k = x.counted()?;
+                    if k == 0 {
+                        return Ok(0);
+                    }
+                    if n <= max {
+                        n *= k;
+                    }
+                }
+            }
+            _ => n = self.counted()?,
+        }
+        Ok(n)
+    }
+    /// TLC's refusal to count an overridden value (UserValue.size), which a Java method reports wrapped.
+    fn no_size<X>(&self) -> R<X> {
+        count_err(format!("Attempted to compute the number of elements in the overridden value {}.", fmt_set(self)))
+    }
+    /// Is this one of the sets that TLC keeps as an overridden value (Nat, Int, Real, STRING, Seq(S),
+    /// Any)? They are not Enumerable there: what enumerates a set made from one refuses in its own
+    /// words when it meets one, and goes into any other set (whose own refusal is then the error).
+    pub fn overridden(&self) -> bool {
+        matches!(self.k, SetK::Seq(_) | SetK::Inf(_) | SetK::Any)
+    }
+    /// TLC's isEmpty (Value.isEmpty): a set of functions, of records or of tuples asks its components,
+    /// in order, and is empty or not whatever the others are; Nat, Int, STRING, Seq(S) and SUBSET S are
+    /// not empty; Any refuses; the other sets are enumerated.
+    pub fn tlc_empty(&self) -> R<bool> {
+        Ok(match &self.k {
+            SetK::Enum(e) | SetK::Raw(e) => e.is_empty(),
+            SetK::Interval(lo, hi) => {
+                self.counted()?;
+                hi < lo
+            }
+            SetK::FcnSet(d, r) => !d.tlc_empty()? && r.tlc_empty()?,
+            SetK::RecSet(_, ss) | SetK::Cross(ss) => {
+                for x in ss {
+                    if x.tlc_empty()? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            SetK::Subset(_) | SetK::Seq(_) | SetK::Inf(_) => false,
+            SetK::Any => return eval_err("Shouldn't call isEmpty() on value ANY".into()),
+            SetK::KSubset(k, b) => *k < 0 || (b.tlc_finite()? && b.counted()? < *k),
+            // (a union is asked for its first element, which its sides give without the others)
+            SetK::Cup(a, b) if self.cache.get().is_none() && !a.overridden() && !b.overridden() => a.tlc_empty()? && b.tlc_empty()?,
+            SetK::Union(ss) if self.cache.get().is_none() && !ss.iter().any(|x| x.overridden()) => {
+                for x in ss {
+                    if !x.tlc_empty()? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            SetK::Cup(..) | SetK::Cap(..) | SetK::Diff(..) | SetK::Union(_) | SetK::Filter(_) => self.elems()?.is_empty(),
+        })
+    }
+    /// `tlc_empty` where it answers without an error and without enumerating a set that cannot be
+    /// enumerated; None where it would fail. It decides that a set of functions, of records or of
+    /// tuples whose other components cannot be enumerated is `enumerable`, because it is empty.
+    pub fn void(&self) -> Option<bool> {
+        match &self.k {
+            SetK::Interval(lo, hi) if hi - lo < i32::MAX as i64 => Some(hi < lo),
+            SetK::FcnSet(d, r) => match d.void()? {
+                true => Some(false),
+                false => r.void(),
+            },
+            SetK::RecSet(_, ss) | SetK::Cross(ss) => {
+                for x in ss {
+                    if x.void()? {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            }
+            SetK::Enum(e) | SetK::Raw(e) => Some(e.is_empty()),
+            SetK::Subset(_) | SetK::Seq(_) | SetK::Inf(_) => Some(false),
+            SetK::Any | SetK::Interval(..) => None,
+            _ if self.enumerable() => self.tlc_empty().ok(),
+            _ => None,
+        }
+    }
+    /// TLC's isFinite. A set of functions with an empty domain, an empty range or a range of one
+    /// element is finite, and so is a set of records or of tuples with an empty component, whatever
+    /// the other components are; Seq(S) is finite only when S is empty. An intersection of two sets
+    /// neither of which is finite, a difference of two sets that are not, and a filter of a set that
+    /// is not, are refused. These refusals and those of the components are TLC's Assert.fail, which a
+    /// Java method reports wrapped (`count_err`).
+    pub fn tlc_finite(&self) -> R<bool> {
+        let refused = |what: String| count_err(what);
+        Ok(match &self.k {
+            SetK::Enum(_) | SetK::Raw(_) | SetK::Interval(..) => true,
+            SetK::Subset(b) => b.tlc_finite()?,
+            SetK::FcnSet(d, r) => {
+                // (emptiness is asked only of what is finite: Nat \ {0} would fail to answer it)
+                let fd = d.tlc_finite()?;
+                if fd && d.tlc_empty()? {
+                    return Ok(true);
+                }
+                let fr = r.tlc_finite()?;
+                if fr && r.tlc_empty()? {
+                    return Ok(true);
+                }
+                if fd && fr {
+                    return Ok(true);
+                }
+                fr && r.counted()? == 1
+            }
+            SetK::RecSet(_, ss) | SetK::Cross(ss) => {
+                let mut all = true;
+                for x in ss {
+                    if x.tlc_finite()? {
+                        if x.tlc_empty()? {
+                            return Ok(true);
+                        }
+                    } else {
+                        all = false;
+                    }
+                }
+                all
+            }
+            SetK::Seq(b) => b.tlc_finite()? && b.tlc_empty()?,
+            SetK::Inf(_) | SetK::Any => false,
+            SetK::KSubset(k, b) => *k <= 0 || b.tlc_finite()?,
+            SetK::Cup(a, b) => a.tlc_finite()? && b.tlc_finite()?,
+            SetK::Cap(a, b) => {
+                if !a.tlc_finite()? && !b.tlc_finite()? {
+                    return refused(format!("Attempted to check if the set {}is finite.", crate::pprint::ppr(&fmt_set(self))));
+                }
+                true
+            }
+            SetK::Diff(a, b) => {
+                if a.tlc_finite()? {
+                    return Ok(true);
+                }
+                if !b.tlc_finite()? {
+                    return refused(format!("Attempted to check if the set {}is finite.", crate::pprint::ppr(&fmt_set(self))));
+                }
+                false
+            }
+            SetK::Union(ss) => {
+                for x in ss {
+                    if !x.tlc_finite()? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            SetK::Filter(f) => {
+                if !f.s.tlc_finite()? {
+                    return refused(format!(
+                        "Attempted to check if expression of form {{x \\in S : p(x)}} is a finite set, but cannot check if S:\n{}\nis finite.",
+                        crate::pprint::ppr(&fmt_set(&f.s))
+                    ));
+                }
+                true
+            }
+        })
     }
     /// A model value asked of a set that has none (ModelValue.modelValueMember): not an element when
     /// it is untyped, an error when it is typed.
@@ -482,12 +651,23 @@ impl SetV {
                             Value::Set(_) | Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Undef => {
                                 eval_err(format!("Attempted to check if \n{}\nwhich is not a TLC function value, is in the set of functions:\n{}", fmt(v), fmt_set(self)))
                             }
+                            // (TLC builds the function first, and refuses where it cannot)
+                            Value::LazyFcn(f) => {
+                                f.refusal(ev())?;
+                                match f.force(ev())? {
+                                    Value::LazyFcn(_) => Ok(false),
+                                    g => self.contains(&g),
+                                }
+                            }
                             _ => Ok(false),
                         };
                     }
                     Some(d) => d,
                 };
-                if !set_eq(&d, dom)? {
+                // (TLC asks the set's domain to equal the function's, and the interval of a tuple to
+                // equal the set's domain: the side asked decides the words of a refusal)
+                let same = if dom.enumerable() || matches!(v, Value::Tuple(_)) { set_eq(&d, dom)? } else { set_eq(dom, &d)? };
+                if !same {
                     return Ok(false);
                 }
                 for x in fcn_values(v)? {
@@ -555,7 +735,7 @@ impl SetV {
                     (Inf::Nat, Value::Int(i)) => *i >= 0,
                     (Inf::Int, Value::Int(_)) | (Inf::Real, Value::Int(_)) | (Inf::String, Value::Str(_)) => true,
                     (_, Value::Model(m)) => return self.has_model(*m),
-                    _ => return eval_err(format!("Attempted to check if the value:\n{}\nis in {}.", fmt(v), fmt_set(self))),
+                    _ => return eval_err(format!("Attempted to check if the value:\n{}\nis an element of {}.", crate::pprint::ppr(&fmt(v)), fmt_set(self))),
                 };
                 Ok(ok)
             }
@@ -800,7 +980,7 @@ impl SetV {
             SetK::Subset(base) => {
                 // TLC counts the subsets before it builds them (SubsetValue.toSetEnum), and does
                 // not count those of 31 elements or more
-                if base.enumerable() {
+                if base.enumerable() || base.overridden() {
                     self.counted()?;
                 }
                 let b = base.elems()?;
@@ -814,6 +994,9 @@ impl SetV {
                 Ok(out)
             }
             SetK::FcnSet(dom, rng) => {
+                if self.starts_empty()? {
+                    return Ok(vec![]);
+                }
                 self.enum_size()?;
                 let d = dom.elems()?;
                 if d.is_empty() {
@@ -848,6 +1031,9 @@ impl SetV {
                 Ok(out) // odometer order over normalized components is already the normalized order
             }
             SetK::RecSet(names, sets) => {
+                if self.starts_empty()? {
+                    return Ok(vec![]);
+                }
                 let total = self.enum_size()?;
                 if total == Some(0) {
                     return Ok(vec![]);
@@ -881,6 +1067,9 @@ impl SetV {
                 Ok(out) // odometer order over normalized components is already the normalized order
             }
             SetK::Cross(sets) => {
+                if self.starts_empty()? {
+                    return Ok(vec![]);
+                }
                 let total = self.enum_size()?;
                 if total == Some(0) {
                     return Ok(vec![]);
@@ -927,7 +1116,11 @@ impl SetV {
             }
             SetK::Cap(a, b) => {
                 // (of two sets that can be enumerated, not the one that takes a pass over a set never built)
-                let (x, y) = if a.enumerable() && !(b.enumerable() && a.long_pass()) {
+                // (and as TLC, which intersects an enumeration or an interval with the other side when
+                // it meets one: Reducible.cap)
+                let (x, y) = if !a.reducible() && b.reducible() {
+                    (b, a)
+                } else if a.enumerable() && !(b.enumerable() && a.long_pass()) {
                     (a, b)
                 } else if b.enumerable() {
                     (b, a)
@@ -972,8 +1165,107 @@ impl SetV {
             }
         }
     }
+    /// TLC's refusal to enumerate this union, intersection, difference, UNION or filter, which is not
+    /// `enumerable`. TLC goes into a side that is a set of its own kind (Nat \ {0} in Nat \ {0} \cup {1}),
+    /// whose refusal is then the error, and refuses in this set's words at Nat, Int, STRING, Seq(S) or
+    /// Any (`overridden`); an Assert.fail there, which a Java method reports wrapped (`count_err`).
     fn not_enum<X>(&self) -> R<X> {
-        eval_err(format!("Attempted to enumerate a non-enumerable set ({}).", self.desc()))
+        let p = |s: &SetV| crate::pprint::ppr(&fmt_set(s));
+        let msg = match &self.k {
+            SetK::Cup(a, b) => {
+                if !a.overridden() && !b.overridden() {
+                    a.elems()?;
+                    b.elems()?;
+                }
+                format!("Attempted to enumerate S \\cup T when S:\n{}\nand T:\n{}\nare not both enumerable", p(a), p(b))
+            }
+            SetK::Cap(a, b) => {
+                if !a.overridden() {
+                    a.elems()?;
+                } else if !b.overridden() {
+                    b.elems()?;
+                }
+                format!("Attempted to enumerate S \\cap T when neither S:\n{}\nnor T:\n{}\nis enumerable", p(a), p(b))
+            }
+            SetK::Diff(a, _) => {
+                if !a.overridden() {
+                    a.elems()?;
+                }
+                format!("Attempted to enumerate S \\ T when S:\n{}\nis not enumerable.", p(a))
+            }
+            SetK::Union(ss) => {
+                for x in ss {
+                    if !x.overridden() {
+                        x.elems()?;
+                    }
+                }
+                "Attempted to enumerate UNION(s), but some element of s is nonenumerable.".to_string()
+            }
+            SetK::Filter(f) => {
+                if !f.s.overridden() {
+                    f.s.elems()?;
+                }
+                format!("Attempted to enumerate {{ x \\in S : p(x) }} when S:\n{}\nis not enumerable", p(&f.s))
+            }
+            _ => format!("Attempted to enumerate a non-enumerable set ({}).", self.desc()),
+        };
+        count_err(msg)
+    }
+    /// What TLC's enumeration of a set of functions, of records or of tuples does before its first
+    /// element (SetOfFcnsValue.elements and its Enumerator, and those of the other two): true when the
+    /// set is empty (`tlc_empty`), which is asked first; else, for a set that is not `enumerable`, the
+    /// refusal of the first component it cannot enumerate, in this set's words where that component is
+    /// Nat, Int, STRING, Seq(S) or Any and in the component's own otherwise.
+    fn starts_empty(&self) -> R<bool> {
+        if self.void() == Some(true) {
+            return Ok(true);
+        }
+        if self.enumerable() {
+            return Ok(false);
+        }
+        if self.tlc_empty()? {
+            return Ok(true);
+        }
+        let p = |s: &SetV| crate::pprint::ppr(&fmt_set(s));
+        match &self.k {
+            SetK::FcnSet(d, r) => {
+                if d.overridden() {
+                    return count_err(format!("Attempted to enumerate a set of the form [D -> R],but the domain D:\n{}\ncannot be enumerated.", p(d)));
+                }
+                if !d.elems()?.is_empty() {
+                    if r.overridden() {
+                        return count_err(format!("Attempted to enumerate a set of the form [D -> R],but the range R:\n{}\ncannot be enumerated.", p(r)));
+                    }
+                    r.elems()?;
+                }
+            }
+            SetK::RecSet(names, ss) => {
+                for (x, n) in ss.iter().zip(names.iter()) {
+                    if x.overridden() {
+                        return count_err(format!(
+                            "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `{}' field:\n{}",
+                            str_of(*n),
+                            p(x)
+                        ));
+                    }
+                    if x.elems()?.is_empty() {
+                        return Ok(true);
+                    }
+                }
+            }
+            SetK::Cross(ss) => {
+                for (i, x) in ss.iter().enumerate() {
+                    if x.overridden() {
+                        return count_err(format!("Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s{}:\n{}", i, p(x)));
+                    }
+                    if x.elems()?.is_empty() {
+                        return Ok(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(false)
     }
     fn desc(&self) -> String {
         match &self.k {
@@ -1386,7 +1678,86 @@ fn val_eq_composite(a: &Value, b: &Value) -> R<bool> {
         (Value::Closure(x), Value::Closure(y)) if Rc::ptr_eq(x, y) => Ok(true),
         (Value::DefRef(x), Value::DefRef(y)) if Rc::ptr_eq(x, y) => Ok(true),
         (Value::LazyFcn(x), Value::LazyFcn(y)) if Rc::ptr_eq(x, y) => Ok(true),
+        // (TLC builds a function it compares, and refuses where it cannot)
+        (Value::LazyFcn(x), _) | (Value::Tuple(_) | Value::Record(_) | Value::Fcn(_), Value::LazyFcn(x)) => {
+            x.refusal(ev())?;
+            if let Value::LazyFcn(y) = b {
+                y.refusal(ev())?;
+            }
+            eq_fail(a, b)
+        }
         _ => eq_fail(a, b),
+    }
+}
+
+/// TLC's equals of two sets one of which is not `enumerable`, asked of the left one. Nat, Int, STRING,
+/// Seq(S) and Any compare as values (UserValue.compareTo). Two sets of functions, of records or of
+/// tuples are decided by emptiness first and then by their components (SetOfFcnsValue.equals and
+/// those of the other two), so `[Nat -> {1}] = [Nat -> {1}]` without either set's elements. Any other
+/// set is enumerated (convertAndCache), and then so is the right one (SetEnumValue.equals), each with
+/// TLC's refusal if it cannot be; the right one may not be an overridden value.
+fn set_eq_unbuilt(a: &Rc<SetV>, b: &Rc<SetV>) -> R<bool> {
+    let p = |s: &SetV| crate::pprint::ppr(&fmt_set(s));
+    if a.overridden() {
+        if !b.overridden() {
+            return eval_err(format!("Attempted to compare overridden value {} with non-overridden value:\n{}", p(a), p(b)));
+        }
+        return match (&a.k, &b.k) {
+            (SetK::Inf(x), SetK::Inf(y)) if x == y => Ok(true),
+            // (Nat and Int compare with each other only)
+            (SetK::Inf(Inf::Nat | Inf::Int), SetK::Inf(Inf::Nat | Inf::Int)) => Ok(false),
+            // (Sequences.compareTo compares the ranges)
+            (SetK::Seq(x), SetK::Seq(y)) => Ok(compare(&Value::Set(x.clone()), &Value::Set(y.clone()))? == Ordering::Equal),
+            _ => eval_err(format!("Attempted to compare {} with the value\n{}", if matches!(a.k, SetK::Any) { "ANY".into() } else { p(a) }, p(b))),
+        };
+    }
+    match (&a.k, &b.k) {
+        (SetK::FcnSet(d1, r1), SetK::FcnSet(d2, r2)) => {
+            let (u1, u2) = (d1.tlc_empty()?, d2.tlc_empty()?);
+            if u1 || u2 {
+                return Ok(u1 == u2);
+            }
+            let (e1, e2) = (r1.tlc_empty()?, r2.tlc_empty()?);
+            if e1 || e2 {
+                return Ok(e1 == e2);
+            }
+            Ok(set_eq(d1, d2)? && set_eq(r1, r2)?)
+        }
+        (SetK::RecSet(_, s1), SetK::RecSet(_, s2)) | (SetK::Cross(s1), SetK::Cross(s2)) => {
+            if a.tlc_empty()? {
+                return b.tlc_empty();
+            }
+            if b.tlc_empty()? || s1.len() != s2.len() {
+                return Ok(false);
+            }
+            if let (SetK::RecSet(n1, _), SetK::RecSet(n2, _)) = (&a.k, &b.k) {
+                if n1 != n2 {
+                    return Ok(false);
+                }
+            }
+            for (x, y) in s1.iter().zip(s2.iter()) {
+                if !set_eq(x, y)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => {
+            let x = a.elems()?;
+            if b.overridden() {
+                return eval_err(format!("Attempted to check equality of the set {} with the value:\n{}", crate::pprint::pfmt(&SetV::of(x.to_vec())), p(b)));
+            }
+            let y = b.elems()?;
+            if x.len() != y.len() {
+                return Ok(false);
+            }
+            for i in 0..x.len() {
+                if !val_eq(&x[i], &y[i])? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
     }
 }
 
@@ -1404,34 +1775,13 @@ pub fn set_eq(a: &Rc<SetV>, b: &Rc<SetV>) -> R<bool> {
     }
     let (ea, eb) = (a.enumerable(), b.enumerable());
     if !ea || !eb {
-        if let (SetK::Inf(x), SetK::Inf(y)) = (&a.k, &b.k) {
-            return Ok(x == y);
-        }
         // TLC (KSubsetValue.equals): two non-empty k-subset values are equal iff k and the base sets are
         if let (SetK::KSubset(k1, b1), SetK::KSubset(k2, b2)) = (&a.k, &b.k) {
             if *k1 > 0 && *k2 > 0 {
                 return Ok(k1 == k2 && set_eq(b1, b2)?);
             }
         }
-        // sets of records over the same fields with equal component sets
-        if let (SetK::RecSet(n1, s1), SetK::RecSet(n2, s2)) = (&a.k, &b.k) {
-            if n1 == n2 {
-                let mut all = true;
-                for (x, y) in s1.iter().zip(s2.iter()) {
-                    if !set_eq(x, y)? {
-                        all = false;
-                        break;
-                    }
-                }
-                if all {
-                    return Ok(true);
-                }
-            }
-        }
-        if ea != eb {
-            return Ok(false);
-        }
-        return eval_err("Attempted to check equality of two non-enumerable sets.".into());
+        return set_eq_unbuilt(a, b);
     }
     let (x, y) = (a.elems()?, b.elems()?);
     if x.len() != y.len() {
@@ -2136,6 +2486,7 @@ fn is_ident(s: &str) -> bool {
 
 thread_local! {
     static FMT_ERR: std::cell::RefCell<Option<Box<Fail>>> = const { std::cell::RefCell::new(None) };
+    static SWALLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Like `fmt`, but reports an error raised while enumerating a lazy set that has to be printed
 /// (the TypeScript `fmt` throws in that case).
@@ -2146,6 +2497,37 @@ pub fn fmt_checked(v: &Value) -> R<String> {
         Some(e) => Err(e),
         None => Ok(s),
     }
+}
+
+/// `fmt_checked` for a value of a state, which TLC prints with toString rather than
+/// toStringUnchecked: what a set meets while it counts itself to choose how to print is swallowed,
+/// and the set is printed as it was written (`[Nat -> {1}]`).
+pub fn fmt_state_checked(v: &Value) -> R<String> {
+    SWALLOW.with(|c| c.set(true));
+    let r = fmt_checked(v);
+    SWALLOW.with(|c| c.set(false));
+    r
+}
+
+/// A step of printing that can fail (enumerating or counting a set), with what it records itself set
+/// aside: the error to report is the one the step fails with, not one met while its message was
+/// printed. The first failing step's error is kept.
+fn print_step<T>(f: impl FnOnce() -> R<T>) -> Option<T> {
+    let before = FMT_ERR.with(|c| c.borrow_mut().take());
+    let r = f();
+    FMT_ERR.with(|c| {
+        let mut c = c.borrow_mut();
+        *c = before;
+        match r {
+            Ok(x) => Some(x),
+            Err(e) => {
+                if c.is_none() {
+                    *c = Some(e);
+                }
+                None
+            }
+        }
+    })
 }
 
 pub fn fmt(v: &Value) -> String {
@@ -2171,7 +2553,18 @@ fn fmt_set_into(s: &SetV, o: &mut String) {
     // elements (SubsetValue.toString), the others when they have fewer than 2000 (TLCGlobals.enumBound)
     let few = match &s.k {
         SetK::Subset(b) => b.enumerable() && b.size().map_or(false, |n| n < 7),
-        SetK::FcnSet(..) | SetK::RecSet(..) | SetK::Cross(_) => s.enumerable() && s.size().map_or(false, |n| n < 2000),
+        SetK::FcnSet(..) | SetK::RecSet(..) | SetK::Cross(_) if s.enumerable() && s.void() != Some(true) => s.size().map_or(false, |n| n < 2000),
+        // (what TLC cannot count, it prints as it was written, and refuses to print where an error
+        // is not swallowed: [Nat -> {}], although it is empty)
+        SetK::FcnSet(..) | SetK::RecSet(..) | SetK::Cross(_) => {
+            // (a state's value: TLC swallows the error and prints the set as it was written)
+            let clean = SWALLOW.with(|c| c.get()) && FMT_ERR.with(|c| c.borrow().is_none());
+            let n = print_step(|| s.print_size());
+            if clean && n.is_none() {
+                FMT_ERR.with(|c| *c.borrow_mut() = None);
+            }
+            n.map_or(false, |n| n < 2000)
+        }
         _ => false,
     };
     if few {
@@ -2272,19 +2665,11 @@ fn fmt_set_into(s: &SetV, o: &mut String) {
         }
         _ => {
             if s.is_derived() && s.enumerable() {
-                match s.elems() {
-                    Ok(e) => {
-                        o.push('{');
-                        join(e, ", ", o);
-                        o.push('}');
-                        return;
-                    }
-                    Err(e) => FMT_ERR.with(|c| {
-                        let mut c = c.borrow_mut();
-                        if c.is_none() {
-                            *c = Some(e);
-                        }
-                    }),
+                if let Some(e) = print_step(|| s.elems()) {
+                    o.push('{');
+                    join(e, ", ", o);
+                    o.push('}');
+                    return;
                 }
             }
             o.push_str(&s.desc());

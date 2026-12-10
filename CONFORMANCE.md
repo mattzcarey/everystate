@@ -48,7 +48,7 @@ slower machine; the expected list allows that.
 | TLC fingerprints strings by low byte, so distinct states collide (not copied: it drops reachable states) | 3 | `Unicode*Fingerprint` |
 | Java class module override | 1 | `UserModuleOverride` |
 | SANY-only semantic errors | 4 | `suite/test212`, `213`, `214`, `217` |
-| Large assumption suites on TLC value internals | 3 | `EmptySetEqAssume`, `ValueSemanticsAssume`, `KSubsetAssume` |
+| Large assumption suites on TLC value internals (12 of 443 assumptions of `EmptySetEqAssume` and 3 of 510 of `ValueSemanticsAssume` still differ: sets built from values that are not sets, such as `[1 -> 2]`, a record compared with a tuple, error texts for `Seq` and for more than 2^31 elements) | 3 | `EmptySetEqAssume`, `ValueSemanticsAssume`, `KSubsetAssume` |
 | TLC normalizes sets lazily | 1 | `NormalizationAssume` |
 | TLC evaluates the predicates of temporal properties as each state is found, and reports an error in one then | 1 | `InitialLivenessEvaluationError` |
 
