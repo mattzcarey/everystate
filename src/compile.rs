@@ -440,6 +440,16 @@ fn apply2(cx: &Cx, op: &'static Builtin, x: Value, y: Value) -> R<Value> {
     // (anything else, also a result out of range: the operator itself)
     cx.ev.call_builtin(op, &[x, y])
 }
+/// `f[x]` where `f` has it, for a function that is a plain value; None when that is not so (the
+/// application is then made the general way, which words what is wrong).
+fn elem_ref<'v>(f: &'v Value, x: &Value) -> Option<&'v Value> {
+    match (f, x) {
+        (Value::Tuple(t), Value::Int(i)) if *i >= 1 && *i as usize <= t.len() => Some(&t[*i as usize - 1]),
+        (Value::Record(r), Value::Str(s)) => r.get(*s),
+        (Value::Fcn(fc), _) => Some(&fc.vals[bsearch(&fc.dom, x).ok()??]),
+        _ => None,
+    }
+}
 /// `f[<<a, b, ..>>]` for a function `fv` whose domain is tuples of numbers, `items` being the
 /// components: the value, found without the tuple being made. None: `fv` is another value, a
 /// component is not a number, or the tuple is not in the domain (then the tuple is made, and applied
@@ -2528,6 +2538,56 @@ impl Comp {
                         }
                         Ok(v)
                     });
+                }
+                if let (E::FnApp { f: g, args: inner }, [b]) = (&f.e, &args[..]) {
+                    // (not a variable with a substitution, which the tree-walker reads)
+                    if let (Some(idx), [a], true) = (var_of(g), &inner[..], self.operand_ok(g, sc)) {
+                        // var[a][b]: the element is read where the state has it, without a copy of
+                        // var[a] to drop again (as `fce` makes, which is used when the step cache notes
+                        // what is read, or when var[a] is not a plain function)
+                        let (a, b) = (self.expr(a, sc), self.expr(b, sc));
+                        let inner: N = f;
+                        // (a plain function in the state, not a lazy one to force)
+                        let plain = |v: &Value| matches!(v, Value::Tuple(_) | Value::Record(_) | Value::Fcn(_));
+                        // (a variable without a value yet: the tree-walker, as for the variable alone)
+                        let whole = move |cx: &Cx| match cx.cur.get(idx) {
+                            Value::Undef => bail(),
+                            v => Ok(v),
+                        };
+                        return Box::new(move |cx| {
+                            if cx.rec_on.get() {
+                                let fv = fce(cx)?;
+                                let v = cx.ev.apply_fcn(&fv, &b(cx)?, Some(n))?;
+                                if let Value::LazyFcn(lf) = &v {
+                                    return lf.force(cx.ev);
+                                }
+                                return Ok(v);
+                            }
+                            // var[a] is applied first, b evaluated after it, as `fce` would
+                            let x = a(cx)?;
+                            let fv = if cx.cur.with(|vs| vs.get(idx).and_then(|fv| elem_ref(fv, &x)).is_some_and(plain)) {
+                                None
+                            } else {
+                                let fv = cx.ev.apply_fcn(&whole(cx)?, &x, Some(inner))?;
+                                Some(match &fv {
+                                    Value::LazyFcn(lf) => lf.force(cx.ev)?,
+                                    _ => fv,
+                                })
+                            };
+                            let y = b(cx)?;
+                            let v = match &fv {
+                                Some(fv) => cx.ev.apply_fcn(fv, &y, Some(n)),
+                                None => cx.cur.with(|vs| match vs.get(idx).and_then(|fv| elem_ref(fv, &x)) {
+                                    Some(g) => cx.ev.apply_fcn(g, &y, Some(n)),
+                                    None => cx.ev.apply_fcn(&cx.ev.apply_fcn(&whole(cx)?, &x, Some(inner))?, &y, Some(n)),
+                                }),
+                            }?;
+                            if let Value::LazyFcn(lf) = &v {
+                                return lf.force(cx.ev);
+                            }
+                            Ok(v)
+                        });
+                    }
                 }
                 let args: Vec<CE> = args.iter().map(|a| self.expr(a, sc)).collect();
                 if let (Some(idx), true) = (fvar, self.cache) {

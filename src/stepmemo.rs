@@ -104,14 +104,30 @@ impl Keys {
     }
 }
 
+/// The room the memos of a model's action properties, or those of its invariants, have together: the
+/// number of combinations in the first sets of all of them, and in the second sets. It is taken by
+/// need, so that a predicate that meets a few values leaves its share to one that meets many: the
+/// conjunct of MCLamportMutex's TypeOK for its network keeps 105,614, where a seventh of `ROOM` is 37,449.
+#[derive(Default)]
+pub(crate) struct Room([std::cell::Cell<usize>; 2]);
+
+/// Puts `key` into `keys`, set `set` (0 or 1) of a memo, if there is room.
+fn put(keys: &mut Keys, room: &Room, set: usize, key: &[Id]) {
+    let n = keys.len();
+    if n < StepMemo::FLOOR || room.0[set].get() < StepMemo::ROOM {
+        keys.insert(key);
+        room.0[set].set(room.0[set].get() + keys.len() - n);
+    }
+}
+
 pub(crate) struct StepMemo {
     /// the variables `v` reads
     sub: Vec<u32>,
     /// the variables `A` reads in the first state of a step, and in the second
     cur: Vec<u32>,
     nxt: Vec<u32>,
-    /// how many combinations each of the two sets may hold
-    max: usize,
+    /// the room this memo shares with the others of its kind (`Room`)
+    room: Rc<Room>,
     /// the combinations for which `A` is true
     holds: Keys,
     /// those (followed by the ids of `sub`) for which `A` is false and `v` has a value: a step that
@@ -140,16 +156,18 @@ pub(crate) struct StepMemo {
     each: Option<(u32, bool)>,
 }
 impl StepMemo {
-    /// The combinations remembered for all the action properties of a model, in each of the two sets:
-    /// a property has its share, and a step with a combination beyond it is evaluated.
+    /// The combinations remembered for all the action properties of a model, in each of the two sets
+    /// (and for all the conjuncts of its invariants): a step with a combination beyond them is
+    /// evaluated. A memo may hold `FLOOR` whatever the others hold.
     const ROOM: usize = 1 << 18;
+    const FLOOR: usize = 1 << 10;
     /// Every so many steps: when fewer than one in eight was known, the combinations are dropped and
     /// the property is evaluated on every step for a while (twice as long after each such try).
     const WINDOW: u32 = 1 << 13;
 
     /// None when what the property reads cannot be told, or evaluating it twice might not give the same.
-    /// `props`: how many action properties the model has.
-    pub(crate) fn of(ev: &Evaluator, p: &Pred, nvars: usize, props: usize) -> Option<StepMemo> {
+    /// `room`: shared with the other action properties of the model.
+    pub(crate) fn of(ev: &Evaluator, p: &Pred, nvars: usize, room: &Rc<Room>) -> Option<StepMemo> {
         let E::Op(K::BoxAct, a) = &p.e.e else { return None };
         let reads = |n: N| {
             let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
@@ -160,14 +178,14 @@ impl StepMemo {
         if !primed.is_empty() {
             return None;
         }
-        Some(Self::new(sub, cur, nxt, props))
+        Some(Self::new(sub, cur, nxt, room))
     }
-    fn new(sub: Vec<u32>, cur: Vec<u32>, nxt: Vec<u32>, props: usize) -> StepMemo {
-        StepMemo { sub, cur, nxt, max: (Self::ROOM / props.max(1)).max(1 << 10), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0, each: None }
+    fn new(sub: Vec<u32>, cur: Vec<u32>, nxt: Vec<u32>, room: &Rc<Room>) -> StepMemo {
+        StepMemo { sub, cur, nxt, room: room.clone(), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0, each: None }
     }
     /// For a predicate on one state (a conjunct of an invariant), asked about the state a step leads
-    /// to. None as for `of`. `props`: how many such predicates the model has.
-    pub(crate) fn of_state(ev: &Evaluator, e: N, ctx: &C, nvars: usize, props: usize) -> Option<StepMemo> {
+    /// to. None as for `of`. `room`: shared with the other such predicates of the model.
+    pub(crate) fn of_state(ev: &Evaluator, e: N, ctx: &C, nvars: usize, room: &Rc<Room>) -> Option<StepMemo> {
         let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
         if !r.expr(e, false, ctx) || r.out[1].contains(&true) {
             return None;
@@ -192,7 +210,7 @@ impl StepMemo {
             let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
             (r.expr(set, false, ctx) && !r.out.iter().flatten().any(|&b| b) && reads == [k]).then_some((k, false))
         });
-        let mut m = Self::new(vec![], vec![], reads, props);
+        let mut m = Self::new(vec![], vec![], reads, room);
         m.each = each;
         Some(m)
     }
@@ -234,9 +252,7 @@ impl StepMemo {
                     },
                     _ => false,
                 } && {
-                    if self.quiet.len() < self.max {
-                        self.quiet.insert(&[x]);
-                    }
+                    put(&mut self.quiet, &self.room, 1, &[x]);
                     true
                 });
         // (nothing to note about a set known to satisfy it, should the invariant be evaluated all the same)
@@ -283,7 +299,7 @@ impl StepMemo {
         self.hits += yes as u32;
         if self.asked == Self::WINDOW {
             if self.hits < Self::WINDOW / 8 {
-                (self.holds, self.quiet) = Default::default();
+                self.drop_keys();
                 self.pause = self.wait;
                 self.wait = self.wait.saturating_mul(2);
             } else {
@@ -293,19 +309,25 @@ impl StepMemo {
             (self.asked, self.hits) = (0, 0);
         }
     }
+    /// The combinations are dropped, and their room given back.
+    #[cold]
+    #[inline(never)]
+    fn drop_keys(&mut self) {
+        for (set, n) in [self.holds.len(), self.quiet.len()].into_iter().enumerate() {
+            self.room.0[set].set(self.room.0[set].get() - n);
+        }
+        (self.holds, self.quiet) = Default::default();
+    }
     /// `note` for a conjunct remembered by element (`each`) that held: the set and each of its elements.
     #[inline(never)]
     fn note_each(&mut self, row: &[Id]) {
         let Some((k, _)) = self.each else { return };
         if let Value::Set(s) = crate::hashcons::value(row[k as usize]) {
             if let crate::value::SetK::Enum(es) = &s.k {
-                if self.quiet.len() < self.max {
-                    self.quiet.insert(&[row[k as usize]]);
-                }
+                put(&mut self.quiet, &self.room, 1, &[row[k as usize]]);
                 for e in es.iter() {
-                    match crate::hashcons::id(e) {
-                        Some(i) if self.holds.len() < self.max => self.holds.insert(&[i]),
-                        _ => {}
+                    if let Some(i) = crate::hashcons::id(e) {
+                        put(&mut self.holds, &self.room, 0, &[i]);
                     }
                 }
                 self.each = Some((k, true));
@@ -325,13 +347,11 @@ impl StepMemo {
             return;
         }
         if a {
-            if self.holds.len() < self.max {
-                self.holds.insert(&self.key);
-            }
-        } else if self.quiet.len() < self.max && self.still(cur, row) {
+            put(&mut self.holds, &self.room, 0, &self.key);
+        } else if self.still(cur, row) {
             let n = self.key.len();
             self.key.extend(self.sub.iter().map(|&k| cur[k as usize]));
-            self.quiet.insert(&self.key);
+            put(&mut self.quiet, &self.room, 1, &self.key);
             self.key.truncate(n);
         }
     }

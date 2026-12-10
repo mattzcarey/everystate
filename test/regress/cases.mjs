@@ -465,6 +465,14 @@ Prop == ${p}`) })),
   // a candidate, and has its invariants evaluated (here one fails only there, after many states)
   { name: 'constraint-flat-outside-violated', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   { name: 'constraint-flat-outside', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  // the memos of invariant conjuncts and of action properties share their room by need
+  { name: 'memo-room', file: 'MemoRoom.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nPROPERTY Prop\n' },
+  { name: 'memo-room-violated', file: 'MemoRoom.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Inv2\nPROPERTY Prop\n' },
+  // var[a][b] read where the state has it, and an argument outside the domain of var[a]
+  { name: 'nested-application', file: 'FnApp2.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\n' },
+  { name: 'nested-application-outside', file: 'FnApp2.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out\n' },
+  { name: 'nested-application-outside-first', file: 'FnApp2.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out2\n' },
+  { name: 'nested-application-outside-in-action', file: 'FnApp2.tla', cfg: 'INIT Init\nNEXT NextOut\nINVARIANT Inv\n' },
   // f[a, b] and f[<<a, b>>] of functions over tuples of numbers, and of a pair outside the domain
   { name: 'tuple-application', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   { name: 'tuple-application-outside', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out\nCHECK_DEADLOCK FALSE\n' },

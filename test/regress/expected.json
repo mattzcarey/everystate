@@ -3039,6 +3039,36 @@
   "generated": 135,
   "distinct": 54
  },
+ "memo-room": {
+  "exit": 0,
+  "generated": 6003,
+  "distinct": 3002
+ },
+ "memo-room-violated": {
+  "exit": 12,
+  "generated": 6000,
+  "distinct": 3002
+ },
+ "nested-application": {
+  "exit": 0,
+  "generated": 46,
+  "distinct": 18
+ },
+ "nested-application-outside": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "nested-application-outside-first": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "nested-application-outside-in-action": {
+  "exit": 75,
+  "generated": 7,
+  "distinct": 6
+ },
  "tuple-application": {
   "exit": 0,
   "generated": 7,

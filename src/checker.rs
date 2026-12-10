@@ -2602,7 +2602,8 @@ impl<'a> Checker<'a> {
         let props = &self.model.implied_actions;
         let mut memo = self.step_memo.borrow_mut();
         if memo.len() != props.len() {
-            *memo = props.iter().map(|p| crate::stepmemo::StepMemo::of(self.ev, p, self.nvars, props.len())).collect();
+            let room = Rc::default();
+            *memo = props.iter().map(|p| crate::stepmemo::StepMemo::of(self.ev, p, self.nvars, &room)).collect();
         }
         let mut made = false;
         for (p, memo) in props.iter().zip(memo.iter_mut()) {
@@ -2662,8 +2663,8 @@ impl<'a> Checker<'a> {
                     out
                 })
                 .collect();
-            let n = parts.iter().map(|p| p.len()).sum();
-            *memo = parts.iter().map(|p| p.iter().map(|(e, ctx)| crate::stepmemo::StepMemo::of_state(self.ev, e, ctx, self.nvars, n)).collect()).collect();
+            let room = Rc::default();
+            *memo = parts.iter().map(|p| p.iter().map(|(e, ctx)| crate::stepmemo::StepMemo::of_state(self.ev, e, ctx, self.nvars, &room)).collect()).collect();
         }
         let mut need = self.inv_need.borrow_mut();
         need.clear();

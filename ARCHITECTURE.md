@@ -423,7 +423,9 @@ names are scanned only when a record with other fields comes by. (A binary searc
 measured slower than the scan for records of up to 32 fields.) A field of a bound variable (`m.type` in
 `\E m \in msgs : ...`), a variable applied to an argument (`rmState[rm]`) and `x \in var` with an explicit
 set read the value where the frame or the state holds it, instead of taking a copy to drop again: the
-increment and decrement of its count were a tenth of PaxosCommit's time.
+increment and decrement of its count were a tenth of PaxosCommit's time. So does `var[a][b]` when
+`var[a]` is a plain function in the state (`elem_ref`; `a` and then `b` are evaluated, in TLC's order):
+`clock[p][q]` in MCLamportMutex, 6% of its instructions.
 An EXCEPT with several paths into the same element, `[f EXCEPT ![a][b].x = .., ![a][b].y = ..]`,
 changes in place the levels that its first path made, which nothing else holds (`except_with`): the
 element is taken out while its new value is computed, so the levels below it are changed in place too
@@ -553,9 +555,9 @@ reported also on a step that leaves `v` alone). A step that does not satisfy the
 evaluated once more by the code that reports it. A memo that knows fewer than one step in eight is
 dropped and tried again later, at doubling intervals. The combinations of a memo all have the same
 number of ids, so they are kept side by side in arrays with a table of their numbers over them
-(`Keys`: four bytes per id and eight to sixteen for the table; at most 2^18 per set, shared out among
-the properties). Every worker has its own memos. A property without a memo is evaluated on
-every step, as on rows of values (`step_holds`). With debug assertions every known step is evaluated
+(`Keys`: four bytes per id and eight to sixteen for the table; at most 2^18 per set for the properties
+together, taken by need, and at least 2^10 for each: `stepmemo::Room`). Every worker has its own
+memos. A property without a memo is evaluated on every step, as on rows of values (`step_holds`). With debug assertions every known step is evaluated
 too, and must hold.
 
 What that costs in memory: such a model is searched on ids like one without the property, where
@@ -577,6 +579,11 @@ conjunct (`stepmemo::conjuncts`: a conjunction is taken apart, also behind the n
 without parameters, so `TypeOK` is one conjunct per variable). The state a step comes from satisfies
 every invariant, so a conjunct that reads nothing the step changed still holds; one that does is
 looked up in its own `StepMemo` by the ids of the values it reads (`Checker::invariants_known`).
+The conjuncts of a model's invariants share one room of 2^18 combinations per set as the action
+properties do (`Room`), taken by need: with a fixed share for each, as before, TypeOK's conjunct
+for MCLamportMutex's network held 36,621 combinations (a seventh of 2^18) and was known in 43% of
+the lookups; it holds 105,614 and is known in 76% now, and the model takes 7.8% fewer instructions
+with one worker.
 A new state that was computed on values (a miss of the step cache, a unit without it) is asked
 about by ids too: its strings and the values built for it are interned first (`Rows::interned`),
 as they would be when its row is kept, and the invariants, if evaluated, see the values as they were.
