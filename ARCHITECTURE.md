@@ -424,8 +424,12 @@ measured slower than the scan for records of up to 32 fields.) A field of a boun
 `\E m \in msgs : ...`), a variable applied to an argument (`rmState[rm]`) and `x \in var` with an explicit
 set read the value where the frame or the state holds it, instead of taking a copy to drop again: the
 increment and decrement of its count were a tenth of PaxosCommit's time. So does `var[a][b]` when
-`var[a]` is a plain function in the state (`elem_ref`; `a` and then `b` are evaluated, in TLC's order):
-`clock[p][q]` in MCLamportMutex, 6% of its instructions.
+`var[a]` is a plain function in the state (`a` and then `b` are evaluated, in TLC's order):
+`clock[p][q]` in MCLamportMutex, 6% of its instructions. The place of `var[a]` in `var` is found once (`elem_pos`,
+then `elem_at` after `b`: the state does not change in between), and a sequence at a number is read
+inline. `Head(s)` and `Len(s)` of a sequence are compiled without the call of the operator; an empty
+sequence or another value goes to the operator, which words the error. MCLamportMutex
+(`Head(network[q][p])` in every receive action): 4.1% fewer instructions with one worker.
 An EXCEPT with several paths into the same element, `[f EXCEPT ![a][b].x = .., ![a][b].y = ..]`,
 changes in place the levels that its first path made, which nothing else holds (`except_with`): the
 element is taken out while its new value is computed, so the levels below it are changed in place too
@@ -582,8 +586,8 @@ looked up in its own `StepMemo` by the ids of the values it reads (`Checker::inv
 The conjuncts of a model's invariants share one room of 2^18 combinations per set as the action
 properties do (`Room`), taken by need: with a fixed share for each, as before, TypeOK's conjunct
 for MCLamportMutex's network held 36,621 combinations (a seventh of 2^18) and was known in 43% of
-the lookups; it holds 105,614 and is known in 76% now, and the model takes 7.8% fewer instructions
-with one worker.
+the lookups; taken by need it held 105,614 and was known in 76%, and the model took 7.8% fewer
+instructions with one worker (it is remembered by the values of the function now, below).
 A new state that was computed on values (a miss of the step cache, a unit without it) is asked
 about by ids too: its strings and the values built for it are interned first (`Rows::interned`),
 as they would be when its row is kept, and the invariants, if evaluated, see the values as they were.
@@ -606,6 +610,15 @@ whole sets found so are kept too and asked first: a set of a few values (`prepar
 Participants`) recurs, and one lookup costs less than one per element. PaxosCommit
 (1,321,761 states): the conjunct was known in 0.1 % of the new states and is in nearly all now, so
 PCTypeOK is evaluated in about 4 % of them; 46.6 s to 44.0 s of processor time with one worker.
+A conjunct `x \in [S -> T]`, on the same terms, is remembered by the values of the function
+(`Parts::Range`): it holds when the domain of `x` is `S` and each value is in `T`, so it is known in a
+state where `x` has the domain of a function that satisfied it (`shape`, compared by form: the length
+of a tuple, the names of a record, the ids of the keys of another function) and every value has an id
+that was a value of such a function. A function of functions (`network \in [Proc -> [Proc -> Seq(M)]]`)
+is new in nearly every state; its rows recur. MCLamportMutex: TypeOK's conjunct for its network was
+known in 76% of the states asked about and is in nearly all now (1,031 combinations kept instead of
+105,614), so TypeOK is evaluated in 0.1% of the new states instead of a quarter; 7.0% fewer
+instructions with one worker.
 
 **5. Parallel search (`par.rs`).** Each worker thread builds its own model and evaluator. A level of the
 search is cut into chunks; workers expand states exactly as the sequential loop does (`expand` mirrors the

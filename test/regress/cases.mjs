@@ -675,4 +675,61 @@ Next == ${e}`) })),
   { name: 'exists-field-skip-missing', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('PreErrField', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[type |-> "b", v |-> 0], [v |-> 1]}\nNext == \\E m \\in msgs : m.type = "a" /\\ msgs\' = msgs') },
   { name: 'exists-field-skip-filter', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('PreErrFilter', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[type |-> "b", v |-> 0], [v |-> 1]}\nNext == {m \\in msgs : m.type = "a"} = {} /\\ msgs\' = msgs') },
   { name: 'exists-field-skip-negated', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('PreErrExists', 'Naturals', 'VARIABLES msgs\nInit == msgs = {[type |-> "b", v |-> 0], [type |-> 2]}\nNext == ~\\E m \\in msgs : m.type = "a" /\\ msgs\' = msgs') },
+  // A conjunct x \in [S -> T] of an invariant is known by the values of the function and its domain:
+  // a function made of values seen before is not known with another domain, nor with a new value.
+  { name: 'fnset-memo-tuple-domain', cfg: INV, tla: m('FnSetTupleDom', 'Naturals, Sequences', `VARIABLE f
+Init == f = <<0, 1>>
+Next == \\/ f' = [f EXCEPT ![1] = (@ + 1) % 3, ![2] = (@ + 2) % 3]
+        \\/ Len(f) = 2 /\\ f[1] = 2 /\\ f' = Append(f, 1)
+Inv == f \\in [1..2 -> 0..2]`) },
+  { name: 'fnset-memo-record-domain', cfg: INV, tla: m('FnSetRecordDom', 'Naturals', `VARIABLE r
+Init == r = [a |-> 0, b |-> 1]
+Next == \\/ r' = [a |-> r.b, b |-> (r.a + 1) % 3]
+        \\/ r.a = 2 /\\ r' = [a |-> r.a, c |-> r.b]
+Inv == r \\in [{"a", "b"} -> 0..2]`) },
+  { name: 'fnset-memo-function-domain', cfg: INV, tla: m('FnSetFcnDom', 'Naturals, TLC', `VARIABLE f
+Init == f = (1 :> 0) @@ (3 :> 1)
+Next == \\/ f' = (1 :> f[3]) @@ (3 :> (f[1] + 1) % 3)
+        \\/ f[1] = 2 /\\ f' = (1 :> f[1]) @@ (4 :> f[3])
+Inv == f \\in [{1, 3} -> 0..2]`) },
+  { name: 'fnset-memo-nested', cfg: INV, tla: m('FnSetNested', 'Naturals', `VARIABLE g
+Init == g = [i \\in 1..2 |-> [j \\in 1..2 |-> 0]]
+Next == \\E i, j \\in 1..2 : g' = [g EXCEPT ![i][j] = (@ + i) % 4]
+Inv == g \\in [1..2 -> [1..2 -> 0..2]]`) },
+  { name: 'fnset-memo-holds', cfg: INV, tla: m('FnSetHolds', 'Naturals', `VARIABLE g
+Init == g = [i \\in 1..3 |-> 0]
+Next == \\E i \\in 1..3 : g' = [g EXCEPT ![i] = (@ + i) % 4]
+Inv == g \\in [1..3 -> 0..3] /\\ g[1] < 4`) },
+  // var[a][b] read where the state has it, and Head and Len of a sequence without the call: the
+  // same values, and the errors of the operators themselves.
+  { name: 'nested-reads-head-len', cfg: INV, tla: m('NestedReads', 'Naturals, Sequences, TLC', `VARIABLES net, r, f
+Init == /\\ net = [p \\in 1..2 |-> [q \\in 1..2 |-> <<>>]]
+        /\\ r = [a |-> <<1, 2>>, b |-> <<3>>]
+        /\\ f = (1 :> <<0>>) @@ (3 :> <<1, 1>>)
+Next == \\E p, q \\in 1..2 :
+          /\\ Len(net[p][q]) < 2
+          /\\ net' = [net EXCEPT ![p][q] = Append(@, p + q)]
+          /\\ r' = [r EXCEPT !["a"] = IF Len(r["a"]) > 0 /\\ r["a"][1] = 1 THEN Tail(@) ELSE <<1, 2>>]
+          /\\ f' = [f EXCEPT ![3] = <<(f[3][1] + Head(f[1])) % 3, f[3][2]>>]
+Inv == \\A p, q \\in 1..2 : net[p][q] = <<>> \\/ Head(net[p][q]) = p + q`) },
+  { name: 'nested-read-head-empty', cfg: INV, tla: m('NestedHeadEmpty', 'Naturals, Sequences', `VARIABLE net
+Init == net = [p \\in 1..2 |-> [q \\in 1..2 |-> <<>>]]
+Next == Head(net[1][2]) = 0 /\\ net' = net
+Inv == TRUE`) },
+  { name: 'nested-read-len-not-sequence', cfg: INV, tla: m('NestedLenNotSeq', 'Naturals, Sequences', `VARIABLE net
+Init == net = [p \\in 1..2 |-> [q \\in 1..2 |-> {q}]]
+Next == Len(net[1][2]) = 0 /\\ net' = net
+Inv == TRUE`) },
+  { name: 'nested-read-out-of-domain', cfg: INV, tla: m('NestedOutOfDomain', 'Naturals, Sequences', `VARIABLE net
+Init == net = [p \\in 1..2 |-> <<p, p>>]
+Next == net[2][3] = 0 /\\ net' = net
+Inv == TRUE`) },
+  { name: 'nested-read-first-out-of-domain', cfg: INV, tla: m('NestedFirstOutOfDomain', 'Naturals, Sequences', `VARIABLE net
+Init == net = [p \\in 1..2 |-> <<p, p>>]
+Next == net[3][1] = 0 /\\ net' = net
+Inv == TRUE`) },
+  { name: 'nested-read-record-missing', cfg: INV, tla: m('NestedRecordMissing', 'Naturals, Sequences', `VARIABLE r
+Init == r = [a |-> <<1>>]
+Next == r["b"][1] = 0 /\\ r' = r
+Inv == TRUE`) },
 ];

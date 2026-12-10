@@ -107,7 +107,7 @@ impl Keys {
 /// The room the memos of a model's action properties, or those of its invariants, have together: the
 /// number of combinations in the first sets of all of them, and in the second sets. It is taken by
 /// need, so that a predicate that meets a few values leaves its share to one that meets many: the
-/// conjunct of MCLamportMutex's TypeOK for its network keeps 105,614, where a seventh of `ROOM` is 37,449.
+/// invariant BoundedNetwork of MCLamportMutex keeps 138,598, where a seventh of `ROOM` is 37,449.
 #[derive(Default)]
 pub(crate) struct Room([std::cell::Cell<usize>; 2]);
 
@@ -153,7 +153,43 @@ pub(crate) struct StepMemo {
     /// elements met in a state that satisfied it, one per key. A set that grows by one element at a
     /// time (the messages sent so far) has a new id in every state, but its elements recur. `quiet`
     /// has the ids of whole sets that satisfied it, asked first (a set of a few values recurs too).
-    each: Option<(u32, bool)>,
+    /// A conjunct `x \in [S -> T]` is remembered so by the values of the function (`Range`), which
+    /// recur as the elements of a set do.
+    each: Option<(u32, bool, Parts)>,
+    /// (`Range`) a function that satisfied the conjunct: another one is known only with its domain
+    shape: Option<Value>,
+}
+/// What a conjunct remembered by element (`StepMemo::each`) takes its variable apart into.
+#[derive(Clone, Copy, PartialEq)]
+enum Parts {
+    /// `x \in SUBSET S`, `x \subseteq S`: the elements of the set
+    Elems,
+    /// `x \in [S -> T]`: the values of the function. It holds when the domain is `S` and every value
+    /// is in `T`, so when the domain is that of a function that satisfied it and every value is one
+    /// that such a function had.
+    Range,
+}
+/// The values of a function, None for anything else.
+fn range(f: &Value) -> Option<&[Value]> {
+    match f {
+        Value::Tuple(t) => Some(&t.e),
+        Value::Record(r) => Some(&r.vals),
+        Value::Fcn(f) => Some(&f.vals),
+        _ => None,
+    }
+}
+/// Two functions with the same domain. (Functions are kept in one canonical form, so the domain
+/// decides the form: see `Value`.)
+fn same_domain(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Tuple(a), Value::Tuple(b)) => a.len() == b.len(),
+        (Value::Record(a), Value::Record(b)) => Rc::ptr_eq(&a.names, &b.names) || a.names == b.names,
+        (Value::Fcn(a), Value::Fcn(b)) => {
+            Rc::ptr_eq(&a.dom, &b.dom)
+                || a.dom.len() == b.dom.len() && a.dom.iter().zip(b.dom.iter()).all(|(x, y)| crate::hashcons::id(x).is_some_and(|i| crate::hashcons::id(y) == Some(i)))
+        }
+        _ => false,
+    }
 }
 impl StepMemo {
     /// The combinations remembered for all the action properties of a model, in each of the two sets
@@ -181,7 +217,7 @@ impl StepMemo {
         Some(Self::new(sub, cur, nxt, room))
     }
     fn new(sub: Vec<u32>, cur: Vec<u32>, nxt: Vec<u32>, room: &Rc<Room>) -> StepMemo {
-        StepMemo { sub, cur, nxt, room: room.clone(), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0, each: None }
+        StepMemo { sub, cur, nxt, room: room.clone(), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0, each: None, shape: None }
     }
     /// For a predicate on one state (a conjunct of an invariant), asked about the state a step leads
     /// to. None as for `of`. `room`: shared with the other such predicates of the model.
@@ -193,13 +229,14 @@ impl StepMemo {
         let reads: Vec<u32> = r.out[0].iter().enumerate().filter(|x| *x.1).map(|x| x.0 as u32).collect();
         let each = match &e.e {
             E::Op(K::In, a) => match &a[1].e {
-                E::Op(K::Powerset, s) => Some((&a[0], &s[0])),
+                E::Op(K::Powerset, s) => Some((&a[0], &s[0], Parts::Elems)),
+                E::Op(K::FnSet, _) => Some((&a[0], &a[1], Parts::Range)),
                 _ => None,
             },
-            E::Op(K::Subseteq, a) => Some((&a[0], &a[1])),
+            E::Op(K::Subseteq, a) => Some((&a[0], &a[1], Parts::Elems)),
             _ => None,
         }
-        .and_then(|(x, set)| {
+        .and_then(|(x, set, parts)| {
             // `x` a variable as it is (no substitution of an instance), `S` the same in every state
             let E::App { name, args, r: res, .. } = &x.e else { return None };
             let Res::Decl(d) = res.get() else { return None };
@@ -208,7 +245,7 @@ impl StepMemo {
             }
             let k = u32::try_from(d.idx.get()).ok()?;
             let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
-            (r.expr(set, false, ctx) && !r.out.iter().flatten().any(|&b| b) && reads == [k]).then_some((k, false))
+            (r.expr(set, false, ctx) && !r.out.iter().flatten().any(|&b| b) && reads == [k]).then_some((k, false, parts))
         });
         let mut m = Self::new(vec![], vec![], reads, room);
         m.each = each;
@@ -234,7 +271,7 @@ impl StepMemo {
     #[inline(never)]
     fn known_each(&mut self, row: &[Id]) -> bool {
         self.keyed = false;
-        let Some((k, held)) = self.each else { return false };
+        let Some((k, held, parts)) = self.each else { return false };
         if self.pause > 0 {
             self.pause -= 1;
             return false;
@@ -245,11 +282,15 @@ impl StepMemo {
         }
         let yes = held
             && (self.quiet.contains(&[x])
-                || match crate::hashcons::value(x) {
-                    Value::Set(s) => match &s.k {
+                || match (crate::hashcons::value(x), parts) {
+                    (Value::Set(s), Parts::Elems) => match &s.k {
                         crate::value::SetK::Enum(es) => es.iter().all(|e| crate::hashcons::id(e).is_some_and(|i| self.holds.contains(&[i]))),
                         _ => false,
                     },
+                    (f, Parts::Range) => {
+                        self.shape.as_ref().is_some_and(|g| same_domain(&f, g))
+                            && range(&f).is_some_and(|vs| vs.iter().all(|e| crate::hashcons::id(e).is_some_and(|i| self.holds.contains(&[i]))))
+                    }
                     _ => false,
                 } && {
                     put(&mut self.quiet, &self.room, 1, &[x]);
@@ -321,17 +362,27 @@ impl StepMemo {
     /// `note` for a conjunct remembered by element (`each`) that held: the set and each of its elements.
     #[inline(never)]
     fn note_each(&mut self, row: &[Id]) {
-        let Some((k, _)) = self.each else { return };
-        if let Value::Set(s) = crate::hashcons::value(row[k as usize]) {
-            if let crate::value::SetK::Enum(es) = &s.k {
-                put(&mut self.quiet, &self.room, 1, &[row[k as usize]]);
-                for e in es.iter() {
-                    if let Some(i) = crate::hashcons::id(e) {
-                        put(&mut self.holds, &self.room, 0, &[i]);
-                    }
+        let Some((k, _, parts)) = self.each else { return };
+        let x = crate::hashcons::value(row[k as usize]);
+        let parts_of = match (&x, parts) {
+            (Value::Set(s), Parts::Elems) => match &s.k {
+                crate::value::SetK::Enum(es) => Some(&es[..]),
+                _ => None,
+            },
+            (f, Parts::Range) => range(f).filter(|_| self.shape.as_ref().is_none_or(|g| same_domain(f, g))),
+            _ => None,
+        };
+        if let Some(es) = parts_of {
+            put(&mut self.quiet, &self.room, 1, &[row[k as usize]]);
+            for e in es.iter() {
+                if let Some(i) = crate::hashcons::id(e) {
+                    put(&mut self.holds, &self.room, 0, &[i]);
                 }
-                self.each = Some((k, true));
             }
+            if parts == Parts::Range && self.shape.is_none() {
+                self.shape = Some(x.clone());
+            }
+            self.each = Some((k, true, parts));
         }
     }
     /// The step `known` was last asked about satisfies the property: with `A` true (`a`), or with `A`

@@ -3573,5 +3573,60 @@
   "exit": 0,
   "generated": 40,
   "distinct": 20
+ },
+ "fnset-memo-tuple-domain": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 4
+ },
+ "fnset-memo-record-domain": {
+  "exit": 12,
+  "generated": 6,
+  "distinct": 6
+ },
+ "fnset-memo-function-domain": {
+  "exit": 12,
+  "generated": 6,
+  "distinct": 6
+ },
+ "fnset-memo-nested": {
+  "exit": 12,
+  "generated": 22,
+  "distinct": 14
+ },
+ "fnset-memo-holds": {
+  "exit": 0,
+  "generated": 97,
+  "distinct": 32
+ },
+ "nested-reads-head-len": {
+  "exit": 0,
+  "generated": 217,
+  "distinct": 81
+ },
+ "nested-read-head-empty": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "nested-read-len-not-sequence": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "nested-read-out-of-domain": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "nested-read-first-out-of-domain": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "nested-read-record-missing": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
  }
 }

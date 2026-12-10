@@ -440,13 +440,24 @@ fn apply2(cx: &Cx, op: &'static Builtin, x: Value, y: Value) -> R<Value> {
     // (anything else, also a result out of range: the operator itself)
     cx.ev.call_builtin(op, &[x, y])
 }
-/// `f[x]` where `f` has it, for a function that is a plain value; None when that is not so (the
-/// application is then made the general way, which words what is wrong).
-fn elem_ref<'v>(f: &'v Value, x: &Value) -> Option<&'v Value> {
+/// Where `f[x]` is among the values of `f` (`elem_at`), for a function that is a plain value; None
+/// when that is not so (the application is then made the general way, which words what is wrong).
+#[inline]
+fn elem_pos(f: &Value, x: &Value) -> Option<usize> {
     match (f, x) {
-        (Value::Tuple(t), Value::Int(i)) if *i >= 1 && *i as usize <= t.len() => Some(&t[*i as usize - 1]),
-        (Value::Record(r), Value::Str(s)) => r.get(*s),
-        (Value::Fcn(fc), _) => Some(&fc.vals[bsearch(&fc.dom, x).ok()??]),
+        (Value::Tuple(t), Value::Int(i)) if *i >= 1 && *i as usize <= t.len() => Some(*i as usize - 1),
+        (Value::Record(r), Value::Str(s)) => r.names.iter().position(|n| n == s),
+        (Value::Fcn(fc), _) => bsearch(&fc.dom, x).ok()?,
+        _ => None,
+    }
+}
+/// The value of `f` at position `i` (`elem_pos`).
+#[inline]
+fn elem_at(f: &Value, i: usize) -> Option<&Value> {
+    match f {
+        Value::Tuple(t) => t.get(i),
+        Value::Record(r) => r.vals.get(i),
+        Value::Fcn(fc) => fc.vals.get(i),
         _ => None,
     }
 }
@@ -2565,7 +2576,9 @@ impl Comp {
                             }
                             // var[a] is applied first, b evaluated after it, as `fce` would
                             let x = a(cx)?;
-                            let fv = if cx.cur.with(|vs| vs.get(idx).and_then(|fv| elem_ref(fv, &x)).is_some_and(plain)) {
+                            // (where var[a] is in var: the state does not change while `b` is evaluated)
+                            let at = cx.cur.with(|vs| vs.get(idx).and_then(|fv| elem_pos(fv, &x).filter(|&i| elem_at(fv, i).is_some_and(plain))));
+                            let fv = if at.is_some() {
                                 None
                             } else {
                                 let fv = cx.ev.apply_fcn(&whole(cx)?, &x, Some(inner))?;
@@ -2577,7 +2590,12 @@ impl Comp {
                             let y = b(cx)?;
                             let v = match &fv {
                                 Some(fv) => cx.ev.apply_fcn(fv, &y, Some(n)),
-                                None => cx.cur.with(|vs| match vs.get(idx).and_then(|fv| elem_ref(fv, &x)) {
+                                None => cx.cur.with(|vs| match vs.get(idx).and_then(|fv| elem_at(fv, at?)) {
+                                    // (a sequence at a number, inline: most reads of a nested variable)
+                                    Some(Value::Tuple(t)) if matches!(y, Value::Int(i) if i >= 1 && i as usize <= t.len()) => {
+                                        let Value::Int(i) = y else { unreachable!() };
+                                        Ok(t[i as usize - 1].clone())
+                                    }
                                     Some(g) => cx.ev.apply_fcn(g, &y, Some(n)),
                                     None => cx.ev.apply_fcn(&cx.ev.apply_fcn(&whole(cx)?, &x, Some(inner))?, &y, Some(n)),
                                 }),
@@ -2954,7 +2972,27 @@ impl Comp {
         match ces.len() {
             1 => {
                 let a = ces.into_iter().next().unwrap();
-                Box::new(move |cx| cx.ev.call_builtin(bi, &[a(cx)?]))
+                // Head and Len of a sequence without the call (`m == Head(network[q][p])`); anything else, an
+                // empty sequence too, the operator itself
+                match (name_str(d.module).as_ref() == "Sequences", opname.as_ref()) {
+                    (true, "Head") => Box::new(move |cx| {
+                        let s = a(cx)?;
+                        if let Value::Tuple(t) = &s {
+                            if let Some(h) = t.first() {
+                                return Ok(h.clone());
+                            }
+                        }
+                        cx.ev.call_builtin(bi, &[s])
+                    }),
+                    (true, "Len") => Box::new(move |cx| {
+                        let s = a(cx)?;
+                        if let Value::Tuple(t) = &s {
+                            return Ok(Value::Int(t.len() as i64));
+                        }
+                        cx.ev.call_builtin(bi, &[s])
+                    }),
+                    _ => Box::new(move |cx| cx.ev.call_builtin(bi, &[a(cx)?])),
+                }
             }
             2 => {
                 let mut it = ces.into_iter();
