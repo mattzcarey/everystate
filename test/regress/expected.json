@@ -3068,5 +3068,135 @@
   "exit": 0,
   "generated": 5,
   "distinct": 5
+ },
+ "constant-invariant-false": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-true": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 3
+ },
+ "constant-invariant-number": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-numeral": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "constant-invariant-let": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-fails": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "constant-invariant-unsortable": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "constant-invariant-tlcget": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 3
+ },
+ "constant-invariant-replaced": {
+  "exit": 12,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-given-a-value": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-constant": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-false-after-true": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-false-and-state": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-false": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-true": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 3
+ },
+ "constant-property-false-conjunct": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-false-literal": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-true-conjunct": {
+  "exit": 13,
+  "generated": 4,
+  "distinct": 3
+ },
+ "constant-property-number-conjunct": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-constant-conjunct": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-bound-variable": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-forall-empty": {
+  "exit": 77,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-forall-empty-temporal": {
+  "exit": 77,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-forall-state": {
+  "exit": 13,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-property-implies-tautology": {
+  "exit": 77,
+  "generated": null,
+  "distinct": null
+ },
+ "constant-invariant-false-without-init": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
  }
 }

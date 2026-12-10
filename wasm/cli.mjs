@@ -58,7 +58,7 @@ try {
   process.exit(setupCode(e.kind));
 }
 // As the native binary: 151 for the configuration (and for a decimal in a module), 255 for a number TLC
-// cannot hold, 150 for anything else in the spec.
+// cannot hold, 77 for a property that is true of every behaviour, 150 for anything else in the spec.
 function setupCode(kind) {
-  return kind === 'config' || kind === 'real' ? 151 : kind === 'number' ? 255 : 150;
+  return kind === 'config' || kind === 'real' ? 151 : kind === 'number' ? 255 : kind === 'tautology' ? 77 : 150;
 }

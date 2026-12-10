@@ -940,27 +940,43 @@ pub(crate) fn may_have_effect(n: N) -> bool {
 /// instances and what the names of the context stand for. (The search keeps what `Trace` reads only
 /// for a model where this holds: `Checker::tlog`.)
 pub(crate) fn reads_trace(n: N, ctx: &C) -> bool {
-    reaches(n, ctx, false)
+    reaches(n, ctx, TRACE)
 }
 /// May evaluating `n` in `ctx` read TLCGet("level")? As `reads_trace`; a TLCGet of another string
 /// or of a number written out does not count. (Temporal formulas that do are checked on the graph TLC builds:
 /// `Checker::live_levels`.)
 pub(crate) fn reads_level(n: N, ctx: &C) -> bool {
-    reaches(n, ctx, true)
+    reaches(n, ctx, LEVEL_ONLY)
 }
+/// May evaluating `n` in `ctx` reach an operator that TLC gives the level of a state predicate or an
+/// action although its definition is constant: TLCGet, Trace, CounterExample, PickSuccessor, ...
+/// (the `minLevel` of their Java implementations, which Spec.getLevelBound adds).
+pub(crate) fn reads_tlc_state(n: N, ctx: &C) -> bool {
+    reaches(n, ctx, TLC_STATE)
+}
+const TRACE: u8 = 0;
+const LEVEL_ONLY: u8 = 1;
+const TLC_STATE: u8 = 2;
 thread_local! {
-    static LEVEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LEVEL: std::cell::Cell<u8> = const { std::cell::Cell::new(TRACE) };
 }
-/// `reads_trace`, or with `level` `reads_level`.
-fn reaches(n: N, ctx: &C, level: bool) -> bool {
+/// `reads_trace`, `reads_level` or `reads_tlc_state`, by `mode`.
+fn reaches(n: N, ctx: &C, mode: u8) -> bool {
     fn def(d: &'static Def, seen: &mut HashSet<usize>) -> bool {
         let d = d.over.get().unwrap_or(d);
         if !seen.insert(d as *const Def as usize) {
             return false;
         }
         if d.builtin.get().is_some() {
-            let (m, n) = if LEVEL.with(|l| l.get()) { ("TLC", "TLCGet") } else { ("TLCExt", "Trace") };
-            return name_str(d.module).as_ref() == m && name_str(d.name).as_ref() == n;
+            let (m, n) = (name_str(d.module), name_str(d.name));
+            return match LEVEL.with(|l| l.get()) {
+                TRACE => (m.as_ref(), n.as_ref()) == ("TLCExt", "Trace"),
+                LEVEL_ONLY => (m.as_ref(), n.as_ref()) == ("TLC", "TLCGet"),
+                _ => matches!(
+                    (m.as_ref(), n.as_ref()),
+                    ("TLC", "TLCGet") | ("TLCExt", "Trace" | "CounterExample" | "PickSuccessor") | ("_TLCTrace" | "_JsonTrace", "_TLCState") | ("_Possible", "_Counts")
+                ),
+            };
         }
         if let Some(inst) = &d.inst {
             return def(inst.orig, seen) || inst.substs.iter().any(|s| node(s.e, seen));
@@ -978,7 +994,7 @@ fn reaches(n: N, ctx: &C, level: bool) -> bool {
                 };
                 // (TLCGet("distinct"), TLCGet("config"), the register TLCGet(1): not the level)
                 let other = |d: &'static Def| {
-                    LEVEL.with(|l| l.get()) && d.over.get().unwrap_or(d).builtin.get().is_some() && match args.first().map(|a| &a.e) {
+                    LEVEL.with(|l| l.get()) == LEVEL_ONLY && d.over.get().unwrap_or(d).builtin.get().is_some() && match args.first().map(|a| &a.e) {
                         Some(E::Str(k, _)) => &**k != "level",
                         Some(E::Num(_)) => true,
                         _ => false,
@@ -1033,9 +1049,9 @@ fn reaches(n: N, ctx: &C, level: bool) -> bool {
         false
     }
     let mut seen = HashSet::new();
-    LEVEL.with(|l| l.set(level));
+    LEVEL.with(|l| l.set(mode));
     let r = node(n, &mut seen) || context(ctx, &mut seen);
-    LEVEL.with(|l| l.set(false));
+    LEVEL.with(|l| l.set(TRACE));
     r
 }
 fn impure_def(d: &'static Def, seen: &mut HashSet<usize>) -> bool {

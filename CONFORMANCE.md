@@ -89,9 +89,9 @@ The two checkers agree on 2281 modules and differ on 716. All 716 fall in two cl
 | Class | Modules | What TLC does |
 |---|---:|---|
 | `constant-false-invariant` | 654 | Refuses an invariant that is a constant-level formula equal to FALSE: error 2230, exit 151. |
-| `constant-property-tlc-rejects` | 62 | Refuses a property it can decide without behaviors: "The property of P is equal to FALSE" (150), or a tautology. |
+| `constant-property-tlc-rejects` | 62 | Refuses a property it can decide without behaviors: "The property of P is equal to FALSE" (exit 151; the class says 150), or a tautology (exit 77). |
 
-everystate instead checks such an invariant or property against the states and reports a violation. Matching TLC here is being worked on.
+everystate at 96f1496 instead checked such an invariant or property against the states and reported a violation. It now decides them before the search as TLC does (SpecProcessor.processConstantDefns): TRUE is not checked, any other value is refused with TLC's message and exit 151, a name inside a property that is FALSE makes the spec "trivially false", and a property quantified over an empty set is a tautology (exit 77). Run again on all 716 modules (the modules printed by `fuzztla print --spec`, `-workers 1 -deadlock`), everystate gives TLC's exit status and first error line on each of them (654 invariants, 62 properties), with one worker and with four; at 96f1496 it did on 3. On all 62 property modules TLC 2026.11.06 gives "The property of P is equal to FALSE" with exit 151; the tautology was checked on small modules of our own (test/regress/cases.mjs, `constant-...`). Left as they are: TLC's warning for an invariant that is TRUE, code 1000 for the refusal in `-tool` output (TLC: 2230), and the place of what a `Print` in such a definition prints, which everystate prints before the `Parsing file` lines and TLC after `Starting...`.
 
 The two crashes:
 - **`Head(<<>>)` that both checkers crash on:** both exit 255. This is TLC's own known defect `tlc-002`.

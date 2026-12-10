@@ -470,6 +470,19 @@ Order in `processConfig` (TI/SpecProcessor.java:782-957): config INVARIANTs firs
 then each PROPERTY in config order. Missing Init/Next => `TLC_CONFIG_MISSING_INIT` /
 `TLC_CONFIG_MISSING_NEXT` (:882-892).
 
+Before that, `processConstantDefns` (:226-388) evaluates every zero-arity definition whose
+`getLevelBound` is 0 (TLCGet, Trace, CounterExample, PickSuccessor, `_TLCState`, `_Counts` count as level
+1 or 2 by their `minLevel`), normalizes the value and puts it in `defns` in place of the definition; an
+exception is swallowed and the definition stays. A body that is a numeral or a string already has a
+tool object (`processConstants`, :2050-2071), so `lookup` returns that value and the definition is not
+replaced. A definition replaced with `<-` stays too; one given a value (`Inv = FALSE`) and a constant
+have their value in `defns`. So a config INVARIANT whose entry is a value: TRUE => warning
+`TLC_INVARIANT_CONSTANT_LEVEL` and not checked, anything else => `TLC_CONFIG_ID_HAS_VALUE` (2230, "The
+invariant of Inv is equal to FALSE", exit 151); the same for PROPERTY ("The property of P is equal to
+FALSE", no warning for TRUE). The definitions are evaluated whether they are used or not, so a `Print` in
+any constant definition prints once at startup (everystate evaluates only the names the configuration
+and its properties reach). Checked with TLC 2026.11.06.
+
 ### 5.1 `processConfigSpec(pred, c, subs, stack)` (:1049-1396)
 
 1. `SubstInNode` => recurse on body with the substitution pushed. `LetInNode` => recurse on body.

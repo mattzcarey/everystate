@@ -346,7 +346,9 @@ everystate [options] SPEC[.tla]
 
 Exit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 150 parse error,
 151 config error. An expression that cannot be evaluated gives TLC's status for it: 75 in most places,
-255 or 14 (`Assert`) where TLC gives those.
+255 or 14 (`Assert`) where TLC gives those. As in TLC, an invariant or property that is constant is
+decided before the search: TRUE is not checked, anything else is a config error (151), and a property
+that holds of every behaviour is refused with 77.
 
 `-coverage N` (TLC: a report every N minutes and at the end) prints TLC's report once, at the end,
 where TLC prints its last one: a line for the initial predicate and one for each action,
@@ -386,7 +388,7 @@ Checked against it:
   result and exact state counts.
 - TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 391 of 414 match.
 - pstack `statechart` corpus: 33 of 33 outputs byte-identical.
-- [FuzzTLA](https://github.com/tlaplus/model-checker-hardening), 3000 random modules run with both checkers: everystate agrees with TLC on 2281 of them. The 716 that differ are all invariants or properties that TLC refuses before checking because they are constant (see CONFORMANCE.md).
+- [FuzzTLA](https://github.com/tlaplus/model-checker-hardening), 3000 random modules run with both checkers: everystate agreed with TLC on 2281 of them. The 716 that differed were all invariants or properties that TLC refuses before checking because they are constant; everystate now refuses them too, with TLC's message and exit status on all 716 (see CONFORMANCE.md).
 
 ## Speed
 

@@ -1339,3 +1339,36 @@ test('-dump projected:VAR: the same file with any number of workers, and the mer
   assert.deepEqual(JSON.parse(one.n), merge('n', t => [t]));
   pfs.rmSync(dir, { recursive: true, force: true });
 });
+
+// FuzzTLA: TLC decides an invariant or a property that is constant before it computes a state, and refuses
+// one that is not TRUE (TLC's words and exit status, in the text and in -json, with any number of workers)
+test('an invariant or a property that is constant is refused before the search', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-constant-'));
+  fs.writeFileSync(path.join(dir, 'K.tla'), "---- MODULE K ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3\nSpec == Init /\\ [][Next]_x\nInv == 1 = 2\nT == TRUE\nRec == [a |-> {2, 1}, b |-> \"x\"]\nProp == T => FALSE\nPart == \\A q \\in {FALSE} : q /\\ <>(x = 1)\nNone == \\A q \\in {} : <>(x = q)\n====\n");
+  const cases: [string, number, string, string][] = [
+    ['INVARIANT T\nINVARIANT Inv', 151, 'The invariant of Inv is equal to FALSE', 'config'],
+    ['INVARIANT Rec', 151, 'The invariant of Rec is equal to [a |-> {1, 2}, b |-> "x"]', 'config'],
+    ['PROPERTY Prop', 151, 'The property of Prop is equal to FALSE', 'config'],
+    ['PROPERTY Part', 151, 'The spec is trivially false because q is false.', 'config'],
+    ['PROPERTY None', 77, 'Temporal formula is a tautology (its negation is unsatisfiable).', 'tautology'],
+  ];
+  for (const [cfg, exit, message, kind] of cases) {
+    fs.writeFileSync(path.join(dir, 'K.cfg'), `SPECIFICATION Spec\n${cfg}\n`);
+    for (const flags of [[], ['-deadlock'], ['-workers', '3']]) {
+      const r = spawnSync(bin, [...flags, 'K.tla'], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, exit, cfg);
+      assert.ok(r.stdout.includes(`\nError: ${message}\n`), r.stdout);
+      assert.doesNotMatch(r.stdout, /Computing initial states/);
+      const j = spawnSync(bin, [...flags, '-json', 'K.tla'], { cwd: dir, encoding: 'utf8' });
+      assert.equal(j.status, exit);
+      assert.deepEqual(JSON.parse(j.stdout), { status: 'setup-error', kind, message });
+    }
+  }
+  // TRUE is not checked
+  fs.writeFileSync(path.join(dir, 'K.cfg'), 'SPECIFICATION Spec\nINVARIANT T\nPROPERTY T\n');
+  const r = spawnSync(bin, ['K.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /\n4 states generated, 3 distinct states found/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

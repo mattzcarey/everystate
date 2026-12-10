@@ -241,6 +241,7 @@ pub(crate) fn exit_of(res: &CheckResult) -> i32 {
     }
     match res.code {
         Some(2111) => 76,
+        Some(2253) => 77,
         // an assumption or postcondition that is false or cannot be evaluated
         Some(2105 | 2404 | 2405 | 2780) => 10,
         // TLC: a temporal counterexample completed during the search ends the run like an invariant violation
@@ -360,6 +361,7 @@ pub fn setup_error_json(e: &Fail) -> (String, i32) {
     let code = match kind {
         "config" | "real" => 151,
         "number" => 255,
+        "tautology" => 77,
         _ => 150,
     };
     (o, code)
@@ -851,6 +853,10 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                 Fail::Tla(t) if t.kind == "config" || t.kind == "number" => {
                     rep.msg(1000, 1, &t.msg);
                     finish(if t.kind == "config" { 151 } else { 255 })
+                }
+                Fail::Tla(t) if t.kind == "tautology" => {
+                    rep.msg(2253, 1, &t.msg);
+                    finish(77)
                 }
                 Fail::Tla(t) => {
                     // a semantic error as SANY prints it: under its heading, after where it is

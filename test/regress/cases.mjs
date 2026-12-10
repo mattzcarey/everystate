@@ -532,4 +532,25 @@ Z == x
 Z3 == LET y == x IN y
 M == INSTANCE UnchangedInner WITH w <- x
 Next == z' = z /\\ ${e}`) })),
+  // invariants and properties that TLC decides before it computes a state (FuzzTLA): a definition that is
+  // constant to TLC has its value; TRUE is not checked, anything else is refused (151). A body that is a
+  // number, a definition that reads TLCGet, one that fails to evaluate, or one replaced by another
+  // definition is checked on the states.
+  ...Object.entries({
+    'invariant-false': ['Inv == 1 = 2', 'INVARIANT Inv'], 'invariant-true': ['Inv == 1 = 1', 'INVARIANT Inv'],
+    'invariant-number': ['Inv == 1 + 1', 'INVARIANT Inv'], 'invariant-numeral': ['Inv == 3', 'INVARIANT Inv'],
+    'invariant-let': ['Inv == LET a == 3 IN a = 4', 'INVARIANT Inv'], 'invariant-fails': ['Inv == CHOOSE n \\in {} : TRUE', 'INVARIANT Inv'],
+    'invariant-unsortable': ['Inv == [i \\in 1..2 |-> {i, "abc"}]', 'INVARIANT Inv'], 'invariant-tlcget': ['Inv == TLCGet("level") < 100', 'INVARIANT Inv'],
+    'invariant-replaced': ['Inv == TRUE\nOther == FALSE', 'CONSTANT Inv <- Other\nINVARIANT Inv'], 'invariant-given-a-value': ['Inv == TRUE', 'CONSTANT Inv = FALSE\nINVARIANT Inv'],
+    'invariant-constant': ['', 'INVARIANT C'], 'invariant-false-after-true': ['T == TRUE\nInv == FALSE', 'INVARIANT T\nINVARIANT Inv'],
+    'invariant-false-and-state': ['S == x < 5\nInv == FALSE', 'INVARIANT S\nINVARIANT Inv'],
+    'property-false': ['P == 1 = 2', 'PROPERTY P'], 'property-true': ['P == TRUE', 'PROPERTY P'],
+    'property-false-conjunct': ['F == FALSE\nP == F /\\ <>(x = 1)', 'PROPERTY P'], 'property-false-literal': ['P == FALSE /\\ <>(x = 1)', 'PROPERTY P'],
+    'property-true-conjunct': ['T == TRUE\nP == T /\\ <>(x = 1)', 'PROPERTY P'], 'property-number-conjunct': ['N == 7\nP == N /\\ <>(x = 1)', 'PROPERTY P'],
+    'property-constant-conjunct': ['P == C /\\ <>(x = 1)', 'PROPERTY P'], 'property-bound-variable': ['P == \\A q \\in {FALSE} : q /\\ <>(x = 1)', 'PROPERTY P'],
+    'property-forall-empty': ['P == \\A q \\in {} : x = q', 'PROPERTY P'], 'property-forall-empty-temporal': ['P == \\A q \\in {} : <>(x = q)', 'PROPERTY P'],
+    'property-forall-state': ['P == \\A q \\in {2, 0} : x # q', 'PROPERTY P'], 'property-implies-tautology': ['F == FALSE\nP == F => <>(x = 1)', 'PROPERTY P'],
+  }).map(([n, [defs, cfg]]) => ({ name: 'constant-' + n, cfg: `SPECIFICATION Spec\nCONSTANT C = FALSE\n${cfg}\n`, tla: m('K', 'Integers, TLC', `CONSTANT C\nVARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3\nSpec == Init /\\ [][Next]_x\n${defs}`) })),
+  // (without a SPECIFICATION: the invariant is refused before TLC looks for the initial predicate)
+  { name: 'constant-invariant-false-without-init', cfg: 'NEXT Next\nINVARIANT Inv\n', tla: m('K', 'Integers', 'VARIABLE x\nNext == x\' = x\nInv == FALSE') },
 ];

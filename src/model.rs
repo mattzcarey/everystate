@@ -234,6 +234,38 @@ struct Builder {
     prop: String,
     next_pred: Option<(N, C, String)>,
     next_subs: Subs,
+    /// what `tlc_value` found for each definition
+    consts: HashMap<usize, Option<Value>>,
+}
+
+/// Is `n` constant to TLC's Spec.getLevelBound: no variable, prime, ENABLED or temporal operator in it or in
+/// the definitions it reaches? (Each definition is followed once. The levels cached on the nodes are not
+/// used: computed from inside a recursive definition, they can be too low for its recursive calls.)
+fn constant_bound(n: N, seen: &mut HashSet<usize>) -> bool {
+    match &n.e {
+        E::Op(K::Prime | K::Unchanged | K::BoxAct | K::AngleAct | K::Cdot | K::Enabled | K::Always | K::Eventually | K::LeadsTo | K::Guarantee | K::Wf | K::Sf, _) | E::TQuant { .. } => return false,
+        E::App { r, .. } => {
+            let d = match r.get() {
+                Res::Decl(d) if d.is_var => return false,
+                Res::Decl(d) => d.subst.get(),
+                Res::Def(d) => Some(d),
+                _ => None,
+            };
+            if let Some(d) = d.map(|d| d.over.get().unwrap_or(d)) {
+                if d.inst.is_some() {
+                    if def_level(d) > 0 {
+                        return false;
+                    }
+                } else if seen.insert(d as *const Def as usize) && d.body.get().is_some_and(|b| !constant_bound(b, seen)) {
+                    return false;
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut ok = true;
+    for_children(n, &mut |c| ok = ok && constant_bound(c, seen));
+    ok
 }
 
 fn is_tla(e: &Fail) -> bool {
@@ -492,6 +524,50 @@ impl Builder {
         Ok(())
     }
 
+    /// The value TLC has for a name before it reads the configuration (SpecProcessor.processConstantDefns):
+    /// a constant's value, a value the configuration gives a definition, and the value of a definition
+    /// without parameters that is constant to TLC (Spec.getLevelBound), evaluated once. None where TLC
+    /// keeps the definition: it has parameters, the configuration replaces it by another one, it reads a
+    /// variable or an operator TLC puts at the level of a state (TLCGet, Trace), it comes from an
+    /// instance, or evaluating it fails (the error then comes when a state is checked). A body that is a
+    /// number or a string TLC has made a value already, which the names of the configuration do not
+    /// look past and a name inside a property does (`literal`).
+    fn tlc_value(&mut self, s: Sym, literal: bool) -> Option<Value> {
+        let d = match s {
+            Sym::Decl(d) if !d.is_var => return d.value.borrow().clone(),
+            Sym::Decl(_) => return None,
+            Sym::Def(d) => d,
+        };
+        if let Some(o) = d.over.get() {
+            return match o.builtin.get().map(|b| &b.f) {
+                Some(BFn::Const(v)) => Some(v.clone()),
+                _ => None,
+            };
+        }
+        if !d.params.is_empty() || d.builtin.get().is_some() || d.inst.is_some() {
+            return None;
+        }
+        let b = d.body.get()?;
+        if !literal && matches!(b.e, E::Num(_) | E::Str(..)) {
+            return None;
+        }
+        let key = d as *const Def as usize;
+        if let Some(v) = self.consts.get(&key) {
+            return v.clone();
+        }
+        let v = if !constant_bound(b, &mut HashSet::new()) || crate::compile::reads_tlc_state(b, &None) {
+            None
+        } else {
+            let ev = self.ev;
+            ev.set_state(&StateData::blank(0), None);
+            ev.init_mode.set(false);
+            // (TLC normalizes the value, which fails for a set of values it cannot compare)
+            ev.eval(b, &None).ok().filter(|v| matches!(v, Value::Bool(_)) || value_word(v).is_ok())
+        };
+        self.consts.insert(key, v.clone());
+        v
+    }
+
     /// The name of a conjunct of a property, or of the body of a quantified one, in TLC's messages: where
     /// it is written. (A conjunct that is the name of a definition is then called by that name.)
     fn part_name(&self, e: N) -> String {
@@ -502,34 +578,54 @@ impl Builder {
         match &e.e {
             E::Let { defs, body } => return self.process_prop(body, &ev.bind_let(defs, ctx), nm),
             E::App { .. } => {
+                let (an, args, r) = app_parts(e).unwrap();
+                // a name TLC has a value for: TRUE says nothing, FALSE makes the specification false, and
+                // anything else is no property (SpecProcessor.processConfigProps)
+                if args.is_empty() && matches!(e.e, E::App { sel: None, .. }) {
+                    let v = match r {
+                        Res::Def(d) if base_of(ctx).is_none() => self.tlc_value(Sym::Def(d), true),
+                        Res::Decl(d) => self.tlc_value(Sym::Decl(d), true),
+                        // (a bound variable of a quantifier; an operator's parameter TLC takes apart)
+                        Res::Local if ev.let_def(ctx, an).is_none() => ev.lookup_value(ctx, an, None).ok().filter(|v| !matches!(v, Value::Thunk(_) | Value::Closure(_) | Value::DefRef(_))),
+                        _ => None,
+                    };
+                    match v {
+                        Some(Value::Bool(true)) => return Ok(()),
+                        Some(Value::Bool(false)) => return config_err(format!("The spec is trivially false because {} is false.", an)),
+                        Some(v) => return config_err(format!("The operator {}, which equals {},\ncannot be used as a property", an, fmt(&v))),
+                        None => {}
+                    }
+                }
                 if let Some((b, c)) = ev.expand_app(e, ctx)? {
-                    let (an, args, r) = app_parts(e).unwrap();
                     let nm2 = if args.is_empty() && !matches!(r, Res::Local) { an.to_string() } else { nm.to_string() };
                     return self.process_prop(b, &c, &nm2);
                 }
             }
             E::Quant { forall: true, bounds, body } => {
-                if self.lvl(e, ctx) == 3 {
-                    let attempt: R<()> = (|| {
-                        let mut ctxs: Vec<C> = vec![];
-                        ev.for_bindings(bounds, ctx, &mut |c| {
-                            ctxs.push(c.clone());
-                            Ok(false)
-                        })?;
+                // TLC takes apart a quantifier whose bounds it can enumerate, whatever its level, and
+                // refuses one over nothing (SpecProcessor.processConfigProps)
+                let mut ctxs: Vec<C> = vec![];
+                let listed = ev.for_bindings(bounds, ctx, &mut |c| {
+                    ctxs.push(c.clone());
+                    Ok(false)
+                });
+                match listed {
+                    Ok(_) if ctxs.is_empty() => return err("tautology", "Temporal formula is a tautology (its negation is unsatisfiable).".into()),
+                    Ok(_) => {
                         // (TLC names a part that has no name of its own by where it is written)
                         let part = self.part_name(body);
                         for c in &ctxs {
                             self.process_prop(body, c, &part)?;
                         }
-                        Ok(())
-                    })();
-                    match attempt {
-                        Ok(()) => return Ok(()),
-                        Err(x) if is_tla(&x) => {}
-                        Err(x) => return Err(x),
+                        return Ok(());
                     }
+                    Err(x) if is_tla(&x) => {}
+                    Err(x) => return Err(x),
                 }
             }
+            // a Boolean written out: TLC's operator TRUE or FALSE, which it has the value of
+            E::Bool(true) => return Ok(()),
+            E::Bool(false) => return config_err("The spec is trivially false because FALSE is false.".into()),
             E::Op(K::And, a) => {
                 for c in a {
                     self.process_prop(c, ctx, &self.part_name(c))?;
@@ -545,6 +641,8 @@ impl Builder {
                 if self.lvl(arg, ctx) < 2 {
                     let nm2 = match app_parts(arg) {
                         Some((an, args, r)) if args.is_empty() && !matches!(r, Res::Local) => an.to_string(),
+                        // (TRUE and FALSE are operators without arguments to TLC)
+                        None if matches!(arg.e, E::Bool(_)) => (if matches!(arg.e, E::Bool(true)) { "TRUE" } else { "FALSE" }).to_string(),
                         _ => nm.to_string(),
                     };
                     self.invariants.push(Pred { name: nm2, e: arg, ctx: ctx.clone() });
@@ -787,7 +885,7 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
         }
     }
 
-    let mut b = Builder { ev, inits: vec![], init_labels: vec![], actions: vec![], invariants: vec![], implied_inits: vec![], implied_actions: vec![], fairness: vec![], live_props: vec![], prop: String::new(), next_pred: None, next_subs: None };
+    let mut b = Builder { ev, inits: vec![], init_labels: vec![], actions: vec![], invariants: vec![], implied_inits: vec![], implied_actions: vec![], fairness: vec![], live_props: vec![], prop: String::new(), next_pred: None, next_subs: None, consts: HashMap::new() };
     let mut constraints = vec![];
     let mut action_constraints = vec![];
     let mut postconditions = vec![];
@@ -802,6 +900,13 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
             if def_level(dd) >= 2 {
                 return config_err(format!("The invariant {} is not a state predicate (it has primed variables or temporal operators).", n));
             }
+        }
+        // TLC decides an invariant it has a value for before it computes a state: TRUE it does not
+        // check, anything else it refuses (SpecProcessor.processConfigInvariants)
+        match b.tlc_value(d, false) {
+            Some(Value::Bool(true)) => continue,
+            Some(v) => return config_err(format!("The invariant of {} is equal to {}", n, fmt(&v))),
+            None => {}
         }
         b.invariants.push(Pred { name: n.clone(), e: mk_app(n, d), ctx: None });
     }
@@ -912,7 +1017,14 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
     // ---- properties ----
     for n in &cfg.properties {
         b.prop = n.to_string();
-        b.process_prop(mk_app(n, get_def(n, "property")?), &None, n)?;
+        let d = get_def(n, "property")?;
+        // as an invariant (SpecProcessor.processConfig)
+        match b.tlc_value(d, false) {
+            Some(Value::Bool(true)) => continue,
+            Some(v) => return config_err(format!("The property of {} is equal to {}", n, fmt(&v))),
+            None => {}
+        }
+        b.process_prop(mk_app(n, d), &None, n)?;
     }
 
     // ---- symmetry ----
