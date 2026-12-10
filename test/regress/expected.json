@@ -3493,5 +3493,55 @@
   "exit": 75,
   "generated": 1,
   "distinct": 1
+ },
+ "function-of-the-state-again": {
+  "exit": 0,
+  "generated": 72,
+  "distinct": 16
+ },
+ "function-of-the-state-again-violated": {
+  "exit": 12,
+  "generated": null,
+  "distinct": null
+ },
+ "function-of-the-state-again-instances": {
+  "exit": 0,
+  "generated": 45,
+  "distinct": 25
+ },
+ "initial-set-of-instances": {
+  "exit": 0,
+  "generated": 17,
+  "distinct": 8
+ },
+ "initial-set-of-let": {
+  "exit": 0,
+  "generated": 48,
+  "distinct": 18
+ },
+ "initial-set-of-let-invariant": {
+  "exit": 12,
+  "generated": null,
+  "distinct": null
+ },
+ "initial-set-of-let-invariant-error": {
+  "exit": 75,
+  "generated": 26,
+  "distinct": 14
+ },
+ "constraint-flat-outside-violated": {
+  "exit": 12,
+  "generated": 8711,
+  "distinct": 4840
+ },
+ "constraint-flat-outside": {
+  "exit": 0,
+  "generated": 9439,
+  "distinct": 4840
+ },
+ "initial-set-of-a-state-definition": {
+  "exit": 0,
+  "generated": 40,
+  "distinct": 20
  }
 }

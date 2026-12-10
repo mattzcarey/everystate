@@ -1212,9 +1212,10 @@ impl<'a> Checker<'a> {
     /// Successors can be kept as rows and looked up before a state is built for them (see `flat`).
     /// (With action properties every step is still looked at, also one to a known state:
     /// `step_holds_ids` on rows of ids, `step_holds` on rows of values.)
-    /// (For the workers of the parallel search, whose flat paths have no constraints.)
+    /// (The workers of the parallel search evaluate the constraints on a successor that may be new, which
+    /// `flat` allows only where they give the same every time.)
     pub(crate) fn is_flat(&self) -> bool {
-        self.flat && self.model.constraints.is_empty()
+        self.flat
     }
     /// EVERYSTATE_EVAL_STATS: what the compiled evaluator and the step cache of this checker did.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -2125,6 +2126,7 @@ impl<'a> Checker<'a> {
         let en = InitEnum { ev, model, nvars, plans: plans.filter(|p| p.has_inits()), leaves, buf: &buf, tally };
         let r = en.go(0, None, each);
         ev.init_mode.set(false);
+        ev.init_sets.borrow_mut().clear();
         r
     }
 
@@ -2350,7 +2352,14 @@ impl<'a> Checker<'a> {
             return Some(self.init_failed(&e, one(-1)));
         }
         if unseen {
-            if let Some((ii, res)) = self.broken_invariant(&s, None) {
+            // (asked by ids, as a new state of the search on ids is: an initial state with the values
+            // of the conjuncts of an invariant that an initial state held for is not evaluated again)
+            let mut ids = vec![];
+            if self.ext.is_none() && !m.invariants.is_empty() {
+                s.with(|v| crate::stepcache::ids_of(&v[..self.nvars], &mut ids));
+                self.invariants_known(None, &ids);
+            }
+            if let Some((ii, res)) = self.broken_invariant(&s, if ids.is_empty() { None } else { Some(&ids) }) {
                 let inv = &m.invariants[ii];
                 match res {
                     // (TLC does not say which invariant: the error, and the state)
@@ -2444,6 +2453,8 @@ impl<'a> Checker<'a> {
             }
             None => &[],
         };
+        // (the actions all run in the state `s`: one number for them, see `compile::FnMemo`)
+        let _run = self.plans.as_ref().filter(|p| p.fn_memo()).map(|_| ev.plan_scope());
         for (ai, a) in actions.iter().enumerate() {
             self.act_now.set(ai as u32);
             if let Some(r) = rows {
@@ -2639,7 +2650,7 @@ impl<'a> Checker<'a> {
     /// reads nothing the step changed, or was found to hold with the values it reads (`StepMemo`).
     /// When not, `invariant_needed` says which invariants have to be evaluated; `invariant_holds` is
     /// to be told of each that was found to hold.
-    pub(crate) fn invariants_known(&self, cur: &[crate::hashcons::Id], row: &[crate::hashcons::Id]) -> bool {
+    pub(crate) fn invariants_known(&self, cur: Option<&[crate::hashcons::Id]>, row: &[crate::hashcons::Id]) -> bool {
         let invs = &self.model.invariants;
         let mut memo = self.inv_memo.borrow_mut();
         if memo.len() != invs.len() {
@@ -2660,7 +2671,7 @@ impl<'a> Checker<'a> {
             // (every conjunct is asked, so that each one that is not known can be noted)
             let mut all = true;
             for m in parts.iter_mut() {
-                all &= m.as_mut().is_some_and(|m| m.known_after(Some(cur), row));
+                all &= m.as_mut().is_some_and(|m| m.known_after(cur, row));
             }
             need.push(!all);
         }
@@ -3184,7 +3195,7 @@ impl<'a> Checker<'a> {
                     keyed = !m.invariants.is_empty() && r.interned(i, nv, &mut key_row);
                     let ids = if keyed { &key_row } else { row };
                     // (with debug assertions an invariant known to hold is evaluated all the same)
-                    let quiet = m.invariants.is_empty() || self.invariants_known(&cur_ids, ids) && !cfg!(debug_assertions);
+                    let quiet = m.invariants.is_empty() || self.invariants_known(Some(&cur_ids), ids) && !cfg!(debug_assertions);
                     // (a constraint is evaluated below, on the state built)
                     let quiet = quiet && m.constraints.is_empty();
                     match row_fps[i] {

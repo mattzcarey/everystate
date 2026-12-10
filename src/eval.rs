@@ -775,6 +775,10 @@ pub struct Evaluator {
     /// `with_pair`): (id of `cur`, address of `nxt`, a number unique to this evaluation; 0 when none).
     pair: Cell<(u64, usize, u64)>,
     pair_seq: Cell<u64>,
+    /// a number for each run of a compiled plan, in which its state does not change (`compile::FnMemo`);
+    /// `plan_seq` the last one given. (Only in plans that have one: `Plans::fn_memo`.)
+    pub plan_run: Cell<u64>,
+    plan_seq: Cell<u64>,
     /// lazy filtered sets made so far whose predicate reads the state (see `settle`)
     pub lazy_made: Cell<u64>,
     /// the argument of the last `TLCDefer` evaluated, not yet run (simulate.rs)
@@ -790,6 +794,9 @@ pub struct Evaluator {
     pub tlc_cache: RefCell<HashMap<(usize, String), Value>>,
     /// TLCCache: by occurrence, the level SANY gives the expression and whether it may have an effect
     pub tlc_cache_kind: RefCell<HashMap<usize, (i8, bool)>>,
+    /// the sets of `x \in S` in the initial predicate that are the same wherever they are met
+    /// (`init_set`), by occurrence; None for one that is not
+    pub init_sets: RefCell<HashMap<usize, Option<Rc<SetV>>>>,
     pub host: RefCell<crate::host::HostRef>,
     /// while set, `eval` records the chain of expressions being evaluated (for TLC's message 2103)
     pub tracing: Cell<bool>,
@@ -845,6 +852,8 @@ impl Evaluator {
             st_touch: Cell::new(0),
             pair: Cell::new((0, 0, 0)),
             pair_seq: Cell::new(0),
+            plan_run: Cell::new(0),
+            plan_seq: Cell::new(0),
             lazy_made: Cell::new(0),
             deferred: RefCell::new(None),
             pr_touch: Cell::new(0),
@@ -857,6 +866,7 @@ impl Evaluator {
             registers: RefCell::new(HashMap::new()),
             tlc_cache: RefCell::new(HashMap::new()),
             tlc_cache_kind: RefCell::new(HashMap::new()),
+            init_sets: RefCell::new(HashMap::new()),
             host: RefCell::new(Rc::new(crate::host::NullHost)),
             tracing: Cell::new(false),
             trace_stack: RefCell::new(Vec::new()),
@@ -1848,6 +1858,34 @@ impl Evaluator {
             Value::Bool(b) => Ok(b),
             v => self.fail(format!("Attempted to evaluate an expression as a boolean, but it was the non-boolean value:\n{}", fmt(&v)), n),
         }
+    }
+    /// A new number in `plan_run` while the guard lives, and the one before back after it: a plan run
+    /// inside another one (through the tree-walker), in another state, leaves the outer one's values be.
+    pub fn plan_scope(&self) -> PlanRun<'_> {
+        self.plan_seq.set(self.plan_seq.get() + 1);
+        PlanRun(self, self.plan_run.replace(self.plan_seq.get()))
+    }
+    /// `eval_set` of the set of an `x \in S` that assigns `x` while the initial states are enumerated:
+    /// a set that is the same wherever it is met (`const_expr`) is evaluated once, so that it is not
+    /// built again for every value of the variables enumerated before it, and the states made from it
+    /// share its elements, which the search then interns once (`hashcons`).
+    /// (Not inside an instance, where a constant stands for what the instance substitutes for it.)
+    fn init_set(&self, n: N, ctx: &C) -> R<Rc<SetV>> {
+        if !self.init_mode.get() || base_of(ctx).is_some() {
+            return self.eval_set(n, ctx);
+        }
+        let key = n as *const Node as usize;
+        if let Some(c) = self.init_sets.borrow().get(&key) {
+            if let Some(s) = c {
+                return Ok(s.clone());
+            }
+        }
+        let s = self.eval_set(n, ctx)?;
+        let mut m = self.init_sets.borrow_mut();
+        if !m.contains_key(&key) {
+            m.insert(key, const_expr(n).then(|| s.clone()));
+        }
+        Ok(s)
     }
     pub fn eval_set(&self, n: N, ctx: &C) -> R<Rc<SetV>> {
         match self.eval(n, ctx)? {
@@ -3516,7 +3554,7 @@ impl Evaluator {
                         let arr = self.target_state();
                         let tgt = tgt as usize;
                         if arr.is_undef(tgt) {
-                            let s = self.eval_set(&a[1], ctx)?;
+                            let s = self.init_set(&a[1], ctx)?;
                             if self.generating() {
                                 return self.gen_assign(&arr, tgt, &s, k);
                             }
@@ -3978,5 +4016,41 @@ impl Evaluator {
         x ^= x >> 27;
         self.rng.set(x);
         (x.wrapping_mul(0x2545F4914F6CDD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// The guard of `Evaluator::plan_scope`.
+pub struct PlanRun<'a>(&'a Evaluator, u64);
+impl Drop for PlanRun<'_> {
+    fn drop(&mut self) {
+        self.0.plan_run.set(self.1);
+    }
+}
+
+/// Is `n` the same value wherever and whenever it is evaluated: no state, no name bound around it,
+/// nothing but constants, definitions without parameters of constant level (which are evaluated once
+/// anyway) and operators of the standard modules that are functions of their arguments (as
+/// `modules::let_free` allows)?
+fn const_expr(n: N) -> bool {
+    match &n.e {
+        E::Num(_) | E::Str(..) | E::Bool(_) => true,
+        E::Op(_, a) => a.iter().all(const_expr),
+        E::App { args, r, .. } => {
+            args.iter().all(const_expr)
+                && match r.get() {
+                    Res::Decl(dc) => !dc.is_var && dc.subst.get().is_none() && dc.arity == 0,
+                    Res::Def(x) => {
+                        let x = x.resolved();
+                        x.inst.is_none()
+                            && if x.builtin.get().is_some() {
+                                matches!(&*x.module.to_string(), "Naturals" | "Integers" | "Reals" | "Sequences" | "FiniteSets" | "Bags")
+                            } else {
+                                x.params.is_empty() && crate::modules::def_level(x) == 0
+                            }
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
     }
 }

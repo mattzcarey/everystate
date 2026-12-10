@@ -407,6 +407,16 @@ keeps the values it gave by the values of those names (`memo_keys`, `memo_let`):
 lazy), at most 4096 per definition, and a definition that finds fewer than half of its first 1024
 evaluations stops looking. The values do not depend on the state, so they are kept from state to
 state. GameOfLife's `score(p)` is evaluated with 31% fewer instructions.
+A function of the state that is applied point by point (`FnPt`), `sc[<<x, y>> \in ..] == .. grid[<<x, y>>] ..`,
+gives the same value for the same argument as long as the state does not change, and it does not in
+one run of a plan, nor while the actions run in one state (`Evaluator::plan_scope`: a number per state
+in `Checker::successors_with`, per run of any other plan, and the outer number back after a run inside
+it; only in plans that have such a function, as it costs a search of many short runs 1%). So such a
+definition that reads no next state and gives the same every time keeps the values it gave by argument
+for the run (`FnMemo`), on the same terms as `memo_let`, and the uses in one run share one `LazyFcn`.
+Not while the step cache records what is read (a value found reads nothing), nor while the initial
+states are built in a state that changes in place. GameOfLife (65,536 states):
+20.6 to 12.0 billion instructions with one worker.
 
 A compiled field read `r.f` remembers where `f` was in the record it read last and looks there first; the
 names are scanned only when a record with other fields comes by. (A binary search over the sorted names
@@ -450,6 +460,11 @@ once every variable has a value, which the tree-walker would only evaluate as a 
 by a plan compiled for that node (`InitPlans::run_init`; only in no context): in `Init == TypeOK /\ IInv`,
 `IInv` in each of the candidates `TypeOK` makes. A plan that fails leaves the part to the tree-walker,
 as for an invariant, and a false part is counted for `-coverage` as the tree-walker counts it.
+The set of an `x \in S` that assigns `x` is evaluated once per enumeration when it is the same wherever
+it is met (`Evaluator::init_set`, `const_expr`: literals, constants, definitions of constant level without
+parameters and operators of the standard modules, outside an instance), not again for every value of the
+variables before it, and the states made from it share its elements. Bakery (655,200 initial states):
+7% fewer instructions.
 
 **3. The step cache (`stepcache.rs`, recorded and consulted in `compile.rs`; on by default, native only).**
 A *unit* is what is left of a compiled action below its top-level disjunctions, existential quantifiers
@@ -507,8 +522,11 @@ place that chooses between compiled plan and tree-walker. A CONSTRAINT keeps the
 gives the same every time in the same state (`compile::same_again_in`): a state outside it never goes
 into the fingerprint set, so a successor found there is inside it and is dropped as any state seen
 before, and one that may be new is built and has the constraints evaluated before it is stored, as
-on the other path. (The workers of the parallel search take the other path under a constraint:
-`is_flat`.) MCLamportMutex, whose CONSTRAINT bounds the clocks, takes 11% fewer instructions with
+on the other path. The workers of the parallel search do the same (`par::in_model`, in `expand` and
+`expand_ids`): a successor not in the fingerprint set is built and has the constraints evaluated before
+it is claimed, and one outside them is never a candidate and has its invariants evaluated wherever it
+is met, as the sequential search evaluates them. Queue (44,044 states, four workers): 17% fewer
+instructions. MCLamportMutex, whose CONSTRAINT bounds the clocks, takes 11% fewer instructions with
 one worker so (maxClock = 4), and 107 instead of 125 MB.
 
 With one worker the flat case runs on ids (`idmode`): states are rows of ids (`IdStore`) and successors
@@ -568,7 +586,10 @@ When every conjunct of every invariant is known, the new state takes the path of
 looks at: no values are built for it. Otherwise the invariants with a conjunct that is not known
 are evaluated whole, as before, by the code that reports a violation (`Checker::broken_invariant`),
 and the conjuncts are noted when they hold. A conjunct whose reads cannot be told, or that may not give the same every time,
-keeps its invariant evaluated on every new state. Initial states are evaluated.
+keeps its invariant evaluated on every new state. An initial state of the sequential enumeration is asked about by
+its ids too (with no state before it), as a new state of the search on ids is (`Checker::init_state`; the
+workers' `par::expand_init` evaluates them): Bakery, whose invariants hold in all of its 655,200 initial
+states, takes 9% fewer instructions with one worker.
 A conjunct `x \in SUBSET S` or `x \subseteq S`, with `x` a variable and `S` a set that reads no
 variable (`msgs \in SUBSET Message`), is remembered by element instead (`StepMemo::each`): a set of
 messages sent so far has a new id in nearly every state, its elements do not. It is known in a state

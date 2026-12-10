@@ -461,6 +461,10 @@ Prop == ${p}`) })),
   // counts, and the behaviour to a violation inside the constraint
   { name: 'constraint-flat', file: 'FlatCon.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Con\nINVARIANT Inv\n' },
   { name: 'constraint-flat-violated', file: 'FlatCon.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Con\nINVARIANT Inv2\n' },
+  // the same with workers, which take their flat path under such a constraint: a state outside it is never
+  // a candidate, and has its invariants evaluated (here one fails only there, after many states)
+  { name: 'constraint-flat-outside-violated', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'constraint-flat-outside', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
   // f[a, b] and f[<<a, b>>] of functions over tuples of numbers, and of a pair outside the domain
   { name: 'tuple-application', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   { name: 'tuple-application-outside', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out\nCHECK_DEADLOCK FALSE\n' },
@@ -468,6 +472,20 @@ Prop == ${p}`) })),
   // LET definitions that are functions of a parameter or a bound variable, met again with the same values
   { name: 'let-of-bound-names', file: 'LetMemo.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\n' },
   { name: 'let-of-bound-names-violated', file: 'LetMemo.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv2\n' },
+  // a function of the state applied many times in one state, kept for the state it was found in: also
+  // while the initial states are built, in an action that reads the next state, and in two instances
+  { name: 'function-of-the-state-again', file: 'FnMemo.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\n' },
+  { name: 'function-of-the-state-again-violated', file: 'FnMemo.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv2\n' },
+  { name: 'function-of-the-state-again-instances', file: 'FnMemoInst.tla', cfg: INV, also: ['FnMemoInner.tla'] },
+  // x \in S in the initial predicate with an S that is the same everywhere, and with one that is not;
+  // invariants of initial states asked conjunct by conjunct
+  { name: 'initial-set-of-instances', file: 'InitSetInst.tla', cfg: 'INIT Init\nNEXT Next\n', also: ['InitSetInner.tla'] },
+  { name: 'initial-set-of-let', file: 'InitSetLet.tla', cfg: 'CONSTANT N = 2\nINIT Init\nNEXT Next\n' },
+  { name: 'initial-set-of-let-invariant', file: 'InitSetLet.tla', cfg: 'CONSTANT N = 2\nINIT Init\nNEXT Next\nINVARIANT Inv\n' },
+  { name: 'initial-set-of-let-invariant-error', file: 'InitSetLet.tla', cfg: 'CONSTANT N = 2\nINIT Init\nNEXT Next\nINVARIANT Inv2\n' },
+  // (definitions that read a variable assigned before them: not the same everywhere)
+  { name: 'initial-set-of-a-state-definition', cfg: 'INIT Init\nNEXT Next\n',
+    tla: `---- MODULE InitSetVar ----\nEXTENDS Naturals\nVARIABLES x, y, z\nUpto == 0..x\nPairs == {<<x, i>> : i \\in 0..1}\nInit == x \\in 0..3 /\\ y \\in Upto /\\ z \\in Pairs\nNext == UNCHANGED <<x, y, z>>\n====\n` },
   // <<A>>_v in a temporal property (FuzzTLA AngleStutter): TLC evaluates v first and A only on a step that
   // changes v, on every step it finds
   ...Object.entries({

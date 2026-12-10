@@ -526,6 +526,33 @@ fn memo_value(v: &Value, depth: u32) -> bool {
         _ => false,
     }
 }
+/// `memo_value` of an argument, without a call for the usual ones: a scalar, or a tuple of scalars.
+#[inline(always)]
+fn memo_arg(v: &Value) -> bool {
+    match v {
+        Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Model(_) => true,
+        Value::Tuple(t) if t.iter().all(|x| matches!(x, Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Model(_))) => true,
+        _ => memo_value(v, 0),
+    }
+}
+/// Two `memo_arg`s are equal: a tuple of numbers or strings is compared here, anything else by `val_eq`.
+#[inline]
+fn same_arg(a: &Value, b: &Value) -> bool {
+    if let (Value::Tuple(x), Value::Tuple(y)) = (a, b) {
+        if x.len() == y.len() {
+            let mut eq = true;
+            for (x, y) in x.iter().zip(y.iter()) {
+                match (x, y) {
+                    (Value::Int(x), Value::Int(y)) => eq &= x == y,
+                    (Value::Str(x), Value::Str(y)) => eq &= x == y,
+                    _ => return matches!(val_eq(a, b), Ok(true)),
+                }
+            }
+            return eq;
+        }
+    }
+    matches!(val_eq(a, b), Ok(true))
+}
 /// `body` with a `LetMemo` over the values of `keys`.
 fn memo_let(body: CE, keys: Vec<CE>) -> CE {
     let memo = LetMemo { map: RefCell::new(Default::default()), asked: Cell::new(0), found: Cell::new(0), off: Cell::new(false) };
@@ -656,6 +683,24 @@ struct FnPt {
     body: OnceCell<CE>,
     nslots: Cell<usize>,
     pool: RefCell<Vec<StateRef>>,
+    /// the values found in this evaluation, for a function that gives the same value again
+    memo: Option<FnMemo>,
+}
+thread_local! {
+    /// the `FnMemo`s made on this thread so far (`compile` tells from it whether its plans made one)
+    static FN_MEMOS: Cell<u64> = const { Cell::new(0) };
+}
+/// The values a `FnPt` was found to have in one evaluation of a plan (`Evaluator::plan_run`), whose
+/// state does not change while it runs, by the argument (a `memo_value`). A function of the state such
+/// as `sc[<<x, y>> \in ..] == .. grid[<<x, y>>] ..` is otherwise evaluated again at every application
+/// (GameOfLife: 128 applications at 36 arguments per state). A site where fewer than half of the
+/// applications are found stops looking, as a `LetMemo`.
+struct FnMemo {
+    run: Cell<u64>,
+    map: RefCell<std::collections::HashMap<u64, (Value, Value), crate::codec::FxBuild>>,
+    asked: Cell<u32>,
+    found: Cell<u32>,
+    off: Cell<bool>,
 }
 enum Pat {
     Names(Vec<usize>),
@@ -1732,7 +1777,29 @@ impl Comp {
                     }));
                 }
                 self.fn_pt(body);
-                Some(Box::new(move |_| Ok(Value::LazyFcn(LazyFcn::new(body, None)))))
+                let id = body as *const Node as usize;
+                if !self.fnpts.borrow().get(&id).is_some_and(|p| p.memo.is_some()) {
+                    return Some(Box::new(move |_| Ok(Value::LazyFcn(LazyFcn::new(body, None)))));
+                }
+                // one function for the run of the plan, whose state does not change (`FnMemo`), so that its
+                // domain is evaluated once: not while the step cache records what is read, nor while the
+                // initial states are built in a state that changes in place
+                let last: RefCell<(u64, Option<Rc<LazyFcn>>)> = RefCell::new((0, None));
+                Some(Box::new(move |cx| {
+                    if cx.rec_on.get() || cx.ev.init_mode.get() {
+                        return Ok(Value::LazyFcn(LazyFcn::new(body, None)));
+                    }
+                    let run = cx.ev.plan_run.get();
+                    let mut l = last.borrow_mut();
+                    match &l.1 {
+                        Some(f) if l.0 == run => Ok(Value::LazyFcn(f.clone())),
+                        _ => {
+                            let f = LazyFcn::new(body, None);
+                            *l = (run, Some(f.clone()));
+                            Ok(Value::LazyFcn(f))
+                        }
+                    }
+                }))
             }
             _ => None,
         }
@@ -1750,7 +1817,13 @@ impl Comp {
         if is_rec.get() || self.fnpts.borrow().contains_key(&id) || bounds.iter().any(|b| b.set.is_none() || (b.names.is_none() && b.tuple.is_none())) {
             return;
         }
-        let pt = Rc::new(FnPt { sets: OnceCell::new(), pats: OnceCell::new(), body: OnceCell::new(), nslots: Cell::new(0), pool: RefCell::new(vec![]) });
+        // (a value kept may be given again only where evaluating it again gives the same and does nothing,
+        // and reads nothing of the next state, which changes while an action is evaluated)
+        let memo = (crate::modules::level_of(fd) <= 1 && same_again(fd)).then(|| FnMemo { run: Cell::new(0), map: RefCell::new(Default::default()), asked: Cell::new(0), found: Cell::new(0), off: Cell::new(false) });
+        if memo.is_some() {
+            FN_MEMOS.with(|m| m.set(m.get() + 1));
+        }
+        let pt = Rc::new(FnPt { sets: OnceCell::new(), pats: OnceCell::new(), body: OnceCell::new(), nslots: Cell::new(0), pool: RefCell::new(vec![]), memo });
         // (noted before its parts are compiled: they may apply the function again, through another one)
         self.fnpts.borrow_mut().insert(id, pt.clone());
         let saved = self.enter_fn();
@@ -2472,7 +2545,15 @@ impl Comp {
                         // (applied where the state has it: a function of the state is a plain value, which
                         // applying does not evaluate anything in)
                         let v = cx.cur.with(|vs| match vs.get(idx) {
-                            Some(fv @ (Value::Tuple(_) | Value::Record(_) | Value::Fcn(_))) => cx.ev.apply_fcn(fv, &arg, Some(n)),
+                            // (a tuple of numbers, `grid[p]`: searched for as in `f[a, b]`)
+                            Some(fv @ Value::Fcn(_)) => match &arg {
+                                Value::Tuple(t) if (2..=4).contains(&t.len()) => match apply_ints(fv, t) {
+                                    Some(v) => Ok(v),
+                                    None => cx.ev.apply_fcn(fv, &arg, Some(n)),
+                                },
+                                _ => cx.ev.apply_fcn(fv, &arg, Some(n)),
+                            },
+                            Some(fv @ (Value::Tuple(_) | Value::Record(_))) => cx.ev.apply_fcn(fv, &arg, Some(n)),
                             _ => cx.ev.apply_fcn(&cx.cur.get(idx), &arg, Some(n)),
                         })?;
                         if cx.rec_on.get() {
@@ -2495,7 +2576,11 @@ impl Comp {
                         }
                         Value::Tuple(TupleV::rc(t))
                     };
-                    let v = cx.ev.apply_fcn(&fv, &arg, Some(n))?;
+                    let v = match (&fv, &arg) {
+                        // (a number in the domain of a tuple, `pc[i]`: as `apply_fcn` takes it, without the call)
+                        (Value::Tuple(t), Value::Int(i)) if *i >= 1 && *i as usize <= t.len() => t[*i as usize - 1].clone(),
+                        _ => cx.ev.apply_fcn(&fv, &arg, Some(n))?,
+                    };
                     if let Value::LazyFcn(lf) = &v {
                         return lf.force(cx.ev);
                     }
@@ -4293,6 +4378,31 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
         cx.fallbacks.set(cx.fallbacks.get() + 1);
         return lf.apply(cx.ev, arg, false);
     };
+    // (not while the step cache records what is read, which a value found would not read; nor while
+    // the initial states are built in a state that changes in place)
+    let memo = match &pt.memo {
+        Some(m) if !m.off.get() && !cx.rec_on.get() && !cx.ev.init_mode.get() && memo_arg(arg) => value_word(arg).ok().map(|w| (m, w)),
+        _ => None,
+    };
+    if let Some((m, w)) = memo {
+        let run = cx.ev.plan_run.get();
+        if m.run.get() != run {
+            m.run.set(run);
+            m.map.borrow_mut().clear();
+        }
+        let asked = m.asked.get() + 1;
+        m.asked.set(asked);
+        if let Some((a, v)) = m.map.borrow().get(&w) {
+            if same_arg(a, arg) {
+                m.found.set(m.found.get() + 1);
+                return Ok(v.clone());
+            }
+        }
+        if asked == LetMemo::WINDOW && m.found.get() < LetMemo::WINDOW / 2 {
+            m.off.set(true);
+            m.map.borrow_mut().clear();
+        }
+    }
     check_stack()?;
     let frame = pt.pool.borrow_mut().pop().unwrap_or_else(|| StateData::blank(pt.nslots.get().max(1)));
     let cx2 = Cx { f: &frame, call: None, ..*cx };
@@ -4348,6 +4458,11 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
         frame.clear(i);
     }
     pt.pool.borrow_mut().push(frame);
+    if let Some((m, w)) = memo {
+        if !m.off.get() && m.map.borrow().len() < LetMemo::ROOM && memo_value(&v, 0) {
+            m.map.borrow_mut().entry(w).or_insert_with(|| (arg.clone(), v.clone()));
+        }
+    }
     Ok(v)
 }
 
@@ -4434,6 +4549,9 @@ pub struct Plans {
     pub invariants: Vec<Option<PredPlan>>,
     /// the state constraints (CONSTRAINT), compiled as the invariants are
     pub constraints: Vec<Option<PredPlan>>,
+    /// some function of the state keeps its values for a run of a plan (`FnMemo`): only then does a run
+    /// take a number of its own (`Evaluator::plan_scope`), which costs a search of many short runs 1%
+    fn_memo: bool,
     /// parts of the initial predicate
     pub inits: Rc<InitPlans>,
     pub n: Counters,
@@ -4451,6 +4569,7 @@ pub struct Plans {
 /// running them needs, so that the enumeration can hold them while the checker it calls changes
 /// (`Checker::compute_init`); behind an `Rc` in the checker, `Plans` would cost the search a load.
 pub struct InitPlans {
+    fn_memo: bool,
     list: Vec<(usize, PredPlan)>,
     pub n: Counters,
     blank: StateRef,
@@ -4515,6 +4634,7 @@ pub fn enabled() -> bool {
 /// `cache`: with the step cache, unless the environment turns it off (`cache_enabled`).
 pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     let cache_on = cache && cache_enabled();
+    let memos0 = FN_MEMOS.with(|m| m.get());
     let mut plan_id: u32 = 0;
     let mut units = vec![];
     let mut actions = vec![];
@@ -4605,11 +4725,14 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
             inits.push((e as *const Node as usize, plan));
         }
     }
+    // (every plan is compiled by now: a `FnMemo` is made only while compiling)
+    let fn_memo = FN_MEMOS.with(|m| m.get()) != memos0;
     Plans {
         actions,
         invariants,
         constraints,
-        inits: Rc::new(InitPlans { list: inits, n: Counters::default(), blank: StateData::blank(model.vars.len()), rec_on: Cell::new(false), rec: RefCell::new(Rec::default()), meas: Meas::new() }),
+        fn_memo,
+        inits: Rc::new(InitPlans { fn_memo, list: inits, n: Counters::default(), blank: StateData::blank(model.vars.len()), rec_on: Cell::new(false), rec: RefCell::new(Rec::default()), meas: Meas::new() }),
         n: Counters::default(),
         blank: StateData::blank(model.vars.len()),
         cache: if with_cache { Some(RefCell::new(Table::new(cache_budget()))) } else { None },
@@ -4647,6 +4770,7 @@ impl InitPlans {
         if p.use_.off.get() {
             return None;
         }
+        let _run = self.fn_memo.then(|| ev.plan_scope());
         let cx = Cx { ev, f: &p.frame, cur: s, nxt: &self.blank, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: false, meas: &self.meas, cur_ids: &[], out: None, vals: None, fpx: None, call: None };
         pred_value(p, &cx, &self.n)
     }
@@ -4688,6 +4812,7 @@ impl Plans {
     pub fn build_recipe(&self, ev: &Evaluator, r: &sc_::Recipe, cur: &[crate::hashcons::Id], nv: usize, row: &mut Vec<crate::hashcons::Id>) -> bool {
         let Some(t) = &self.cache else { return false };
         let t = t.borrow();
+        let _run = self.fn_memo.then(|| ev.plan_scope());
         let cx = Cx { ev, f: &self.blank, cur: &self.blank, nxt: &self.blank, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: self.cache_always, meas: &self.meas, cur_ids: cur, out: None, vals: None, fpx: None, call: None };
         row.clear();
         row.extend_from_slice(&cur[..nv]);
@@ -4743,8 +4868,27 @@ impl Plans {
         self.run_pred_on(p, ev, s, nv)
     }
     fn run_pred_on(&self, p: &PredPlan, ev: &Evaluator, s: &StateData, nv: usize) -> Option<bool> {
+        if self.fn_memo {
+            return self.run_pred_scoped(p, ev, s, nv);
+        }
+        self.run_pred_in(p, ev, s, nv)
+    }
+    #[cold]
+    #[inline(never)]
+    fn run_pred_scoped(&self, p: &PredPlan, ev: &Evaluator, s: &StateData, nv: usize) -> Option<bool> {
+        let _run = ev.plan_scope();
+        self.run_pred_in(p, ev, s, nv)
+    }
+    #[inline(always)]
+    fn run_pred_in(&self, p: &PredPlan, ev: &Evaluator, s: &StateData, nv: usize) -> Option<bool> {
         let cx = Cx { ev, f: &p.frame, cur: s, nxt: &self.blank, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: self.cache_always, meas: &self.meas, cur_ids: &[], out: None, vals: None, fpx: None, call: None };
         pred_value(p, &cx, &self.n)
+    }
+    /// Some function of the state keeps its values for a run (`FnMemo`): a caller that runs actions
+    /// (`run_action`, `run_skel`) gives each state they run in a number of its own (`Evaluator::plan_scope`).
+    #[inline]
+    pub fn fn_memo(&self) -> bool {
+        self.fn_memo
     }
     /// Whether the step cache is on (it needs the ids of the current state).
     #[inline]

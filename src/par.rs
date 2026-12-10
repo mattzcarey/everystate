@@ -839,7 +839,8 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
     if ck.is_flat() && !flags.record {
         // As the sequential loop in flat mode: the successors are rows of a buffer, their fingerprints
         // are the parent's with the changed variables replaced, and a state is built (for the
-        // invariants) only for a successor that may be new. There are no constraints in this mode.
+        // invariants and the constraints) only for a successor that may be new. (A state outside the
+        // constraints is never in the set: `in_model`.)
         let nv = ck.model.vars.len();
         if !scratch.cur.is_empty() {
             return expand_ids(ck, s, sb, lvl, fps, local, firsts, numbers, de, out, flags, scratch);
@@ -861,7 +862,27 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
                 Ok(fp) => fp,
                 Err(_) => return Some(Event::Check),
             };
-            let candidate = fps.get(fp).is_none() && local.put(fp, 0).is_none();
+            let mut candidate = fps.get(fp).is_none();
+            let mut t = None;
+            if candidate && !m.constraints.is_empty() {
+                // (a state outside the constraints has its invariants evaluated wherever it is met, as in
+                // the sequential search, and is never a candidate)
+                let u = StateData::new(row.to_vec());
+                match in_model(ck, &u) {
+                    Some(true) => t = Some(u),
+                    Some(false) => {
+                        if !m.invariants.is_empty() && ck.broken_invariant(&u, None).is_some() {
+                            return Some(Event::Check);
+                        }
+                        candidate = false;
+                    }
+                    None => return Some(Event::Check),
+                }
+            }
+            candidate = candidate && local.put(fp, 0).is_none();
+            if candidate && t.is_none() && !m.invariants.is_empty() {
+                t = Some(StateData::new(row.to_vec()));
+            }
             if candidate {
                 let mark = out.bytes.len();
                 if !ser_row(row, s, sb, &scratch.spans, &mut out.bytes, &mut scratch.tmp) {
@@ -871,9 +892,8 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
                     out.by_group[FpSet::segment(fp) % CLAIM_GROUPS].push((fp, out.ent.len() as u32));
                 }
                 out.ent.push(Ent { fp, act: acts[i], kind: CAND, len: (out.bytes.len() - mark) as u32 });
-                if !m.invariants.is_empty() {
-                    let t = StateData::new(row.to_vec());
-                    if ck.broken_invariant(&t, None).is_some() {
+                if let Some(t) = t.as_ref().filter(|_| !m.invariants.is_empty()) {
+                    if ck.broken_invariant(t, None).is_some() {
                         return Some(Event::Check);
                     }
                 }
@@ -1081,6 +1101,32 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         if fps.get(fp).is_some() {
             continue;
         }
+        // (a state outside the constraints has its invariants evaluated wherever it is met, as in the
+        // sequential search, and is never a candidate)
+        let mut built = None;
+        if !m.constraints.is_empty() {
+            let row: &[crate::hashcons::Id] = match rows.row(i, nv) {
+                Some(row) => row,
+                None => {
+                    let rc = rows.meta.recipe_of(i).expect("a successor without a row is a recipe");
+                    if !ck.build_recipe(rc, cur, &mut scratch.recipe_row) {
+                        return Some(Event::Check);
+                    }
+                    &scratch.recipe_row
+                }
+            };
+            let t = StateData::new(row.iter().map(|&x| rows.value(x)).collect());
+            match in_model(ck, &t) {
+                Some(true) => built = Some(t),
+                Some(false) => {
+                    if !m.invariants.is_empty() && ck.broken_invariant(&t, None).is_some() {
+                        return Some(Event::Check);
+                    }
+                    continue;
+                }
+                None => return Some(Event::Check),
+            }
+        }
         let first = match firsts {
             // (position: the state in the level, then the successor; past 2^24 successors, every one is a candidate)
             Some((f, at)) if i < 1 << 24 => f.first(fp, at << 24 | i as u64),
@@ -1142,12 +1188,12 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         // (asked by ids, for which the values of the candidate are interned while that pays: `Keying`)
         let keyed = !m.invariants.is_empty() && scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row);
         let ids = if keyed { &scratch.key_row } else { row };
-        let known = m.invariants.is_empty() || ck.invariants_known(cur, ids);
+        let known = m.invariants.is_empty() || ck.invariants_known(Some(cur), ids);
         if keyed {
             scratch.keying.note(ck.interning_paid(row));
         }
         if !known || cfg!(debug_assertions) && !m.invariants.is_empty() {
-            let t = StateData::new(row.iter().map(|&x| rows.value(x)).collect());
+            let t = built.unwrap_or_else(|| StateData::new(row.iter().map(|&x| rows.value(x)).collect()));
             if ck.broken_invariant(&t, Some(ids)).is_some() {
                 return Some(Event::Check);
             }
@@ -1163,6 +1209,20 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         out.cover(rows.meta.found.iter().map(|f| f.act));
     }
     None
+}
+
+/// Whether a successor that may be new satisfies the constraints (which give the same every time in
+/// the same state, see `Checker::is_flat`); None when one cannot be evaluated, which the sequential
+/// search reports.
+fn in_model(ck: &Checker, t: &StateRef) -> Option<bool> {
+    for c in 0..ck.model.constraints.len() {
+        match ck.eval_constraint(c, t) {
+            Ok(true) => {}
+            Ok(false) => return Some(false),
+            Err(_) => return None,
+        }
+    }
+    Some(true)
 }
 
 /// The same for a candidate initial state: constraints, fingerprint, invariants and implied initial
