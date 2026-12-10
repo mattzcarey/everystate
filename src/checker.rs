@@ -915,6 +915,8 @@ pub struct Checker<'a> {
     /// last asked about (`invariants_known`).
     inv_memo: std::cell::RefCell<Vec<Vec<Option<crate::stepmemo::StepMemo>>>>,
     inv_need: std::cell::RefCell<Vec<bool>>,
+    /// the address of each conjunct of `inv_memo` in no context, else 0
+    inv_nodes: std::cell::RefCell<Vec<Vec<usize>>>,
     /// `lean`: the fingerprint of every state, by which `rebuild_trace` knows a state again. (The
     /// fingerprint set then holds no ids: see `FpSet`.)
     pub(crate) fp_of: Vec<u64>,
@@ -1026,6 +1028,7 @@ impl<'a> Checker<'a> {
             step_memo: Default::default(),
             inv_memo: Default::default(),
             inv_need: Default::default(),
+            inv_nodes: Default::default(),
             fp_of: vec![],
             tlog: {
                 let preds = preds_of(model);
@@ -2123,7 +2126,8 @@ impl<'a> Checker<'a> {
         ev.prime_depth.set(0);
         ev.n_assigned.set(0);
         ev.init_unsat.set(0);
-        let en = InitEnum { ev, model, nvars, plans: plans.filter(|p| p.has_inits()), leaves, buf: &buf, tally };
+        ev.init_held.borrow_mut().clear();
+        let en = InitEnum { ev, model, nvars, plans: plans.filter(|p| p.has_inits()), leaves, buf: &buf, tally, parts: RefCell::default() };
         let r = en.go(0, None, each);
         ev.init_mode.set(false);
         ev.init_sets.borrow_mut().clear();
@@ -2357,7 +2361,8 @@ impl<'a> Checker<'a> {
             let mut ids = vec![];
             if self.ext.is_none() && !m.invariants.is_empty() {
                 s.with(|v| crate::stepcache::ids_of(&v[..self.nvars], &mut ids));
-                self.invariants_known(None, &ids);
+                // (the parts of the initial predicate that held in it, while it is being enumerated)
+                self.invariants_known(None, &ids, &self.ev.init_held.borrow());
             }
             if let Some((ii, res)) = self.broken_invariant(&s, if ids.is_empty() { None } else { Some(&ids) }) {
                 let inv = &m.invariants[ii];
@@ -2651,7 +2656,10 @@ impl<'a> Checker<'a> {
     /// reads nothing the step changed, or was found to hold with the values it reads (`StepMemo`).
     /// When not, `invariant_needed` says which invariants have to be evaluated; `invariant_holds` is
     /// to be told of each that was found to hold.
-    pub(crate) fn invariants_known(&self, cur: Option<&[crate::hashcons::Id]>, row: &[crate::hashcons::Id]) -> bool {
+    /// `held`: for an initial state, the conjuncts of the initial predicate found to hold in it
+    /// (`Evaluator::init_held`). Such a conjunct of an invariant that gives the same every time (one
+    /// with a memo) is known to hold.
+    pub(crate) fn invariants_known(&self, cur: Option<&[crate::hashcons::Id]>, row: &[crate::hashcons::Id], held: &[usize]) -> bool {
         let invs = &self.model.invariants;
         let mut memo = self.inv_memo.borrow_mut();
         if memo.len() != invs.len() {
@@ -2665,9 +2673,14 @@ impl<'a> Checker<'a> {
                 .collect();
             let room = Rc::default();
             *memo = parts.iter().map(|p| p.iter().map(|(e, ctx)| crate::stepmemo::StepMemo::of_state(self.ev, e, ctx, self.nvars, &room)).collect()).collect();
+            *self.inv_nodes.borrow_mut() = parts.iter().map(|p| p.iter().map(|(e, ctx)| if ctx.is_none() { *e as *const Node as usize } else { 0 }).collect()).collect();
         }
         let mut need = self.inv_need.borrow_mut();
         need.clear();
+        if !held.is_empty() {
+            self.known_held(&mut memo, &mut need, cur, row, held);
+            return !need.contains(&true);
+        }
         for parts in memo.iter_mut() {
             // (every conjunct is asked, so that each one that is not known can be noted)
             let mut all = true;
@@ -2677,6 +2690,25 @@ impl<'a> Checker<'a> {
             need.push(!all);
         }
         !need.contains(&true)
+    }
+    /// `invariants_known` of an initial state with the conjuncts `held`.
+    #[inline(never)]
+    fn known_held(&self, memo: &mut [Vec<Option<crate::stepmemo::StepMemo>>], need: &mut Vec<bool>, cur: Option<&[crate::hashcons::Id]>, row: &[crate::hashcons::Id], held: &[usize]) {
+        let nodes = self.inv_nodes.borrow();
+        for (parts, nodes) in memo.iter_mut().zip(nodes.iter()) {
+            let mut all = true;
+            for (m, &n) in parts.iter_mut().zip(nodes) {
+                all &= m.as_mut().is_some_and(|m| {
+                    if n != 0 && held.contains(&n) {
+                        // (nothing to note: the memo was not asked)
+                        m.not_asked();
+                        return true;
+                    }
+                    m.known_after(cur, row)
+                });
+            }
+            need.push(!all);
+        }
     }
     /// After `invariants_known`: invariant `i` has to be evaluated.
     pub(crate) fn invariant_needed(&self, i: usize) -> bool {
@@ -3196,7 +3228,7 @@ impl<'a> Checker<'a> {
                     keyed = !m.invariants.is_empty() && r.interned(i, nv, &mut key_row);
                     let ids = if keyed { &key_row } else { row };
                     // (with debug assertions an invariant known to hold is evaluated all the same)
-                    let quiet = m.invariants.is_empty() || self.invariants_known(Some(&cur_ids), ids) && !cfg!(debug_assertions);
+                    let quiet = m.invariants.is_empty() || self.invariants_known(Some(&cur_ids), ids, &[]) && !cfg!(debug_assertions);
                     // (a constraint is evaluated below, on the state built)
                     let quiet = quiet && m.constraints.is_empty();
                     match row_fps[i] {
@@ -3500,6 +3532,8 @@ struct InitEnum<'a> {
     leaves: Option<&'a Leaves<'a>>,
     buf: &'a StateRef,
     tally: Option<&'a RefCell<Vec<[u64; 2]>>>,
+    /// `held`: the conjuncts of a part, by the part's address
+    parts: RefCell<std::collections::HashMap<usize, Rc<[usize]>>>,
 }
 impl InitEnum<'_> {
     /// `f`, unless this is a leaf (see `Leaves`) that is not taken.
@@ -3532,7 +3566,7 @@ impl InitEnum<'_> {
                 if ctx.is_none() && !e.is_k(K::Cdot) {
                     if let Some(b) = plans.run_init(ev, e, self.buf, self.nvars) {
                         if b {
-                            return k();
+                            return self.held(e, k);
                         }
                         ev.init_unsat.set(ev.init_unsat.get() + 1);
                         return Ok(());
@@ -3549,6 +3583,20 @@ impl InitEnum<'_> {
             },
             _ => ev.enumerate(e, ctx, k),
         }
+    }
+    /// `k` with the conjuncts of `e`, found to hold in the state as it is, noted in `init_held`.
+    fn held(&self, e: N, k: &mut dyn FnMut() -> R<()>) -> R<()> {
+        let id = e as *const Node as usize;
+        let parts = self.parts.borrow_mut().entry(id).or_insert_with(|| {
+            let mut out = vec![];
+            crate::stepmemo::conjuncts(self.ev, e, &None, 0, &mut out);
+            out.iter().filter(|(_, c)| c.is_none()).map(|(n, _)| *n as *const Node as usize).collect()
+        }).clone();
+        let n = self.ev.init_held.borrow().len();
+        self.ev.init_held.borrow_mut().extend_from_slice(&parts);
+        let r = k();
+        self.ev.init_held.borrow_mut().truncate(n);
+        r
     }
     fn conj(&self, plans: &crate::compile::InitPlans, a: &'static [Node], i: usize, ctx: &C, k: &mut dyn FnMut() -> R<()>) -> R<()> {
         if i == a.len() {

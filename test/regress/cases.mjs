@@ -732,4 +732,23 @@ Inv == TRUE`) },
 Init == r = [a |-> <<1>>]
 Next == r["b"][1] = 0 /\\ r' = r
 Inv == TRUE`) },
+  // An invariant whose conjuncts the initial predicate found to hold in an initial state (Init == TypeOK
+  // /\ IInv, INVARIANT TypeOK /\ IInv), and invariants with other conjuncts, with TLCGet("level"), and
+  // with the same conjunct in another instance.
+  { name: 'initial-predicate-invariant', file: 'InitHeld.tla', cfg: 'INIT Init\nNEXT Stay\nINVARIANT Inv\n' },
+  { name: 'initial-predicate-invariant-step', file: 'InitHeld.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n' },
+  { name: 'initial-predicate-invariant-other', file: 'InitHeld.tla', cfg: 'INIT Init\nNEXT Stay\nINVARIANT Inv2\n' },
+  { name: 'initial-predicate-invariant-more', file: 'InitHeld.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv3\n' },
+  { name: 'initial-predicate-invariant-level', file: 'InitHeld.tla', cfg: 'INIT InitL\nNEXT Stay\nINVARIANT Inv\nINVARIANT Lvl\n' },
+  { name: 'initial-predicate-invariant-instance', file: 'InitHeldInst.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\n', also: ['InitHeldInner.tla'] },
+  { name: 'initial-predicate-invariant-other-instance', file: 'InitHeldInst.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Inv2\n', also: ['InitHeldInner.tla'] },
+  // Functions of the state over intervals of numbers and their products, kept for a state by place, and
+  // applied outside their domain (also one that changes with the state, and to a string).
+  { name: 'function-of-the-state-dense', file: 'FnDense.tla', cfg: INV },
+  { name: 'function-of-the-state-dense-outside', file: 'FnDense.tla', cfg: INV + 'INVARIANT Out\n' },
+  { name: 'function-of-the-state-dense-outside-pair', file: 'FnDense.tla', cfg: INV + 'INVARIANT Out2\n' },
+  { name: 'function-of-the-state-dense-outside-changing', file: 'FnDense.tla', cfg: INV + 'INVARIANT Out3\n' },
+  { name: 'function-of-the-state-dense-outside-string', file: 'FnDense.tla', cfg: INV + 'INVARIANT Out4\n' },
+  // A new state clears only the places given a value in the state before.
+  { name: 'function-of-the-state-dense-reset', file: 'FnDenseReset.tla', cfg: INV },
 ];

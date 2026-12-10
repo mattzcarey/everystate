@@ -797,6 +797,10 @@ pub struct Evaluator {
     /// the sets of `x \in S` in the initial predicate that are the same wherever they are met
     /// (`init_set`), by occurrence; None for one that is not
     pub init_sets: RefCell<HashMap<usize, Option<Rc<SetV>>>>,
+    /// the conjuncts (by address, `stepmemo::conjuncts` in no context) of the parts of the initial
+    /// predicate found to hold in the state being enumerated, once every variable had a value
+    /// (`InitEnum::walk`): what the invariants of that initial state need not evaluate again
+    pub init_held: RefCell<Vec<usize>>,
     pub host: RefCell<crate::host::HostRef>,
     /// while set, `eval` records the chain of expressions being evaluated (for TLC's message 2103)
     pub tracing: Cell<bool>,
@@ -867,6 +871,7 @@ impl Evaluator {
             tlc_cache: RefCell::new(HashMap::new()),
             tlc_cache_kind: RefCell::new(HashMap::new()),
             init_sets: RefCell::new(HashMap::new()),
+            init_held: RefCell::new(vec![]),
             host: RefCell::new(Rc::new(crate::host::NullHost)),
             tracing: Cell::new(false),
             trace_stack: RefCell::new(Vec::new()),

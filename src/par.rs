@@ -1188,7 +1188,7 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         // (asked by ids, for which the values of the candidate are interned while that pays: `Keying`)
         let keyed = !m.invariants.is_empty() && scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row);
         let ids = if keyed { &scratch.key_row } else { row };
-        let known = m.invariants.is_empty() || ck.invariants_known(Some(cur), ids);
+        let known = m.invariants.is_empty() || ck.invariants_known(Some(cur), ids, &[]);
         if keyed {
             scratch.keying.note(ck.interning_paid(row));
         }

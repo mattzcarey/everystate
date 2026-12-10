@@ -387,6 +387,10 @@ impl StepMemo {
     }
     /// The step `known` was last asked about satisfies the property: with `A` true (`a`), or with `A`
     /// false and `v` the same in both states.
+    /// The state is known otherwise than by asking: nothing is to be noted of it.
+    pub(crate) fn not_asked(&mut self) {
+        self.keyed = false;
+    }
     pub(crate) fn note(&mut self, a: bool, cur: &[Id], row: &[Id]) {
         if !self.keyed || self.pause > 0 {
             return;

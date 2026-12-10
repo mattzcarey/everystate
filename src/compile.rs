@@ -522,7 +522,9 @@ fn memo_keys(d: &'static DefNode, head: &Rc<Sc>) -> Option<Vec<CE>> {
 /// The values a definition was found to have, by the values of the names it is a function of
 /// (`memo_keys`). A site where fewer than half of the evaluations are found stops looking.
 struct LetMemo {
-    map: RefCell<std::collections::HashMap<u64, (Vec<Value>, Value)>>,
+    map: RefCell<std::collections::HashMap<u64, (Vec<Value>, Value), crate::codec::FxBuild>>,
+    /// a vector for the values of the keys, so that one found needs none made
+    spare: Cell<Vec<Value>>,
     asked: Cell<u32>,
     found: Cell<u32>,
     off: Cell<bool>,
@@ -576,12 +578,14 @@ fn same_arg(a: &Value, b: &Value) -> bool {
 }
 /// `body` with a `LetMemo` over the values of `keys`.
 fn memo_let(body: CE, keys: Vec<CE>) -> CE {
-    let memo = LetMemo { map: RefCell::new(Default::default()), asked: Cell::new(0), found: Cell::new(0), off: Cell::new(false) };
+    let memo = LetMemo { map: RefCell::new(Default::default()), spare: Cell::default(), asked: Cell::new(0), found: Cell::new(0), off: Cell::new(false) };
     Box::new(move |cx| {
         if memo.off.get() {
             return body(cx);
         }
-        let mut kv = Vec::with_capacity(keys.len());
+        // (the vector of the last values found, taken while it is in use: a key may evaluate this again)
+        let mut kv = memo.spare.take();
+        kv.clear();
         let mut h = 0u64;
         for k in &keys {
             let v = k(cx)?;
@@ -599,6 +603,8 @@ fn memo_let(body: CE, keys: Vec<CE>) -> CE {
         if let Some((ks, v)) = memo.map.borrow().get(&h) {
             if ks.iter().zip(&kv).all(|(a, b)| matches!(val_eq(a, b), Ok(true))) {
                 memo.found.set(memo.found.get() + 1);
+                kv.clear();
+                memo.spare.set(kv);
                 return Ok(v.clone());
             }
         }
@@ -719,9 +725,126 @@ thread_local! {
 struct FnMemo {
     run: Cell<u64>,
     map: RefCell<std::collections::HashMap<u64, (Value, Value), crate::codec::FxBuild>>,
+    /// the values by place, for a domain of numbers in intervals (`Dense`), once this run knows it
+    dense: RefCell<Dense>,
     asked: Cell<u32>,
     found: Cell<u32>,
     off: Cell<bool>,
+}
+/// The values of a `FnMemo` in a table with a place for every argument, when the domain is an interval
+/// of numbers, or tuples of numbers each from an interval (`[i \in 1..N |-> ..]`, `sc[<<x, y>> \in
+/// (0..N) \X (0..N)]`): an argument that is such a number or tuple is its place, which is found without
+/// a word or a comparison, and is in the domain. Its shape is learnt in each run from the domain the
+/// first application evaluates; until then the values go by word.
+#[derive(Default)]
+struct Dense {
+    /// the components (0: not known in this run, or not such a domain), and the first number and the
+    /// length of each interval
+    k: usize,
+    /// one component that is a number, not a tuple of one
+    scalar: bool,
+    lo: [i64; 4],
+    len: [i64; 4],
+    vals: Vec<Value>,
+    /// the places given a value since the last `reset`
+    used: Vec<u32>,
+}
+impl Dense {
+    /// Forgets the shape and the values. Only the places given a value are cleared: a run may apply
+    /// a function over a large domain only a few times.
+    fn reset(&mut self) {
+        self.k = 0;
+        for i in self.used.drain(..) {
+            self.vals[i as usize] = Value::Undef;
+        }
+    }
+    /// (a place is given a value where it has none, or again by an application that evaluates itself:
+    /// a place noted twice is cleared twice)
+    #[inline]
+    fn put(&mut self, i: usize, v: Value) {
+        self.used.push(i as u32);
+        self.vals[i] = v;
+    }
+    /// The place of `arg`, when it has one.
+    #[inline]
+    fn place(&self, arg: &Value) -> Option<usize> {
+        if self.k == 0 {
+            return None;
+        }
+        let one = |i: usize, x: &Value| match x {
+            Value::Int(x) if *x >= self.lo[i] && *x - self.lo[i] < self.len[i] => Some((*x - self.lo[i]) as usize),
+            _ => None,
+        };
+        if self.scalar {
+            return one(0, arg);
+        }
+        let Value::Tuple(t) = arg else { return None };
+        if t.len() != self.k {
+            return None;
+        }
+        let mut at = 0usize;
+        for (i, x) in t.iter().enumerate() {
+            at = at * self.len[i] as usize + one(i, x)?;
+        }
+        Some(at)
+    }
+    /// Learns the shape from the domain sets `doms` of a function with bounds `pats`: one name or one
+    /// tuple over an interval or a product of intervals, or names over intervals.
+    fn learn(&mut self, doms: &[Rc<SetV>], pats: &[(usize, Pat)]) {
+        let mut ivs: Vec<(i64, i64)> = vec![];
+        let interval = |s: &SetV| match s.k {
+            SetK::Interval(lo, hi) if lo <= hi => Some((lo, hi - lo + 1)),
+            _ => None,
+        };
+        let mut scalar = false;
+        match pats {
+            [(si, pat)] if matches!(pat, Pat::Tuple(_)) || matches!(pat, Pat::Names(s) if s.len() == 1) => match &doms[*si].k {
+                SetK::Cross(ss) => {
+                    for s in ss {
+                        let Some(iv) = interval(s) else { return };
+                        ivs.push(iv);
+                    }
+                    if let Pat::Tuple(slots) = pat {
+                        if slots.len() != ss.len() {
+                            return;
+                        }
+                    }
+                }
+                _ if matches!(pat, Pat::Names(_)) => {
+                    let Some(iv) = interval(&doms[*si]) else { return };
+                    ivs.push(iv);
+                    scalar = true;
+                }
+                _ => return,
+            },
+            _ => {
+                for (si, pat) in pats {
+                    let Pat::Names(slots) = pat else { return };
+                    let Some(iv) = interval(&doms[*si]) else { return };
+                    ivs.extend(std::iter::repeat_n(iv, slots.len()));
+                }
+            }
+        }
+        if ivs.is_empty() || ivs.len() > 4 {
+            return;
+        }
+        let mut n: i64 = 1;
+        for &(_, len) in &ivs {
+            n = n.saturating_mul(len);
+        }
+        if n > LetMemo::ROOM as i64 {
+            return;
+        }
+        for (i, &(lo, len)) in ivs.iter().enumerate() {
+            (self.lo[i], self.len[i]) = (lo, len);
+        }
+        (self.k, self.scalar) = (ivs.len(), scalar);
+        // (every place is empty after `reset`: a table of the same size is kept)
+        if self.vals.len() != n as usize {
+            self.vals.clear();
+            self.vals.resize(n as usize, Value::Undef);
+        }
+    }
 }
 enum Pat {
     Names(Vec<usize>),
@@ -1840,7 +1963,7 @@ impl Comp {
         }
         // (a value kept may be given again only where evaluating it again gives the same and does nothing,
         // and reads nothing of the next state, which changes while an action is evaluated)
-        let memo = (crate::modules::level_of(fd) <= 1 && same_again(fd)).then(|| FnMemo { run: Cell::new(0), map: RefCell::new(Default::default()), asked: Cell::new(0), found: Cell::new(0), off: Cell::new(false) });
+        let memo = (crate::modules::level_of(fd) <= 1 && same_again(fd)).then(|| FnMemo { run: Cell::new(0), map: RefCell::new(Default::default()), dense: RefCell::default(), asked: Cell::new(0), found: Cell::new(0), off: Cell::new(false) });
         if memo.is_some() {
             FN_MEMOS.with(|m| m.set(m.get() + 1));
         }
@@ -4479,32 +4602,54 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
     // (not while the step cache records what is read, which a value found would not read; nor while
     // the initial states are built in a state that changes in place)
     let memo = match &pt.memo {
-        Some(m) if !m.off.get() && !cx.rec_on.get() && !cx.ev.init_mode.get() && memo_arg(arg) => value_word(arg).ok().map(|w| (m, w)),
+        Some(m) if !m.off.get() && !cx.rec_on.get() && !cx.ev.init_mode.get() => Some(m),
         _ => None,
     };
-    if let Some((m, w)) = memo {
-        let run = cx.ev.plan_run.get();
+    // the argument's place in the dense table, or its word
+    let (mut place, mut word) = (None, None);
+    let run = cx.ev.plan_run.get();
+    if let Some(m) = memo {
         if m.run.get() != run {
             m.run.set(run);
             m.map.borrow_mut().clear();
+            m.dense.borrow_mut().reset();
         }
-        let asked = m.asked.get() + 1;
-        m.asked.set(asked);
-        if let Some((a, v)) = m.map.borrow().get(&w) {
-            if same_arg(a, arg) {
+        place = m.dense.borrow().place(arg);
+        if place.is_none() && memo_arg(arg) {
+            word = value_word(arg).ok();
+        }
+        if place.is_some() || word.is_some() {
+            let asked = m.asked.get() + 1;
+            m.asked.set(asked);
+            let hit = match (place, word) {
+                (Some(i), _) => Some(m.dense.borrow().vals[i].clone()).filter(|v| !matches!(v, Value::Undef)),
+                (_, Some(w)) => m.map.borrow().get(&w).filter(|(a, _)| same_arg(a, arg)).map(|(_, v)| v.clone()),
+                _ => None,
+            };
+            if let Some(v) = hit {
                 m.found.set(m.found.get() + 1);
-                return Ok(v.clone());
+                return Ok(v);
             }
-        }
-        if asked == LetMemo::WINDOW && m.found.get() < LetMemo::WINDOW / 2 {
-            m.off.set(true);
-            m.map.borrow_mut().clear();
+            if asked == LetMemo::WINDOW && m.found.get() < LetMemo::WINDOW / 2 {
+                m.off.set(true);
+                m.map.borrow_mut().clear();
+                m.dense.borrow_mut().reset();
+            }
         }
     }
     check_stack()?;
     let frame = pt.pool.borrow_mut().pop().unwrap_or_else(|| StateData::blank(pt.nslots.get().max(1)));
     let cx2 = Cx { f: &frame, call: None, ..*cx };
     let doms = lf.doms_with(|| sets.iter().map(|s| as_set(s(&cx2)?)).collect())?;
+    if let Some(m) = memo.filter(|m| !m.off.get()) {
+        let mut d = m.dense.borrow_mut();
+        if d.k == 0 && (place.is_some() || word.is_some()) {
+            d.learn(&doms, pats);
+            place = d.place(arg);
+        }
+    }
+    // (an argument with a place is in the domain)
+    let known = place.is_some();
     let bind = |pat: &Pat, v: &Value| -> R<()> {
         match (pat, v) {
             (Pat::Names(slots), _) => frame.set(slots[0], v.clone()),
@@ -4520,7 +4665,7 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
     match &pats[..] {
         // one name or one tuple pattern: the argument is the element of the domain
         [(_, pat)] if matches!(pat, Pat::Tuple(_)) || matches!(pat, Pat::Names(s) if s.len() == 1) => {
-            if !doms[0].contains(arg)? {
+            if !known && !doms[0].contains(arg)? {
                 return bail();
             }
             bind(pat, arg)?;
@@ -4537,7 +4682,7 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
                 for j in 0..names {
                     let Some(a) = t.get(i) else { return bail() };
                     i += 1;
-                    if !doms[*si].contains(a)? {
+                    if !known && !doms[*si].contains(a)? {
                         return bail();
                     }
                     match pat {
@@ -4556,9 +4701,15 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
         frame.clear(i);
     }
     pt.pool.borrow_mut().push(frame);
-    if let Some((m, w)) = memo {
-        if !m.off.get() && m.map.borrow().len() < LetMemo::ROOM && memo_value(&v, 0) {
-            m.map.borrow_mut().entry(w).or_insert_with(|| (arg.clone(), v.clone()));
+    if let Some(m) = memo.filter(|m| !m.off.get() && memo_value(&v, 0)) {
+        match (place, word) {
+            // (not when a run in another state applied it meanwhile: the table may have another shape)
+            (Some(i), _) if m.run.get() == run => m.dense.borrow_mut().put(i, v.clone()),
+            (Some(_), _) => {}
+            (_, Some(w)) if m.map.borrow().len() < LetMemo::ROOM => {
+                m.map.borrow_mut().entry(w).or_insert_with(|| (arg.clone(), v.clone()));
+            }
+            _ => {}
         }
     }
     Ok(v)

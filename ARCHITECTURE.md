@@ -417,6 +417,16 @@ for the run (`FnMemo`), on the same terms as `memo_let`, and the uses in one run
 Not while the step cache records what is read (a value found reads nothing), nor while the initial
 states are built in a state that changes in place. GameOfLife (65,536 states):
 20.6 to 12.0 billion instructions with one worker.
+When the domain is an interval of numbers, or its elements are tuples of numbers each from an interval
+(`[i \in 1..N |-> ..]`, `[a \in A, b \in B |-> ..]` and `sc[<<x, y>> \in (0..N) \X (0..N)]` with
+intervals), at most 4096 elements, the values are kept in a table with a place for each element
+(`Dense`): an argument that is such a number or tuple is its place, found without its word or a
+comparison, and it is in the domain, which is then not asked. The shape is learnt in each run from the
+domain the first application there evaluates (a domain may change with the state); until then, and for
+any other argument, the values go by word. A new run clears only the places given a value in the last
+one, so that a run that applies a function over a large domain a few times does not pay for the table. A `LetMemo` hashes its key's word with `FxBuild`, and its
+vector of key values is made again only when a value is not found. GameOfLife: 12.0 to 10.5 billion
+instructions.
 
 A compiled field read `r.f` remembers where `f` was in the record it read last and looks there first; the
 names are scanned only when a record with other fields comes by. (A binary search over the sorted names
@@ -601,6 +611,12 @@ keeps its invariant evaluated on every new state. An initial state of the sequen
 its ids too (with no state before it), as a new state of the search on ids is (`Checker::init_state`; the
 workers' `par::expand_init` evaluates them): Bakery, whose invariants hold in all of its 655,200 initial
 states, takes 9% fewer instructions with one worker.
+A conjunct of an invariant is also known in an initial state when it is a conjunct (in no context) of a
+part of the initial predicate that a plan found to hold in that state once every variable had a value
+(`InitEnum::held`, `Evaluator::init_held`, while the enumeration is in that state): it reads the same
+values, and only a conjunct with a memo, which gives the same every time, is known so. That is the
+check of an inductive invariant, `Init == TypeOK /\ IInv` with `INVARIANT TypeOK /\ IInv`: Bakery's
+`IInv` is not evaluated again in its 655,200 initial states, 18% fewer instructions with one worker.
 A conjunct `x \in SUBSET S` or `x \subseteq S`, with `x` a variable and `S` a set that reads no
 variable (`msgs \in SUBSET Message`), is remembered by element instead (`StepMemo::each`): a set of
 messages sent so far has a new id in nearly every state, its elements do not. It is known in a state
