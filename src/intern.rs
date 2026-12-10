@@ -326,6 +326,8 @@ pub struct TlaError {
     pub loc: Option<Loc>,
     pub module: Option<String>,
     pub kind: &'static str,
+    /// Raised while the values of a function constructor were computed (`in_fcn`).
+    pub in_fcn: bool,
 }
 
 #[derive(Debug)]
@@ -339,7 +341,29 @@ pub enum Fail {
 pub type R<T> = Result<T, Box<Fail>>;
 
 pub fn err<T>(kind: &'static str, msg: String) -> R<T> {
-    Err(Box::new(Fail::Tla(TlaError { msg, loc: None, module: None, kind })))
+    Err(Box::new(Fail::Tla(TlaError { msg, loc: None, module: None, kind, in_fcn: false })))
+}
+/// Marks an error raised in the body of a function constructor. TLC builds such a function inside its
+/// value (FcnLambdaValue.toFcnRcd), and its second pass over the step reports what fails there as
+/// "TLC was unable to fingerprint", with exit status 75 whatever the error (`Checker::second_pass`).
+/// Not a stack overflow, which the value does not catch.
+#[cold]
+#[inline(never)]
+pub fn in_fcn(mut e: Box<Fail>) -> Box<Fail> {
+    if let Fail::Tla(t) = &mut *e {
+        t.in_fcn = t.kind != "stack" && t.kind != "deep";
+    }
+    e
+}
+/// Takes the mark of `in_fcn` off: TLC evaluates a VIEW outside its second pass's tool, so a function
+/// value there has no source and its error is the error's own.
+#[cold]
+#[inline(never)]
+pub fn not_in_fcn(mut e: Box<Fail>) -> Box<Fail> {
+    if let Fail::Tla(t) = &mut *e {
+        t.in_fcn = false;
+    }
+    e
 }
 pub fn eval_err<T>(msg: String) -> R<T> {
     err("eval", msg)

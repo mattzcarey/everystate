@@ -95,7 +95,7 @@ everystate at 96f1496 instead checked such an invariant or property against the 
 
 The two crashes:
 - **`Head(<<>>)` that both checkers crash on:** both exit 255. This is TLC's own known defect `tlc-002`.
-- **`Head(<<>>)` in an operator argument that becomes part of the next state:** TLC evaluates that argument only when it fingerprints the state. It reports "TLC was unable to fingerprint" and exits 75. everystate evaluates it at once and exits 255.
+- **`Head(<<>>)` in an operator argument that becomes part of the next state:** the argument is the value of a function constructor (`Variant` of the Variants module). TLC builds the function inside its value, and its second pass reports what fails there as "TLC was unable to fingerprint", exit 75. everystate exited with 255, the status of the error of `Head`; it now gives TLC's 75 and message, without TLC's stack trace.
 
 FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in that repository) all give TLC's results since #157 to #160.
 
@@ -171,7 +171,8 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
   too.
 - An expression that cannot be evaluated: the exit status, the state counts and the behaviour printed
   are TLC's (945 small models, each kind of error in each place, compared with TLC: 32 differ). The
-  text of the message is often ours, and TLC's list of "nested expressions" is not printed. Still
+  text of the message is often ours, and TLC's list of "nested expressions" is not printed, nor the
+  stack trace after "TLC was unable to fingerprint" (an error in the body of a function constructor). Still
   different: an error in an invariant, constraint, VIEW or property on an initial state, where the
   error comes from inside a value (a tuple applied outside its domain, a stack overflow): TLC counts
   every initial state as generated, everystate those up to the failing one. An error in a predicate of

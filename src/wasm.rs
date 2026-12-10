@@ -244,7 +244,7 @@ fn run(root: &str, cfg_text: &str, deadlock: bool, sim: Option<crate::simulate::
     let graph = match graph.map(|g| crate::cli::projected_var(&model, g)) {
         None => None,
         Some(Ok(v)) => Some(v),
-        Some(Err(e)) => return setup_error_json(&Fail::Tla(TlaError { msg: format!("graph: {}.", e), loc: None, module: None, kind: "config" })).0,
+        Some(Err(e)) => return setup_error_json(&Fail::Tla(TlaError { msg: format!("graph: {}.", e), loc: None, module: None, kind: "config", in_fcn: false })).0,
     };
     if let Some(mut opts) = sim {
         opts.check_deadlock = deadlock && model.check_deadlock;

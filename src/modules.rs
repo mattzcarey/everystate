@@ -187,7 +187,7 @@ pub struct Loader {
 }
 
 fn sem_err<T>(msg: String, loc: Option<Loc>, module: Name) -> R<T> {
-    Err(Box::new(Fail::Tla(TlaError { msg, loc, module: Some(name_str(module).to_string()), kind: "semantic" })))
+    Err(Box::new(Fail::Tla(TlaError { msg, loc, module: Some(name_str(module).to_string()), kind: "semantic", in_fcn: false })))
 }
 
 /// Where the name of an application at `l` is: SANY points at the name alone, not at its arguments.
@@ -363,7 +363,7 @@ impl Loader {
             Some(a) => a,
             None => {
                 let msg = format!("Cannot find source file for module {}{}.", name, from.map(|f| format!(" imported in module {}", f)).unwrap_or_default());
-                return Err(Box::new(Fail::Tla(TlaError { msg, loc: None, module: from.map(|f| name_str(f).to_string()), kind: "semantic" })));
+                return Err(Box::new(Fail::Tla(TlaError { msg, loc: None, module: from.map(|f| name_str(f).to_string()), kind: "semantic", in_fcn: false })));
             }
         };
         self.loading.insert(name);

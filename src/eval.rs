@@ -418,12 +418,14 @@ impl LazyFcn {
         d.counted()?;
         let dom = d.elems()?;
         let mut vals = Vec::with_capacity(dom.len());
+        let rec = self.is_rec();
         for x in dom {
-            let v = self.apply(ev, x, false)?;
-            vals.push(match &v {
-                Value::LazyFcn(f) => f.force(ev)?,
-                _ => v,
+            let v = self.apply(ev, x, false).and_then(|v| match &v {
+                Value::LazyFcn(f) => f.force(ev),
+                _ => Ok(v),
             });
+            // (TLC's error of a function value, as in `eval_fn_def`; a recursive function is not one)
+            vals.push(if rec { v? } else { v.map_err(in_fcn)? });
         }
         let f = make_fcn(dom, vals);
         if ev.st_touch.get() == s0 && ev.pr_touch.get() == p0 {
@@ -832,7 +834,7 @@ impl Evaluator {
         self.tracing.set(on);
     }
     pub fn fail<T>(&self, msg: String, n: N) -> R<T> {
-        Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "eval" })))
+        Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "eval", in_fcn: false })))
     }
     fn at_node<T>(&self, r: R<T>, n: N) -> R<T> {
         match r {
@@ -1681,7 +1683,7 @@ impl Evaluator {
             self.call_depth.set(0);
             // (kind "deep": where TLC's stack overflows, `Checker::failed`)
             let msg = format!("Evaluation of {} exceeded the maximum recursion depth; the definition is probably non-terminating.", def.name);
-            return Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "deep" })));
+            return Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "deep", in_fcn: false })));
         }
         if cd & 63 == 0 {
             check_stack()?;
@@ -2775,6 +2777,7 @@ impl Evaluator {
         if is_rec {
             return Ok(lazy());
         }
+        // (an error in the body is one of TLC's function value: `in_fcn`)
         if bounds.len() == 1 && (bounds[0].tuple.is_some() || bounds[0].names.as_ref().unwrap().len() == 1) {
             let b = &bounds[0];
             let s = self.eval_set(b.set.as_ref().unwrap(), ctx)?;
@@ -2786,7 +2789,7 @@ impl Evaluator {
                 let nm = b.names.as_ref().unwrap()[0];
                 let mut vals = Vec::with_capacity((*hi).max(0) as usize);
                 for i in 1..=*hi {
-                    vals.push(self.eval(body, &cons(nm, Value::Int(i), ctx))?);
+                    vals.push(self.eval(body, &cons(nm, Value::Int(i), ctx)).map_err(in_fcn)?);
                 }
                 return Ok(if vals.is_empty() { empty_tuple() } else { Value::Tuple(TupleV::rc(vals)) });
             }
@@ -2797,13 +2800,13 @@ impl Evaluator {
             match &b.tuple {
                 Some(t) => {
                     for d in dom {
-                        vals.push(self.eval(body, &self.bind_tuple(t, d, ctx)?)?);
+                        vals.push(self.bind_tuple(t, d, ctx).and_then(|c| self.eval(body, &c)).map_err(in_fcn)?);
                     }
                 }
                 None => {
                     let nm = b.names.as_ref().unwrap()[0];
                     for d in dom {
-                        vals.push(self.eval(body, &cons(nm, d.clone(), ctx))?);
+                        vals.push(self.eval(body, &cons(nm, d.clone(), ctx)).map_err(in_fcn)?);
                     }
                 }
             }
@@ -2855,7 +2858,7 @@ impl Evaluator {
         fn rec(st: &mut St, i: usize, c: &C) -> R<()> {
             if i == st.sets.len() {
                 st.dom.push(Value::Tuple(TupleV::rc(st.cur.clone())));
-                st.vals.push(st.ev.eval(st.body, c)?);
+                st.vals.push(st.ev.eval(st.body, c).map_err(in_fcn)?);
                 return Ok(());
             }
             let sets = st.sets;
@@ -2863,7 +2866,7 @@ impl Evaluator {
                 st.cur.push(v.clone());
                 let c2 = match &st.names[i] {
                     Nm::One(nm) => cons(*nm, v.clone(), c),
-                    Nm::Tup(t) => st.ev.bind_tuple(t, v, c)?,
+                    Nm::Tup(t) => st.ev.bind_tuple(t, v, c).map_err(in_fcn)?,
                 };
                 rec(st, i + 1, &c2)?;
                 st.cur.pop();

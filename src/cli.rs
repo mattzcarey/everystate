@@ -915,7 +915,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         None => None,
         Some(Ok(s)) => Some(s),
         Some(Err(e)) => {
-            let e = Fail::Tla(TlaError { msg: format!("The state store cannot be opened: {}", e), loc: None, module: None, kind: "config" });
+            let e = Fail::Tla(TlaError { msg: format!("The state store cannot be opened: {}", e), loc: None, module: None, kind: "config", in_fcn: false });
             if json {
                 host.print(&format!("{}\n", setup_error_json(&e).0));
                 return 151;
@@ -1205,6 +1205,7 @@ pub(crate) fn report(rep: &Reporter, model: &Model, res: &CheckResult, t0: f64) 
                 if let Some(tr) = &res.trace {
                     if tr.len() == 1 && tr[0].id == -1 && tr[0].action.is_none() {
                         rep.msg(2102, 1, &format!("{}\nWhile working on the initial state:\n{}", m, state_text(model, &tr[0].state)));
+                        unfingerprinted(rep, res);
                         if res.print_summary {
                             summary();
                         }
@@ -1237,8 +1238,17 @@ pub(crate) fn report(rep: &Reporter, model: &Model, res: &CheckResult, t0: f64) 
     if let Some(cs) = &res.call_stack {
         rep.msg(2103, 1, &format!("The error occurred when TLC was evaluating the nested\nexpressions at the following positions:\n{}", cs));
     }
+    unfingerprinted(rep, res);
     if res.print_summary {
         summary();
+    }
+}
+
+/// TLC's report of an error in a function value from its second pass (TLC_FINGERPRINT_EXCEPTION).
+/// Its call stack is not followed here, so the stack trace is empty.
+fn unfingerprinted(rep: &Reporter, res: &CheckResult) {
+    if let Some(reason) = &res.unfingerprinted {
+        rep.msg(2147, 1, &format!("TLC was unable to fingerprint.\n\nFingerprint Stack Trace:\n\nReason:\n{}", reason));
     }
 }
 

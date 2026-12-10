@@ -1372,3 +1372,24 @@ test('an invariant or a property that is constant is refused before the search',
   assert.match(r.stdout, /\n4 states generated, 3 distinct states found/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// FuzzTLA: an error in the body of a function constructor, here through an operator's argument, is
+// reported as TLC's second pass reports it: the error, the behaviour, then "TLC was unable to fingerprint"
+// with the reason (TLC's stack trace is not printed), exit status 75.
+test('an error in a function value is reported as TLC does', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-fcnerr-'));
+  fs.writeFileSync(path.join(dir, 'FcnErr.tla'), "---- MODULE FcnErr ----\nEXTENDS Sequences\nVARIABLE x\nVariant(tag, v) == [t \\in {tag} |-> v]\nInit == x = 0\nNext == x' \\in {Variant(\"A\", Head(<<>>)), x}\n====\n");
+  fs.writeFileSync(path.join(dir, 'FcnErr.cfg'), 'INIT Init\nNEXT Next\n');
+  for (const workers of ['1', '2']) {
+    const r = spawnSync(bin, ['-workers', workers, 'FcnErr.tla'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 75, r.stdout);
+    assert.match(r.stdout, /Error: Attempted to apply Head to the empty sequence\.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n\nError: TLC was unable to fingerprint\.\n\nFingerprint Stack Trace:\n\nReason:\nAttempted to apply Head to the empty sequence\.\n1 states generated, 1 distinct states found, 0 states left on queue\.\n/);
+  }
+  // (a domain element that does not match a tuple of bound names is an error in the function value too)
+  fs.writeFileSync(path.join(dir, 'FcnErr.tla'), "---- MODULE FcnErr ----\nVARIABLE x\nInit == x = 0\nNext == x' = [<<a, b>> \\in {1}, c \\in {2} |-> 1]\n====\n");
+  const r = spawnSync(bin, ['FcnErr.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 75, r.stdout);
+  assert.match(r.stdout, /Error: TLC was unable to fingerprint\.\n/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

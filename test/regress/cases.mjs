@@ -562,4 +562,31 @@ Next == z' = z /\\ ${e}`) })),
   }).map(([n, [defs, cfg]]) => ({ name: 'constant-' + n, cfg: `SPECIFICATION Spec\nCONSTANT C = FALSE\n${cfg}\n`, tla: m('K', 'Integers, TLC', `CONSTANT C\nVARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3\nSpec == Init /\\ [][Next]_x\n${defs}`) })),
   // (without a SPECIFICATION: the invariant is refused before TLC looks for the initial predicate)
   { name: 'constant-invariant-false-without-init', cfg: 'NEXT Next\nINVARIANT Inv\n', tla: m('K', 'Integers', 'VARIABLE x\nNext == x\' = x\nInv == FALSE') },
+  // An error in the body of a function constructor (FuzzTLA): TLC builds the function inside its value,
+  // and its second pass reports the error as "TLC was unable to fingerprint" (75), an Assert too. Applied
+  // where it is written, the function is not built and the error is the operator's own (255).
+  ...Object.entries({
+    argument: "Act(a) == x' = [t \\in {1} |-> a]\nNext == Act(Head(<<>>))",
+    variant: "Variant(tag, v) == [t \\in {tag} |-> v]\nNext == x' \\in {Variant(\"A\", Head(<<>>)), x}",
+    disabled: "Next == x' = [t \\in {1} |-> Head(<<>>)] /\\ FALSE",
+    second: "Next == \\E v \\in {1, 2} : x' = [t \\in {1} |-> IF v = 2 THEN Head(<<>>) ELSE v]",
+    'two-bounds': "Next == x' = [t \\in {1}, u \\in {2} |-> Head(<<>>)]",
+    sequence: "Next == x' = Len([t \\in 1..2 |-> Head(<<>>)])",
+    compared: "Next == x' = 1 /\\ [t \\in {1} |-> Head(<<>>)] = [t \\in {1} |-> 1]",
+    definition: "f[t \\in {1}] == Head(<<>>)\nNext == x' = f",
+    assert: "Next == x' = [t \\in {1} |-> Assert(FALSE, \"boom\")]",
+    general: "Next == x' = [t \\in {1} |-> CHOOSE y \\in {} : TRUE]",
+    applied: "Next == x' = [t \\in {1} |-> Head(<<>>)][1]",
+    'applied-let': "Next == LET f == [t \\in {1} |-> Head(<<>>)] IN x' = f[1]",
+    'applied-inner': "Next == x' = [t \\in {1} |-> [u \\in {1} |-> Head(<<>>)][1]]",
+    init: "Next == x' = x",
+  }).map(([n, e]) => ({ name: 'fcn-value-error-' + n, cfg: 'INIT Init\nNEXT Next\n', tla: m('T', 'Naturals, Sequences, TLC', `VARIABLE x
+${e}
+Init == x = ${n === 'init' ? '[t \\in {1} |-> Head(<<>>)]' : '0'}`) })),
+  // TLC evaluates a VIEW outside its second pass's tool: there the error is the operator's own (255), on
+  // an initial state 75 without "unable to fingerprint".
+  ...[['view', 1], ['view-init', 0]].map(([n, at]) => ({ name: 'fcn-value-error-' + n, cfg: 'INIT Init\nNEXT Next\nVIEW V\n', tla: m('T', 'Naturals, Sequences', `VARIABLE x
+Init == x = 0
+Next == x' = (x + 1) % 3
+V == IF x = ${at} THEN [t \\in {1} |-> Head(<<>>)] ELSE x`) })),
 ];

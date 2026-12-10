@@ -2117,7 +2117,7 @@ impl Comp {
                         let mut vals = Vec::with_capacity((*hi).max(0) as usize);
                         for i in 1..=*hi {
                             cx.f.set(slot, Value::Int(i));
-                            vals.push(body(cx)?);
+                            vals.push(body(cx).map_err(in_fcn)?); // (`eval_fn_def`)
                         }
                         return Ok(if vals.is_empty() { empty_tuple() } else { Value::Tuple(TupleV::rc(vals)) });
                     }
@@ -2126,7 +2126,7 @@ impl Comp {
                     let mut vals = Vec::with_capacity(dom.len());
                     for d in dom {
                         cx.f.set(slot, d.clone());
-                        vals.push(body(cx)?);
+                        vals.push(body(cx).map_err(in_fcn)?);
                     }
                     Ok(s.fcn_shape()?.make(vals))
                 })

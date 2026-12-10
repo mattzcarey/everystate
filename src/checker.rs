@@ -41,6 +41,9 @@ pub struct CheckResult {
     pub also: Option<Box<CheckResult>>,
     /// TLC-style list of nested expression positions for evaluation errors
     pub call_stack: Option<String>,
+    /// the reason TLC gives after "TLC was unable to fingerprint": its second pass met the error in a
+    /// function value (`TlaError::in_fcn`)
+    pub unfingerprinted: Option<String>,
     /// TLC message code for `message`, when it is not a generic error
     pub code: Option<u32>,
     /// TLC's exit status, when it is not the one of `status` and `code` (an evaluation error: `failed`)
@@ -1193,7 +1196,7 @@ impl<'a> Checker<'a> {
             };
             self.ev.set_state(&t, None);
             self.ev.init_mode.set(false);
-            return Ok(vec![self.ev.eval(view.e, &view.ctx)?]);
+            return Ok(vec![self.ev.eval(view.e, &view.ctx).map_err(not_in_fcn)?]);
         }
         Ok(match canon {
             Some(c) => c,
@@ -1370,6 +1373,7 @@ impl<'a> Checker<'a> {
             finite: false,
             also: None,
             call_stack: None,
+            unfingerprinted: None,
             code: None,
             exit: None,
             exception: None,
@@ -1530,6 +1534,8 @@ impl<'a> Checker<'a> {
     /// The exit status when TLC's second pass ends with this error (`failed`).
     fn thrown_exit(e: &Fail) -> i32 {
         match e {
+            // (TLC_FINGERPRINT_EXCEPTION, whatever the error in the function value)
+            Fail::Tla(t) if t.in_fcn => 75,
             Fail::Tla(t) if t.kind == "assert" => 14,
             Fail::Tla(t) if t.kind == "module" => 255,
             _ => 75,
@@ -1580,12 +1586,20 @@ impl<'a> Checker<'a> {
             }
         }
         let stuck = succs.is_empty() && matches!(&found, Err(e) if !matches!(**e, Fail::Check { .. }));
-        r.exit = Some(match (pass, found) {
-            (Err(e), _) => Self::thrown_exit(&e),
-            (Ok(true), Err(e)) if !matches!(*e, Fail::Check { .. }) => Self::thrown_exit(&e),
-            _ => quiet,
-        });
+        let thrown = match (&pass, &found) {
+            (Err(e), _) => Some(e),
+            (Ok(true), Err(e)) if !matches!(**e, Fail::Check { .. }) => Some(e),
+            _ => None,
+        };
+        r.exit = Some(thrown.map_or(quiet, |e| Self::thrown_exit(e)));
+        if let Some(e) = thrown {
+            r.unfingerprinted = self.unfingerprinted(e);
+        }
         stuck
+    }
+    /// TLC's reason for "TLC was unable to fingerprint", when `e` is an error in a function value.
+    fn unfingerprinted(&self, e: &Fail) -> Option<String> {
+        matches!(e, Fail::Tla(t) if t.in_fcn).then(|| self.describe_err(e, false))
     }
 
     /// `second_pass`: the successor `t` of `s`. False at a violation, where the pass ends.
@@ -2197,6 +2211,7 @@ impl<'a> Checker<'a> {
         let mut r = self.error(self.describe_err(e, true), state);
         if matches!(e, Fail::Tla(_)) {
             r.exit = Some(75);
+            r.unfingerprinted = self.unfingerprinted(e);
             if let Some(c) = self.cover.as_deref() {
                 c.init_again.set(c.init_again.get() + 1);
             }

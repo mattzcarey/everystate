@@ -321,6 +321,7 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
                         loc: Some([line, (start - line_start + 1) as u32, line, (i - line_start) as u32]),
                         module: Some(module_name.to_string()),
                         kind: "parse",
+                        in_fcn: false,
                     })));
                 } else {
                     s.push(src[i]);

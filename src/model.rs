@@ -677,7 +677,7 @@ pub fn build_model(root_name: &str, resolve: SourceResolver, cfg: &Config, host:
 /// reals, and says so for a numeral anywhere in the modules, used or not.
 fn refused_numeral(image: &str) -> TlaError {
     let (kind, msg) = if image.contains('.') { ("real", "TLC can't handle real numbers.") } else { ("number", "TLC can't handle a number this big.") };
-    TlaError { msg: format!("{}\n{}", msg, image), loc: None, module: None, kind }
+    TlaError { msg: format!("{}\n{}", msg, image), loc: None, module: None, kind, in_fcn: false }
 }
 
 /// `build_model`, but a model with a numeral TLC refuses is returned, with `refused` set.
@@ -881,6 +881,7 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
                 loc: None,
                 module: Some(root_name.to_string()),
                 kind: "semantic",
+                in_fcn: false,
             })));
         }
     }

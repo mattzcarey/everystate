@@ -215,6 +215,7 @@ impl Parser {
             loc: Some([t.line, t.col, t.line, t.ec]),
             module: Some(self.module.clone()),
             kind: "parse",
+            in_fcn: false,
         })))
     }
     fn mk(&self, bl: u32, bc: u32, e: E) -> Node {
@@ -745,6 +746,7 @@ impl Parser {
             loc: Some([a.line, a.col, self.peek().line, self.peek().ec]),
             module: Some(self.module.clone()),
             kind: "parse",
+            in_fcn: false,
         })))
     }
 
@@ -1422,6 +1424,7 @@ impl Parser {
                         loc: Some(l),
                         module: Some(self.module.clone()),
                         kind: "semantic",
+                        in_fcn: false,
                     })));
                 }
             }

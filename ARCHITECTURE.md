@@ -737,6 +737,17 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
   status is that of the error thrown: 14 for `Assert`, 255 for another module error, 75 otherwise.
   If it ends first (at a violation, say), the status of the first report stays. A stack overflow has
   no second pass. `CheckResult.exit` carries the status to `cli::exit_of`.
+- **An error in a function value.** TLC builds `[x \in S |-> e]` (and `f[x \in S] == e`, not
+  recursive) inside the function's value (`FcnLambdaValue.toFcnRcd`), and in the second pass that
+  value turns whatever fails in `e` into "TLC was unable to fingerprint" (TLC_FINGERPRINT_EXCEPTION,
+  75), an `Assert` too; on initial states as well. Errors raised while the values of such a function
+  are computed (`eval_fn_def`, `LazyFcn::force`, the compiled constructor) are marked
+  (`intern::in_fcn`, `TlaError.in_fcn`), and the second pass gives 75 and that message with the reason
+  (`CheckResult.unfingerprinted`), without TLC's stack trace. A constructor applied where it is
+  written (`[x \in S |-> e][a]`, also through a LET) is not built, in TLC as here: its error is the
+  operator's own. A VIEW is evaluated outside TLC's second-pass tool, so its errors lose the mark
+  (`intern::not_in_fcn`). Marking happens only on the way out of an error, so the search pays nothing
+  for it.
 - **Initial states.** TLC goes through them a second time as well, and there the error always comes
   again: 75, and the state is printed after "While working on the initial state:" (`init_failed`).
 - **`<<A>>_v` of a property** (written so, also behind LETs; not behind an operator's name, which

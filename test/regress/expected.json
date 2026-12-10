@@ -3238,5 +3238,85 @@
   "exit": 75,
   "generated": 1,
   "distinct": 1
+ },
+ "fcn-value-error-argument": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-variant": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-disabled": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-second": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 2
+ },
+ "fcn-value-error-two-bounds": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-sequence": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-compared": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-definition": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-assert": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-general": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-applied": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-applied-let": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-applied-inner": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "fcn-value-error-init": {
+  "exit": 75,
+  "generated": 0,
+  "distinct": 0
+ },
+ "fcn-value-error-view": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
+ },
+ "fcn-value-error-view-init": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 0
  }
 }
