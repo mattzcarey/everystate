@@ -60,10 +60,6 @@ fn unlazy(ev: &Evaluator, v: &Value) -> R<Value> {
         v => Ok(v.clone()),
     }
 }
-fn key(v: &Value) -> String {
-    fmt(v) // canonical values print identically iff they are equal
-}
-
 fn read_text(ev: &Evaluator, path: &str) -> R<String> {
     let h = ev.host.borrow().clone();
     if !h.exists(path) {
@@ -211,51 +207,47 @@ enum Mode {
     Transpose,
     Symmetric,
 }
-type Adj = Vec<(String, Vec<Value>)>;
-fn adj_get<'a>(adj: &'a Adj, k: &str) -> &'a [Value] {
-    adj.iter().find(|x| x.0 == k).map(|x| &x.1[..]).unwrap_or(&[])
+/// A node is its index in the sorted node set: two values that are equal are one node however they
+/// print (`1..2` and `{1, 2}`). An arc keeps the value its edge gives the node too, which is the one a
+/// path shows, as in TLC.
+type Arc = (usize, Value);
+impl Graph {
+    fn node(&self, v: &Value) -> R<Option<usize>> {
+        bsearch(self.nodes.elems()?, v)
+    }
+    /// The two ends of an edge. None for an element of the edge set that is no edge or leaves the node set.
+    fn ends(&self, parse: Endpoints, e: &Value) -> R<Option<(Arc, Arc)>> {
+        let Some((from, to)) = parse(e)? else { return Ok(None) };
+        let Some(i) = self.node(&from)? else { return Ok(None) };
+        let Some(j) = self.node(&to)? else { return Ok(None) };
+        Ok(Some(((i, from), (j, to))))
+    }
 }
-fn adjacency(g: &Graph, parse: Endpoints, mode: Mode) -> R<Adj> {
-    let mut adj: Adj = vec![];
-    let mut add = |from: &Value, to: &Value| {
-        let k = key(from);
-        match adj.iter_mut().find(|x| x.0 == k) {
-            Some(l) => l.1.push(to.clone()),
-            None => adj.push((k, vec![to.clone()])),
-        }
-    };
+fn adjacency(g: &Graph, parse: Endpoints, mode: Mode) -> R<Vec<Vec<Arc>>> {
+    let mut adj = vec![vec![]; g.nodes.elems()?.len()];
     for e in &g.edges {
-        let (mut from, mut to) = match parse(e)? {
-            Some(p) => p,
-            None => continue,
-        };
-        if !g.nodes.contains(&from)? || !g.nodes.contains(&to)? {
-            continue;
-        }
+        let Some((mut from, mut to)) = g.ends(parse, e)? else { continue };
         if mode == Mode::Transpose {
             std::mem::swap(&mut from, &mut to);
         }
-        add(&from, &to);
-        if mode == Mode::Symmetric && !val_eq(&from, &to)? {
-            add(&to, &from);
+        if mode == Mode::Symmetric && from.0 != to.0 {
+            adj[to.0].push(from.clone());
         }
+        adj[from.0].push(to);
     }
     Ok(adj)
 }
-fn reachable(source: &Value, adj: &Adj) -> Vec<String> {
-    let mut visited = vec![key(source)];
-    let mut frontier = vec![source.clone()];
-    let mut i = 0;
-    while i < frontier.len() {
-        let succs = adj_get(adj, &key(&frontier[i])).to_vec();
-        for succ in succs {
-            let k = key(&succ);
-            if !visited.contains(&k) {
-                visited.push(k);
+fn reachable(source: usize, adj: &[Vec<Arc>]) -> Vec<bool> {
+    let mut visited = vec![false; adj.len()];
+    visited[source] = true;
+    let mut frontier = vec![source];
+    while let Some(cur) = frontier.pop() {
+        for &(succ, _) in &adj[cur] {
+            if !visited[succ] {
+                visited[succ] = true;
                 frontier.push(succ);
             }
         }
-        i += 1;
     }
     visited
 }
@@ -264,39 +256,34 @@ fn simple_path(kind: &str, parse: Endpoints, mode: Mode, graph: &Value) -> R<Val
     let adj = adjacency(&g, parse, mode)?;
     let mut paths: Vec<Value> = vec![];
     let mut path: Vec<Value> = vec![];
-    let mut visited: Vec<String> = vec![];
-    fn extend(cur: &Value, adj: &Adj, paths: &mut Vec<Value>, path: &mut Vec<Value>, visited: &mut Vec<String>) {
+    let mut visited = vec![false; adj.len()];
+    fn extend(cur: usize, adj: &[Vec<Arc>], paths: &mut Vec<Value>, path: &mut Vec<Value>, visited: &mut [bool]) {
         paths.push(Value::Tuple(TupleV::rc(path.clone())));
-        for succ in adj_get(adj, &key(cur)).to_vec() {
-            let k = key(&succ);
-            if visited.contains(&k) {
+        for (succ, v) in &adj[cur] {
+            if visited[*succ] {
                 continue;
             }
-            visited.push(k.clone());
-            path.push(succ.clone());
-            extend(&succ, adj, paths, path, visited);
+            visited[*succ] = true;
+            path.push(v.clone());
+            extend(*succ, adj, paths, path, visited);
             path.pop();
-            visited.retain(|x| *x != k);
+            visited[*succ] = false;
         }
     }
-    for start in g.nodes.elems()? {
+    for (i, start) in g.nodes.elems()?.iter().enumerate() {
         path.push(start.clone());
-        visited.push(key(start));
-        extend(start, &adj, &mut paths, &mut path, &mut visited);
-        visited.pop();
+        visited[i] = true;
+        extend(i, &adj, &mut paths, &mut path, &mut visited);
+        visited[i] = false;
         path.pop();
     }
     mk_set(paths)
 }
 fn are_connected_in(kind: &str, parse: Endpoints, mode: Mode, m: &Value, n: &Value, graph: &Value) -> R<Value> {
     let g = to_graph("AreConnectedIn", 2, kind, graph)?;
-    if !g.nodes.contains(m)? || !g.nodes.contains(n)? {
-        return Ok(Value::Bool(false));
-    }
-    if val_eq(m, n)? {
-        return Ok(Value::Bool(true));
-    }
-    Ok(Value::Bool(reachable(m, &adjacency(&g, parse, mode)?).contains(&key(n))))
+    let Some(m) = g.node(m)? else { return Ok(Value::Bool(false)) };
+    let Some(n) = g.node(n)? else { return Ok(Value::Bool(false)) };
+    Ok(Value::Bool(m == n || reachable(m, &adjacency(&g, parse, mode)?)[n]))
 }
 
 // ---- JSON (Json.java, which uses Gson) ----
@@ -1927,16 +1914,14 @@ pub fn overrides() -> Vec<Ov> {
         if nodes.is_empty() {
             return Ok(Value::Bool(true));
         }
-        Ok(Value::Bool(
-            reachable(&nodes[0], &adjacency(&g, tuple_edge, Mode::Forward)?).len() == nodes.len() && reachable(&nodes[0], &adjacency(&g, tuple_edge, Mode::Transpose)?).len() == nodes.len(),
-        ))
+        let all = |mode| -> R<bool> { Ok(reachable(0, &adjacency(&g, tuple_edge, mode)?).iter().all(|&b| b)) };
+        Ok(Value::Bool(all(Mode::Forward)? && all(Mode::Transpose)?))
     }));
     v.push(("UndirectedGraphs", "SimplePath", 0, false, |_, a| simple_path("undirected graph", pair_edge, Mode::Symmetric, &a[0])));
     v.push(("UndirectedGraphs", "AreConnectedIn", 0, false, |_, a| are_connected_in("undirected graph", pair_edge, Mode::Symmetric, &a[0], &a[1], &a[2])));
     v.push(("UndirectedGraphs", "ConnectedComponents", 0, false, |_, a| {
         let g = to_graph("ConnectedComponents", 0, "undirected graph", &a[0])?;
         let nodes = g.nodes.elems()?;
-        let keys: Vec<String> = nodes.iter().map(key).collect();
         let mut parent: Vec<usize> = (0..nodes.len()).collect();
         fn find(parent: &mut [usize], mut k: usize) -> usize {
             let mut root = k;
@@ -1951,15 +1936,7 @@ pub fn overrides() -> Vec<Ov> {
             root
         }
         for e in &g.edges {
-            let (p0, p1) = match pair_edge(e)? {
-                Some(p) => p,
-                None => continue,
-            };
-            if !g.nodes.contains(&p0)? || !g.nodes.contains(&p1)? {
-                continue;
-            }
-            let (i0, i1) = (keys.iter().position(|k| *k == key(&p0)), keys.iter().position(|k| *k == key(&p1)));
-            if let (Some(i0), Some(i1)) = (i0, i1) {
+            if let Some(((i0, _), (i1, _))) = g.ends(pair_edge, e)? {
                 let (x, y) = (find(&mut parent, i0), find(&mut parent, i1));
                 if x != y {
                     parent[y] = x;

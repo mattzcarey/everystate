@@ -47,6 +47,19 @@ ASSUME IsStronglyConnected(G({1, 2}, {<<1, 2>>, <<2, 1>>}))
 ASSUME ~IsStronglyConnected(G({1, 2, 3}, {<<1, 2>>, <<2, 1>>, <<3, 1>>}))
 ASSUME AssertError("The first argument of IsStronglyConnected should be a graph record with a node and an edge field, but instead it is:\n{}", IsStronglyConnected({}))
 
+\* a node is a value, however it is written: the interval 1..2 and the set {1, 2}, a tuple and a function
+Sets == G({1..2, {3}}, {<<{1, 2}, {3}>>, <<{3}, {1, 2}>>})
+OneWay == G({1..2, {3}, {4, 5}}, {<<{1, 2}, {3}>>, <<{3}, 4..5>>})
+ASSUME AreConnectedIn(1..2, {3}, Sets) /\ AreConnectedIn({3}, 1..2, Sets) /\ AreConnectedIn({i \in 1..3 : i < 3}, {3}, Sets)
+ASSUME AreConnectedIn(1..2, 4..5, OneWay) /\ AreConnectedIn({1, 2}, {4, 5}, OneWay) /\ ~AreConnectedIn({4, 5}, 1..2, OneWay)
+ASSUME AreConnectedIn({1, 2}, {3}, G({{i \in 1..3 : i < 3}, {3}}, {<<1..2, {3}>>}))
+ASSUME IsStronglyConnected(Sets) /\ ~IsStronglyConnected(OneWay)
+ASSUME IsStronglyConnected(G(SUBSET {1, 2}, {<<{}, {1}>>, <<{1}, 2..2>>, <<{2}, 1..2>>, <<{1, 2}, {}>>}))
+ASSUME AssertEq(SimplePath(Sets), {<<{3}>>, <<{1, 2}>>, <<{3}, {1, 2}>>, <<{1, 2}, {3}>>})
+ASSUME AssertEq(SimplePath(OneWay), {<<{3}>>, <<{1, 2}>>, <<{4, 5}>>, <<{1, 2}, {3}>>, <<{3}, {4, 5}>>, <<{1, 2}, {3}, {4, 5}>>})
+ASSUME AreConnectedIn(<<2>>, <<5>>, G({<<2>>, <<5>>}, {<<[i \in {1} |-> 2], <<5>>>>}))
+ASSUME AssertEq(SimplePath(G({<<2>>, <<5>>}, {<<[i \in {1} |-> 2], [i \in {1} |-> 5]>>})), {<<<<2>>>>, <<<<5>>>>, <<<<2>>, <<5>>>>})
+
 \* definitions built on top of the overridden operators
 ASSUME AssertEq({p \in DOMAIN ConnectionsIn(Line) : ConnectionsIn(Line)[p]}, {<<1, 1>>, <<2, 2>>, <<3, 3>>, <<1, 2>>, <<2, 3>>, <<1, 3>>})
 ASSUME HasCycle(Cycle) /\ ~HasCycle(Line)

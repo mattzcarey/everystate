@@ -815,4 +815,8 @@ Inv == ${inv}`) })),
     'take-and-pick': ['THEOREM T == \\A x, y : x = y\nPROOF <1>1. TAKE x, y\n<1>2. TAKE z, w \\in {1}, <<s, t>> \\in {<<1, 2>>}\n<1>3. PICK p, q : p = q OBVIOUS\n<1>4. PICK r \\in {1}, u \\in {2} : r = u OBVIOUS\n<1>5. QED', 'TRUE'],
     'with-set': ['f[x, y \\in {1}, <<z, w>> \\in {<<1, 2>>}] == x + w', 'f[1, 1, <<1, 2>>] = 3 /\\ {x + y : x, y \\in {1}} = {2} /\\ \\A q, r \\in {1}, <<s, t>> \\in {<<1, 2>>} : q + r = t'],
   }).map(([n, [def, inv]]) => ({ name: 'bound-without-set-' + n, cfg: INV0, tla: m('Bounds', 'Naturals', `VARIABLE v\n${def}\nInit == v = 0\nNext == v' = v\nInv == ${inv}`) })),
+  // A node of a graph is a value, however it is written: the interval 1..x in the node set and the
+  // same set written another way in an edge (the graph operators of the community modules).
+  { name: 'graph-nodes-by-value', file: 'GraphNodes.tla', cfg: INV },
+  { name: 'graph-nodes-by-value-undirected', file: 'UGraphNodes.tla', cfg: INV },
 ];

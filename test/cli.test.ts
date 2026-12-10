@@ -891,6 +891,23 @@ test('DotDiGraph gives the string of TLC for the polynomial of -fp', async () =>
   assert.match(r.stdout, /DotDiGraph cannot compute TLC's fingerprint of the model value m/);
 });
 
+// The graph operators used to know a node by its printed text, so 1..2 in the node set and {1, 2} in an edge
+// were two nodes. A path shows its first node as the node set has it and the others as the edges have them,
+// and a value that cannot be compared with the nodes is TLC's error of the search of a set.
+test('a graph node is a value, however it is written', async () => {
+  const sets = String.raw`[node |-> {1..2, {3}, {4, 5}}, edge |-> {<<{1,2}, {3}>>, <<{3}, 4..5>>, <<4..5, {x \in 1..3 : x < 3}>>}]`;
+  let r = await assume('Graphs', `SimplePath(${sets})`);
+  assert.equal(r.status, 0, r.stdout);
+  assert.ok(r.stdout.includes(['{ <<{3}>>', '<<1..2>>', '<<{4, 5}>>', '<<{3}, 4..5>>', '<<1..2, {3}>>', '<<{4, 5}, {1, 2}>>', '<<{3}, 4..5, {1, 2}>>',
+    '<<1..2, {3}, 4..5>>', '<<{4, 5}, {1, 2}, {3}>> }\n'].join(',\n  ')), r.stdout);
+  r = await assume('UndirectedGraphs', 'ConnectedComponents([node |-> {1..2, {3}, 4..5, {6}}, edge |-> {{{1, 2}, {3}}, {{4, 5}, {6}}}])');
+  assert.equal(r.status, 0, r.stdout);
+  assert.ok(r.stdout.includes('\n{{{3}, 1..2}, {{6}, 4..5}}\n'), r.stdout);
+  r = await assume('Graphs', 'AreConnectedIn("a", 1, [node |-> 1..3, edge |-> {}])');
+  assert.equal(r.status, 10);
+  assert.ok(r.stdout.includes('\nAttempted to compare string "a" with non-string:\n2\n'), r.stdout);
+});
+
 // TLC computes the positions with a graph layout library. The TLA+ definition (a CHOOSE over all functions
 // to [x: Int, y: Int]) used to be evaluated, and failed on the set Int without naming the operator.
 test('NodesOfDirectedMultiGraph is an error that names the operator', async () => {

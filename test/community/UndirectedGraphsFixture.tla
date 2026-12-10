@@ -42,4 +42,15 @@ ASSUME AssertEq(ConnectedComponents(G({"a", "b", "c"}, {{"c", "a"}})), {{"b"}, {
 ASSUME AssertError("The first argument of ConnectedComponents should be a undirected graph record with a node and an edge field, but instead it is:\n{}", ConnectedComponents({}))
 ASSUME IsStronglyConnected(Line)
 ASSUME ~IsStronglyConnected(Two)
+
+\* a node is a value, however it is written: the interval 1..2 and the set {1, 2}, a tuple and a function
+Sets == G({1..2, {3}}, {{{1, 2}, {3}}})
+Pairs == G({1..2, {3}, 4..5, {6}}, {{{1, 2}, {3}}, {{4, 5}, {6}}})
+ASSUME AreConnectedIn(1..2, {3}, Sets) /\ AreConnectedIn({3}, {1, 2}, Sets)
+ASSUME AreConnectedIn({6}, 4..5, Pairs) /\ ~AreConnectedIn(1..2, 4..5, Pairs)
+ASSUME AssertEq(ConnectedComponents(Sets), {{{1, 2}, {3}}})
+ASSUME AssertEq(ConnectedComponents(Pairs), {{{1, 2}, {3}}, {{4, 5}, {6}}})
+ASSUME IsStronglyConnected(Sets) /\ ~IsStronglyConnected(Pairs)
+ASSUME AssertEq(SimplePath(Sets), {<<{3}>>, <<{1, 2}>>, <<{3}, {1, 2}>>, <<{1, 2}, {3}>>})
+ASSUME AssertEq(ConnectedComponents(G({<<2>>, <<5>>, <<7>>}, {{[i \in {1} |-> 2], [i \in {1} |-> 5]}})), {{<<7>>}, {<<2>>, <<5>>}})
 =============================================================================

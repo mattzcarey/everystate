@@ -3878,5 +3878,15 @@
   "exit": 0,
   "generated": 2,
   "distinct": 1
+ },
+ "graph-nodes-by-value": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "graph-nodes-by-value-undirected": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
  }
 }
