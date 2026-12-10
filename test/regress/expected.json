@@ -3693,5 +3693,25 @@
   "exit": 0,
   "generated": 51,
   "distinct": 51
+ },
+ "constraint-memo-error-before-known-false": {
+  "exit": 255,
+  "generated": 105,
+  "distinct": 40
+ },
+ "constraint-memo-outside-violated": {
+  "exit": 12,
+  "generated": 92,
+  "distinct": 37
+ },
+ "constraint-memo-conjuncts": {
+  "exit": 0,
+  "generated": 91,
+  "distinct": 30
+ },
+ "constraint-memo-two": {
+  "exit": 0,
+  "generated": 91,
+  "distinct": 30
  }
 }

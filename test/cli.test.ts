@@ -204,6 +204,36 @@ test('an invariant is reported the same when the states it holds in are remember
   fs.rmSync(dir, { recursive: true });
 });
 
+// The same for a state constraint known to hold, or not to, by the values it read before: an error in a
+// constraint before one known false, an invariant violated and one that stops with an error in a state
+// outside a constraint known false there, each met after the constraint was known for many states.
+test('a state constraint is reported the same when the values it was found false for are remembered', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-con-'));
+  const head = "EXTENDS Naturals, TLC\nVARIABLES x, y, z\nInit == x = 0 /\\ y = 0 /\\ z = 0\nNext == \\/ x < 40 /\\ x' = x + 1 /\\ UNCHANGED <<y, z>>\n        \\/ y' = (y + 1) % 5 /\\ UNCHANGED <<x, z>>\n        \\/ z' = 1 - z /\\ UNCHANGED <<x, y>>\nLow == y < 3\n";
+  const specs: Record<string, [string, string]> = {
+    ConError: [`${head}Fails == x # 35 \\/ y < 3 \\/ 1 \\div 0 = 0\nInv == x < 100`, 'CONSTRAINT Fails Low'],
+    ConOutside: [`${head}Inv == x # 37 \\/ y # 3`, 'CONSTRAINT Low'],
+    ConOutsideError: [`${head}Inv == Assert(x < 37 \\/ y < 3, "too far")`, 'CONSTRAINT Low'],
+  };
+  const report = (out: string) => out.slice(out.indexOf('Error:'), out.lastIndexOf('The depth of'));
+  for (const [name, [body, con]] of Object.entries(specs)) {
+    fs.writeFileSync(path.join(dir, name + '.tla'), `---- MODULE ${name} ----\n${body}\n====\n`);
+    fs.writeFileSync(path.join(dir, name + '.cfg'), `INIT Init\nNEXT Next\n${con}\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n`);
+    const run = (args: string[], env: Record<string, string> = {}) => spawnSync(bin, [...args, name + '.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+    const every = run(['-dump', path.join(dir, name + '.dump')]);
+    assert.notEqual(every.status, 0, name);
+    for (const [args, env] of [[[], {}], [[], { EVERYSTATE_STEP_CACHE: 'off' }], [['-workers', '4'], { EVERYSTATE_PAR_MIN: '1' }]] as [string[], Record<string, string>][]) {
+      const r = run(args, env);
+      assert.equal(r.status, every.status, `${name} ${args.join(' ')} ${JSON.stringify(env)}`);
+      assert.equal(report(r.stdout), report(every.stdout), `${name} ${args.join(' ')} ${JSON.stringify(env)}`);
+    }
+    // (the constraint was known false, not evaluated: else this test compares the old path with itself)
+    assert.match(run([], { EVERYSTATE_EVAL_STATS: '1' }).stderr, /constraint Low, false: reads [^\n]* [1-9]\d+ known/, name);
+  }
+  fs.rmSync(dir, { recursive: true });
+});
+
 // SANY prints a semantic error under a heading, after where it is. (TLC's output for the same text.)
 test('a semantic error says where it is, as SANY does', async () => {
   const fs = await import('node:fs'), os = await import('node:os');

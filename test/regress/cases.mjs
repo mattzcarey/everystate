@@ -465,6 +465,12 @@ Prop == ${p}`) })),
   // a candidate, and has its invariants evaluated (here one fails only there, after many states)
   { name: 'constraint-flat-outside-violated', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   { name: 'constraint-flat-outside', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  // constraints known to hold or not by the ids of the values they read: an error in the constraint before
+  // one known false is reported, an invariant is evaluated in a state outside a constraint known false there
+  { name: 'constraint-memo-error-before-known-false', file: 'ConMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Fails Low\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'constraint-memo-outside-violated', file: 'ConMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Low\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'constraint-memo-conjuncts', file: 'ConMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Both\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'constraint-memo-two', file: 'ConMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Low Both\nCHECK_DEADLOCK FALSE\n' },
   // the memos of invariant conjuncts and of action properties share their room by need
   { name: 'memo-room', file: 'MemoRoom.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nPROPERTY Prop\n' },
   { name: 'memo-room-violated', file: 'MemoRoom.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Inv2\nPROPERTY Prop\n' },

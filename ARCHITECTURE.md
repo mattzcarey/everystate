@@ -98,7 +98,7 @@ the string table and the settings as well as for the memory.
 | `src/eval.rs` | The tree-walking evaluator and enumerator: `eval`, `enumerate`, ENABLED, lazy values. The reference semantics. |
 | `src/compile.rs` | Actions, invariants and state constraints compiled to closures; the step cache's recording and its on/off policy. |
 | `src/stepcache.rs` | The step cache: its set-associative table of templates and leaves keyed on value ids, the entry format (successors as ids, or as changes with their words), and the memos of changes applied (`Applied`, `Words`, `Located`). |
-| `src/stepmemo.rs` | Action properties and invariants in a search on ids: which variables a predicate reads (`Reads`), the conjuncts of an invariant, and the memo of the value combinations a predicate was found to hold for (`StepMemo`). See "The flat path". |
+| `src/stepmemo.rs` | Action properties, invariants and state constraints in a search on ids: which variables a predicate reads (`Reads`), the conjuncts of an invariant, and the memo of the value combinations a predicate was found to hold for (`StepMemo`). See "The flat path". |
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
 | `src/community.rs` | The remaining CommunityModules operators (Json, CSV, IOUtils, CBOR, SVG, GraphViz, graphs, ...), in Rust, with TLC's FP64 fingerprint of a value for `DotDiGraph` (`Fp64`; the polynomial is that of `-fp`, `FP_INDEX`). Host access goes through `ev.host`. |
 | `src/checker.rs` | `Checker`: fingerprint set, initial states, the sequential search loop (on rows of ids in the flat case: `IdStore`, `successors_ids`), invariants, constraints, symmetry, traces, the recorded state graph (`Steps`). |
@@ -539,11 +539,12 @@ gives the same every time in the same state (`compile::same_again_in`): a state 
 into the fingerprint set, so a successor found there is inside it and is dropped as any state seen
 before, and one that may be new is built and has the constraints evaluated before it is stored, as
 on the other path. The workers of the parallel search do the same (`par::in_model`, in `expand` and
-`expand_ids`): a successor not in the fingerprint set is built and has the constraints evaluated before
-it is claimed, and one outside them is never a candidate and has its invariants evaluated wherever it
-is met, as the sequential search evaluates them. Queue (44,044 states, four workers): 17% fewer
-instructions. MCLamportMutex, whose CONSTRAINT bounds the clocks, takes 11% fewer instructions with
-one worker so (maxClock = 4), and 107 instead of 125 MB.
+`expand_ids`, where the constraints may be known by ids, see below): a successor not in the
+fingerprint set has the constraints evaluated before it is claimed, and one outside them is never a
+candidate and has its invariants evaluated wherever it is met, as the sequential search evaluates
+them. Queue (44,044 states, four workers): 17% fewer instructions. MCLamportMutex, whose CONSTRAINT
+bounds the clocks, takes 11% fewer instructions with one worker so (maxClock = 4), and 107 instead of
+125 MB.
 
 With one worker the flat case runs on ids (`idmode`): states are rows of ids (`IdStore`) and successors
 rows of ids (`successors_ids`, `stepcache::Rows`). The top of an action (disjunctions, `\E x \in S`,
@@ -635,6 +636,26 @@ is new in nearly every state; its rows recur. MCLamportMutex: TypeOK's conjunct 
 known in 76% of the states asked about and is in nearly all now (1,031 combinations kept instead of
 105,614), so TypeOK is evaluated in 0.1% of the new states instead of a quarter; 7.0% fewer
 instructions with one worker.
+
+A state constraint (CONSTRAINT) is asked about by ids in the same way, before the new state is built
+(`Checker::constraints_known`, also in the workers' `expand_ids`). Its conjuncts have memos of the
+combinations they held for, as an invariant's; the state a step comes from satisfies every constraint
+(no other state is expanded), so a conjunct that reads nothing the step changed holds. The constraint
+taken whole has one more memo, of the combinations of the values it reads for which it was found
+false (`StepMemo::of_state_false`), asked first unless the step changed nothing it reads: a successor
+outside a constraint never enters the fingerprint set, so it is met, built and evaluated again every
+time it is generated. The constraints are known to hold when every conjunct is; known not to when one
+of them is known false and those before it are known to hold (an error in an earlier one is then still
+evaluated and reported); otherwise they are evaluated on the state built, in order, and each one
+evaluated is noted (`Checker::eval_constraints`). Where the values recur too seldom for this to pay
+(fewer than one state in eight known in a window), the memos are left for a while, longer after each
+such window, as a single memo leaves itself (`con_pay`): a constraint on a sum of variables that every
+step changes then costs 3% more instructions than evaluating it on every new state, not 6%. A new
+state inside the constraints whose invariants are known takes the path of a state nothing looks at,
+and a successor known to be outside them whose invariants are known is only counted. Only flat
+constraints (`same_again_in`) are evaluated there, so the same values give the same answer. Queue
+(44,044 states): 7.8% fewer instructions with one worker, about 6% with four; MCLamportMutex 2.4%
+with one.
 
 **5. Parallel search (`par.rs`).** Each worker thread builds its own model and evaluator. A level of the
 search is cut into chunks; workers expand states exactly as the sequential loop does (`expand` mirrors the

@@ -917,6 +917,15 @@ pub struct Checker<'a> {
     inv_need: std::cell::RefCell<Vec<bool>>,
     /// the address of each conjunct of `inv_memo` in no context, else 0
     inv_nodes: std::cell::RefCell<Vec<Vec<usize>>>,
+    /// The search on ids: for every state constraint the memos of its conjuncts as for an invariant,
+    /// and one of the value combinations for which the whole constraint was found false
+    /// (`constraints_known`).
+    con_memo: std::cell::RefCell<(Vec<Vec<Option<crate::stepmemo::StepMemo>>>, Vec<Option<crate::stepmemo::StepMemo>>)>,
+    /// Whether asking those memos pays: states asked about and known in the current window, states not
+    /// to ask about, and how many that will be after another window that did not pay; `con_asked`: the
+    /// memos were asked about the state last given to `constraints_known`.
+    con_pay: std::cell::Cell<(u32, u32, u64, u64)>,
+    con_asked: std::cell::Cell<bool>,
     /// `lean`: the fingerprint of every state, by which `rebuild_trace` knows a state again. (The
     /// fingerprint set then holds no ids: see `FpSet`.)
     pub(crate) fp_of: Vec<u64>,
@@ -1029,6 +1038,9 @@ impl<'a> Checker<'a> {
             inv_memo: Default::default(),
             inv_need: Default::default(),
             inv_nodes: Default::default(),
+            con_memo: Default::default(),
+            con_pay: Default::default(),
+            con_asked: Default::default(),
             fp_of: vec![],
             tlog: {
                 let preds = preds_of(model);
@@ -1232,6 +1244,13 @@ impl<'a> Checker<'a> {
                 for (k, m) in parts.iter().enumerate() {
                     out += &format!("invariant {}, conjunct {}: {}\n", p.name, k + 1, m.as_ref().map_or("evaluated on every new state".into(), |m| m.report_state()));
                 }
+            }
+            let con = self.con_memo.borrow();
+            for ((p, parts), no) in self.model.constraints.iter().zip(con.0.iter()).zip(con.1.iter()) {
+                for (k, m) in parts.iter().enumerate() {
+                    out += &format!("constraint {}, conjunct {}: {}\n", p.name, k + 1, m.as_ref().map_or("evaluated on every new state".into(), |m| m.report_state()));
+                }
+                out += &format!("constraint {}, false: {}\n", p.name, no.as_ref().map_or("evaluated on every new state".into(), |m| m.report_state()));
             }
             out
         })
@@ -2710,6 +2729,111 @@ impl<'a> Checker<'a> {
             need.push(!all);
         }
     }
+    /// The memos of the conjuncts of each of `preds` (predicates on one state), made the first time.
+    fn state_memos(&self, preds: &[Pred], memo: &mut Vec<Vec<Option<crate::stepmemo::StepMemo>>>) {
+        if memo.len() != preds.len() {
+            let parts: Vec<Vec<(N, C)>> = preds
+                .iter()
+                .map(|p| {
+                    let mut out = vec![];
+                    crate::stepmemo::conjuncts(self.ev, p.e, &p.ctx, 0, &mut out);
+                    out
+                })
+                .collect();
+            let room = Rc::default();
+            *memo = parts.iter().map(|p| p.iter().map(|(e, ctx)| crate::stepmemo::StepMemo::of_state(self.ev, e, ctx, self.nvars, &room)).collect()).collect();
+        }
+    }
+    /// A search on ids: what the state constraints are known to give in the new state with ids `row`,
+    /// which a step from the state with ids `cur` leads to, without evaluating any: true when each
+    /// holds, as an invariant in `invariants_known`; false when those before one hold and it was found
+    /// false with the values it reads; None when they have to be evaluated (`eval_constraints`). Sound
+    /// because the state a step comes from satisfies the constraints (no other state is expanded),
+    /// and the search evaluates them only where they give the same every time (`flat`).
+    pub(crate) fn constraints_known(&self, cur: &[crate::hashcons::Id], row: &[crate::hashcons::Id]) -> Option<bool> {
+        // (where the values recur too seldom for the memos to pay, the constraints are evaluated without
+        // asking them for a while, as a memo leaves itself: `StepMemo::count`)
+        const WINDOW: u32 = 1 << 13;
+        let (mut asked, mut hits, pause, mut wait) = self.con_pay.get();
+        self.con_asked.set(pause == 0);
+        if pause > 0 {
+            self.con_pay.set((asked, hits, pause - 1, wait));
+            return None;
+        }
+        let known = self.constraints_memo(cur, row);
+        asked += 1;
+        hits += known.is_some() as u32;
+        let mut pause = 0;
+        if asked == WINDOW {
+            if hits < WINDOW / 8 {
+                wait = (wait * 2).max(WINDOW as u64);
+                pause = wait;
+            } else {
+                wait = 0;
+            }
+            (asked, hits) = (0, 0);
+        }
+        self.con_pay.set((asked, hits, pause, wait));
+        known
+    }
+    /// Whether `constraints_known` leaves the memos for now (and a search need not intern the values of
+    /// a state to ask them).
+    pub(crate) fn constraints_paused(&self) -> bool {
+        self.con_pay.get().2 > 0
+    }
+    /// (`constraints_known`, asking the memos)
+    fn constraints_memo(&self, cur: &[crate::hashcons::Id], row: &[crate::hashcons::Id]) -> Option<bool> {
+        let mut memo = self.con_memo.borrow_mut();
+        let (parts, no) = &mut *memo;
+        if parts.len() != self.model.constraints.len() {
+            self.state_memos(&self.model.constraints, parts);
+            let room = Rc::default();
+            *no = self.model.constraints.iter().map(|p| crate::stepmemo::StepMemo::of_state_false(self.ev, p.e, &p.ctx, self.nvars, &room)).collect();
+        }
+        let mut known = Some(true);
+        for (parts, no) in parts.iter_mut().zip(no.iter_mut()) {
+            // (every constraint is asked, so that each one evaluated can be noted; whether it is false
+            // first, unless the step changed nothing it reads, so that the memos of its conjuncts count
+            // only the states it may hold in)
+            if no.as_mut().is_some_and(|m| !m.unchanged(cur, row) && m.known(&[], row)) {
+                if known == Some(true) {
+                    known = Some(false);
+                }
+                continue;
+            }
+            let mut all = true;
+            for m in parts.iter_mut() {
+                all &= m.as_mut().is_some_and(|m| m.known_after(Some(cur), row));
+            }
+            if !all && known == Some(true) {
+                known = None;
+            }
+        }
+        known
+    }
+    /// Whether the state `t` satisfies the state constraints, evaluated in order up to the first that
+    /// does not hold. `row`: its ids, after `constraints_known` gave None about it; each constraint
+    /// evaluated is noted, when the memos were asked.
+    pub(crate) fn eval_constraints(&self, t: &StateRef, row: Option<&[crate::hashcons::Id]>) -> R<bool> {
+        for c in 0..self.model.constraints.len() {
+            let res = self.eval_constraint(c, t)?;
+            if let Some(row) = row.filter(|_| self.con_asked.get()) {
+                let mut memo = self.con_memo.borrow_mut();
+                if res {
+                    for m in memo.0[c].iter_mut().flatten() {
+                        m.note(true, &[], row);
+                    }
+                } else if let Some(m) = &mut memo.1[c] {
+                    // (asked about: the conjuncts of a constraint that does not hold are not all known)
+                    m.note(true, &[], row);
+                }
+            }
+            if !res {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     /// After `invariants_known`: invariant `i` has to be evaluated.
     pub(crate) fn invariant_needed(&self, i: usize) -> bool {
         self.inv_need.borrow().get(i).copied().unwrap_or(true)
@@ -3184,6 +3308,7 @@ impl<'a> Checker<'a> {
                 let ai = succ_act[i] as usize;
                 let mut known_fp: Option<u64> = None;
                 let mut keyed = false;
+                let mut cons_known = None;
                 let t = if idmode {
                     let seen = row_fps[i].is_some_and(|fp| self.fps.contains(fp));
                     if seen && !props {
@@ -3224,13 +3349,21 @@ impl<'a> Checker<'a> {
                         }
                         continue;
                     }
-                    // (the invariants are asked about by ids; the values are those the state is kept with)
-                    keyed = !m.invariants.is_empty() && r.interned(i, nv, &mut key_row);
+                    // (the invariants and constraints are asked about by ids; the values are those the
+                    // state is kept with)
+                    keyed = (!m.invariants.is_empty() || !m.constraints.is_empty() && !self.constraints_paused()) && r.interned(i, nv, &mut key_row);
                     let ids = if keyed { &key_row } else { row };
                     // (with debug assertions an invariant known to hold is evaluated all the same)
                     let quiet = m.invariants.is_empty() || self.invariants_known(Some(&cur_ids), ids, &[]) && !cfg!(debug_assertions);
-                    // (a constraint is evaluated below, on the state built)
-                    let quiet = quiet && m.constraints.is_empty();
+                    // (the constraints likewise; when they are not known they are evaluated below, on the
+                    // state built)
+                    cons_known = if m.constraints.is_empty() { Some(true) } else { self.constraints_known(&cur_ids, ids) };
+                    let debug = cfg!(debug_assertions) && !m.constraints.is_empty();
+                    if cons_known == Some(false) && quiet && !props && !debug {
+                        // outside the constraints, and its invariants are known to hold: nothing to do
+                        continue;
+                    }
+                    let quiet = quiet && cons_known == Some(true) && !debug;
                     match row_fps[i] {
                         Some(fp) if quiet => {
                             // a new state that nothing looks at, or whose invariants are known to hold
@@ -3299,12 +3432,16 @@ impl<'a> Checker<'a> {
                 let mut no_fp = false;
                 let step: R<()> = (|| {
                     self.set_level(lvl + 1);
-                    for c in 0..m.constraints.len() {
-                        if !self.eval_constraint(c, &t)? {
-                            in_model = false;
-                            break;
+                    // (with debug assertions constraints known are evaluated all the same)
+                    in_model = match cons_known {
+                        Some(known) if !cfg!(debug_assertions) => known,
+                        _ if idmode && cons_known.is_none() => {
+                            let r = idrows.borrow();
+                            self.eval_constraints(&t, Some(if keyed { &key_row } else { r.row(i, nv).unwrap_or(&recipe_row) }))?
                         }
-                    }
+                        _ => self.eval_constraints(&t, None)?,
+                    };
+                    assert!(cons_known.is_none_or(|k| k == in_model), "a state known to satisfy the constraints or not does otherwise");
                     self.set_level(lvl);
                     if in_model {
                         for c in &m.action_constraints {

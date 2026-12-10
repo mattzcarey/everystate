@@ -1104,6 +1104,8 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         // (a state outside the constraints has its invariants evaluated wherever it is met, as in the
         // sequential search, and is never a candidate)
         let mut built = None;
+        // (whether the values of the successor were interned to ask the memos by ids: `Keying`)
+        let mut keyed = None;
         if !m.constraints.is_empty() {
             let row: &[crate::hashcons::Id] = match rows.row(i, nv) {
                 Some(row) => row,
@@ -1115,17 +1117,33 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
                     &scratch.recipe_row
                 }
             };
-            let t = StateData::new(row.iter().map(|&x| rows.value(x)).collect());
-            match in_model(ck, &t) {
-                Some(true) => built = Some(t),
-                Some(false) => {
-                    if !m.invariants.is_empty() && ck.broken_invariant(&t, None).is_some() {
+            // (known by the values the constraints read, as in the sequential search; with debug
+            // assertions evaluated all the same)
+            let k = (!m.invariants.is_empty() || !ck.constraints_paused()) && scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row);
+            keyed = Some(k);
+            let row = if k { &scratch.key_row } else { row };
+            let known = ck.constraints_known(cur, row);
+            let mut t = None;
+            let inside = match known {
+                Some(k) if !cfg!(debug_assertions) => k,
+                _ => {
+                    let u = StateData::new(row.iter().map(|&x| rows.value(x)).collect());
+                    let Ok(b) = ck.eval_constraints(&u, known.is_none().then_some(row)) else { return Some(Event::Check) };
+                    assert!(known.is_none_or(|k| k == b), "a state known to satisfy the constraints or not does otherwise");
+                    t = Some(u);
+                    b
+                }
+            };
+            if !inside {
+                if !m.invariants.is_empty() && (!ck.invariants_known(Some(cur), row, &[]) || cfg!(debug_assertions)) {
+                    let t = t.unwrap_or_else(|| StateData::new(row.iter().map(|&x| rows.value(x)).collect()));
+                    if ck.broken_invariant(&t, Some(row)).is_some() {
                         return Some(Event::Check);
                     }
-                    continue;
                 }
-                None => return Some(Event::Check),
+                continue;
             }
+            built = t;
         }
         let first = match firsts {
             // (position: the state in the level, then the successor; past 2^24 successors, every one is a candidate)
@@ -1186,7 +1204,7 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         // (an invariant known to hold in this state is not evaluated, and no values are built when all
         // are: `Checker::invariants_known`; with debug assertions they are evaluated all the same)
         // (asked by ids, for which the values of the candidate are interned while that pays: `Keying`)
-        let keyed = !m.invariants.is_empty() && scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row);
+        let keyed = !m.invariants.is_empty() && keyed.unwrap_or_else(|| scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row));
         let ids = if keyed { &scratch.key_row } else { row };
         let known = m.invariants.is_empty() || ck.invariants_known(Some(cur), ids, &[]);
         if keyed {

@@ -1,4 +1,4 @@
-//! Action properties and invariants in a search on ids.
+//! Action properties, invariants and state constraints in a search on ids.
 //!
 //! An action property `[A]_v` is looked at on every step of the search, also a step to a state seen
 //! before, and an invariant on every new state. Evaluating them each time costs more than finding the
@@ -6,8 +6,9 @@
 //! `StepMemo` remembers, by the ids of the values a property reads (`hashcons`), the combinations for
 //! which it was found to hold; a step with such a combination is not evaluated. An invariant is
 //! taken conjunct by conjunct (`conjuncts`), each with a memo of its own, and a conjunct that reads
-//! nothing a step changed holds after it because it held before. What a predicate reads is told from
-//! its text (`Reads`).
+//! nothing a step changed holds after it because it held before. A state constraint is taken the same
+//! way, with one more memo for the combinations it was found false for (`of_state_false`). What a
+//! predicate reads is told from its text (`Reads`).
 use crate::ast::{Bound, DefNode, LetDef, LocalDef, Node, Param, Res, E, K, N};
 use crate::eval::{base_of, Bind, Evaluator, C};
 use crate::hashcons::{Id, NOT_INTERNED};
@@ -251,11 +252,25 @@ impl StepMemo {
         m.each = each;
         Some(m)
     }
+    /// A memo of the combinations of values for which a predicate on one state is false, the predicate
+    /// taken whole: `known(&[], row)` tells whether it is known to be false in the state with ids `row`,
+    /// `note(true, ..)` notes that it was. None as for `of`.
+    pub(crate) fn of_state_false(ev: &Evaluator, e: N, ctx: &C, nvars: usize, room: &Rc<Room>) -> Option<StepMemo> {
+        let mut m = Self::of_state(ev, e, ctx, nvars, room)?;
+        // (remembering by element is for a predicate that holds)
+        m.each = None;
+        Some(m)
+    }
+    /// (of a predicate on one state) The step from the state with ids `cur` to the one with ids `row`
+    /// changed nothing it reads.
+    pub(crate) fn unchanged(&self, cur: &[Id], row: &[Id]) -> bool {
+        self.nxt.iter().all(|&k| cur[k as usize] == row[k as usize] && row[k as usize] < NOT_INTERNED)
+    }
     /// `known` for a predicate on one state (`of_state`), in the state with ids `row` that a step from
     /// the state with ids `cur` leads to (None: an initial state). The state the step comes from
     /// satisfies the predicate, so a step that changes nothing the predicate reads keeps it.
     pub(crate) fn known_after(&mut self, cur: Option<&[Id]>, row: &[Id]) -> bool {
-        if cur.is_some_and(|cur| self.nxt.iter().all(|&k| cur[k as usize] == row[k as usize] && row[k as usize] < NOT_INTERNED)) {
+        if cur.is_some_and(|cur| self.unchanged(cur, row)) {
             self.keyed = false;
             self.same += 1;
             return true;
