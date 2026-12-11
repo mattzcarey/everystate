@@ -1529,6 +1529,17 @@ impl JsonReader {
         let x: f64 = text.parse::<f64>().unwrap_or(0.0).trunc();
         Ok(Value::Int(if x.is_finite() { (x as i128) as i32 as i64 } else { 0 }))
     }
+    /// The four hexadecimal digits of a `\u` escape.
+    fn hex4(&mut self) -> R<u32> {
+        let h: String = self.s[self.i.min(self.s.len())..(self.i + 4).min(self.s.len())].iter().collect();
+        match u32::from_str_radix(&h, 16) {
+            Ok(cp) if h.len() == 4 => {
+                self.i += 4;
+                Ok(cp)
+            }
+            _ => self.err("bad \\u escape"),
+        }
+    }
     fn string(&mut self) -> R<String> {
         let mut o = String::new();
         self.i += 1;
@@ -1554,12 +1565,19 @@ impl JsonReader {
                 Some('b') => o.push('\x08'),
                 Some('f') => o.push('\x0c'),
                 Some('u') => {
-                    let h: String = self.s[self.i.min(self.s.len())..(self.i + 4).min(self.s.len())].iter().collect();
-                    match u32::from_str_radix(&h, 16) {
-                        Ok(cp) if h.len() == 4 => o.push(char::from_u32(cp).unwrap_or('\u{fffd}')),
-                        _ => return self.err("bad \\u escape"),
+                    let mut cp = self.hex4()?;
+                    // two escapes that are the halves of a pair are one character above U+FFFF
+                    if (0xD800..0xDC00).contains(&cp) && self.s[self.i..].starts_with(&['\\', 'u']) {
+                        let at = self.i;
+                        self.i += 2;
+                        let lo = self.hex4()?;
+                        if (0xDC00..0xE000).contains(&lo) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        } else {
+                            self.i = at;
+                        }
                     }
-                    self.i += 4;
+                    o.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
                 }
                 Some(x @ ('"' | '\\' | '/' | '\'')) => o.push(x),
                 _ => return self.err("bad escape sequence"),

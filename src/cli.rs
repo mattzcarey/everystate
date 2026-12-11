@@ -153,8 +153,27 @@ pub(crate) struct Reporter {
     pub(crate) init_label: RefCell<Option<String>>,
     /// `-coverage`: the report, printed in front of the final state counts (once)
     pub(crate) coverage: RefCell<Option<Vec<CoverLine>>>,
+    /// What the warnings say about the options given that have no effect here
+    pub(crate) warnings: Vec<String>,
 }
 impl Reporter {
+    /// Prints the `-json` result `o`, with the member `warnings` when there are any: the run prints
+    /// nothing else, so a warning has no other place.
+    pub(crate) fn json(&self, o: &str) {
+        let mut o = o.to_string();
+        if !self.warnings.is_empty() {
+            let mut w = String::from(",\"warnings\":[");
+            for (i, t) in self.warnings.iter().enumerate() {
+                if i > 0 {
+                    w.push(',');
+                }
+                json_str(t, &mut w);
+            }
+            w.push(']');
+            o.insert_str(o.len() - 1, &w);
+        }
+        self.host.print(&format!("{}\n", o));
+    }
     // cls: 0 none, 1 error, 2 bug, 3 warning, 4 state
     pub(crate) fn msg(&self, code: u32, cls: u32, text: &str) {
         if self.tool {
@@ -250,14 +269,6 @@ pub(crate) fn exit_of(res: &CheckResult) -> i32 {
         _ if res.finite => 12,
         _ => exit_code(res.status),
     }
-}
-
-fn arity1(a: &str) -> bool {
-    matches!(
-        a,
-        "-workers" | "-fp" | "-metadir" | "-seed" | "-depth" | "-fpmem" | "-checkpoint" | "-maxSetSize" | "-fpbits" | "-userFile" | "-recover" | "-aril"
-            | "-dfid" | "-suppressMessages" | "-messagesAsErrors" | "-inv" | "-invlevel" | "-postCondition" | "-teSpecOutDir"
-    )
 }
 
 fn json_str(s: &str, o: &mut String) {
@@ -580,6 +591,10 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             "-config" => {
                 i += 1;
                 config = argv.get(i).cloned();
+                if config.is_none() {
+                    host.print("Error: Error: expect a file name for -config option.\n");
+                    return 1;
+                }
             }
             "-coverage" => {
                 // TLC: the minutes between two reports during the run. The report is printed at the end only.
@@ -635,13 +650,21 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             "-json" => json = true,
             "-dump" => {
                 i += 1;
-                let x = argv.get(i).cloned().unwrap_or_default();
-                if x == "dot" || x.starts_with("dot,") {
+                // TLC: `dot` with nothing after it is the name of the file
+                let (x, file) = match (argv.get(i), argv.get(i + 1)) {
+                    (Some(x), Some(f)) => (x.clone(), f.clone()),
+                    (Some(x), None) if !x.starts_with("projected:") => (x.clone(), String::new()),
+                    _ => {
+                        host.print("Error: Error: A file name for dumping states required.\n");
+                        return 1;
+                    }
+                };
+                if (x == "dot" || x.starts_with("dot,")) && !file.is_empty() {
                     i += 1;
-                    dump = Some(Dump { file: argv.get(i).cloned().unwrap_or_default(), dot: true, opts: x.to_lowercase(), var: None, project: None });
+                    dump = Some(Dump { file, dot: true, opts: x.to_lowercase(), var: None, project: None });
                 } else if let Some(v) = x.strip_prefix("projected:") {
                     i += 1;
-                    dump = Some(Dump { file: argv.get(i).cloned().unwrap_or_default(), dot: false, opts: String::new(), var: Some(v.to_string()), project: None });
+                    dump = Some(Dump { file, dot: false, opts: String::new(), var: Some(v.to_string()), project: None });
                 } else {
                     dump = Some(Dump { file: x, dot: false, opts: String::new(), var: None, project: None });
                 }
@@ -678,7 +701,27 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                     crate::community::FP_INDEX.store(n, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            _ if arity1(a) => i += 1,
+            // TLC's bound on a set it builds. The value is checked as TLC checks it; the bounds here are fixed.
+            "-maxSetSize" => {
+                i += 1;
+                match argv.get(i).map(|n| n.parse::<i32>()) {
+                    Some(Ok(n)) if n > 0 => ignored.push(a),
+                    Some(Ok(_)) => {
+                        host.print(&format!("Error: Error: Value in interval [0, 2147483647] for maxSetSize required. But encountered {}\n", argv[i]));
+                        return 1;
+                    }
+                    Some(Err(_)) => {
+                        host.print(&format!("Error: Error: An integer for maxSetSize required. But encountered {}\n", argv[i]));
+                        return 1;
+                    }
+                    None => {
+                        host.print("Error: Error: maxSetSize required.\n");
+                        return 1;
+                    }
+                }
+            }
+            // TLC options with a value and without an effect on the result here
+            "-metadir" | "-fpmem" | "-checkpoint" | "-fpbits" | "-userFile" | "-suppressMessages" | "-messagesAsErrors" | "-teSpecOutDir" => i += 1,
             // TLC options without an effect on the result here, and Java's own options from the stand-in
             "-cleanup" | "-nowarning" | "-terse" | "-gzip" | "-debug" | "-noGenerateSpecTE" | "-noGenerateSpecTEBin" => {}
             _ if a.eq_ignore_ascii_case("-noTE") || a.eq_ignore_ascii_case("-noTEBin") => {}
@@ -710,17 +753,20 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             return 1;
         }
     };
-    if !json {
-        for o in &ignored {
-            let what = match *o {
-                "-continue" => "the check stops at the first violation",
-                "-difftrace" => "traces print every variable in every state",
-                "-dumpTrace" | "-loadTrace" => "no trace file is written or read",
-                "-recover" => "the check starts from the initial states",
-                "-dfid" => "the search is breadth-first",
-                _ => "it has no effect",
-            };
-            host.print(&format!("Warning: the option {} is not supported by everystate: {}.\n", o, what));
+    let mut warnings: Vec<String> = vec![];
+    for o in &ignored {
+        let what = match *o {
+            "-continue" => "the check stops at the first violation",
+            "-difftrace" => "traces print every variable in every state",
+            "-dumpTrace" | "-loadTrace" => "no trace file is written or read",
+            "-recover" => "the check starts from the initial states",
+            "-dfid" => "the search is breadth-first",
+            "-maxSetSize" => "the largest set that is built is not changed",
+            _ => "it has no effect",
+        };
+        warnings.push(format!("the option {} is not supported by everystate: {}.", o, what));
+        if !json {
+            host.print(&format!("Warning: {}\n", warnings[warnings.len() - 1]));
         }
     }
     let spec_path = if spec.ends_with(".tla") { spec.clone() } else { format!("{}.tla", spec) };
@@ -737,7 +783,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             cfg_path = in_dir;
         }
     }
-    let rep = Reporter { tool, host: host.clone(), init_label: RefCell::new(None), coverage: RefCell::new(None) };
+    let rep = Reporter { tool, host: host.clone(), init_label: RefCell::new(None), coverage: RefCell::new(None), warnings };
     let t0 = host.now_ms();
     let parsed: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(vec![]));
     let mut libs = vec![dir.clone()];
@@ -850,7 +896,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         Err(e) => {
             if json {
                 let (o, code) = setup_error_json(&e);
-                host.print(&format!("{}\n", o));
+                rep.json(&o);
                 return code;
             }
             return match &*e {
@@ -889,7 +935,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                 if json {
                     let mut o = String::from("{\"status\":\"setup-error\",\"kind\":\"config\",\"message\":");
                     json_str(&e, &mut o);
-                    host.print(&format!("{}}}\n", o));
+                    rep.json(&(o + "}"));
                     return 1;
                 }
                 rep.msg(1000, 1, &e);
@@ -903,7 +949,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     if let Some(t) = &model.refused {
         let (code, exit) = if t.kind == "real" { (2244, 151) } else { (2265, 255) };
         if json {
-            host.print(&format!("{}\n", setup_error_json(&Fail::Tla(t.clone())).0));
+            rep.json(&setup_error_json(&Fail::Tla(t.clone())).0);
             return exit;
         }
         rep.msg(code, 1, &t.msg);
@@ -921,7 +967,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         Some(Err(e)) => {
             let e = Fail::Tla(TlaError { msg: format!("The state store cannot be opened: {}", e), loc: None, module: None, kind: "config", in_fcn: false });
             if json {
-                host.print(&format!("{}\n", setup_error_json(&e).0));
+                rep.json(&setup_error_json(&e).0);
                 return 151;
             }
             if let Fail::Tla(t) = &e {
@@ -944,7 +990,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         if let Some(lines) = checker.coverage().filter(|_| res.print_summary) {
             o.insert_str(o.len() - 1, &coverage_json(&lines));
         }
-        host.print(&format!("{}\n", o));
+        rep.json(&o);
         return exit_of(&res);
     }
     *rep.coverage.borrow_mut() = checker.coverage();

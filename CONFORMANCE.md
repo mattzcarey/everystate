@@ -290,7 +290,9 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
 - TLC's bound on a set it constructs (`-maxSetSize`, one million elements) is applied only to what a
   filter keeps of a set that cannot be built (`SUBSET S` with more than 26 elements in S, a large
   `kSubset`), and to a set of functions, records or tuples of more than 50 million elements; other
-  sets may be larger than TLC allows.
+  sets may be larger than TLC allows. The option's value is checked as TLC checks it and then changes
+  nothing, which a warning says (the member `warnings` of the `-json` result): a model that TLC stops
+  with `-maxSetSize 100` is checked as without the option.
 - Sets of 2^31 elements or more, which TLC cannot count, end a run with TLC's error (its text, its
   exception class, its exit status; under `-generate` its whole output). What still differs, of 270
   small models (27 uses of 10 such sets) compared with TLC:
@@ -340,6 +342,11 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
     `[4,5]`, and `ToJsonArray([a |-> 1])` is an error where `ToJsonArray("a" :> 1)` is `{"a":1}`.
     everystate has one form for equal values and gives the second answer of each pair, and `{}` for the
     empty sequence.
+  - `Json!JsonDeserialize` and `ndJsonDeserialize` read JSON as its grammar has it. TLC reads it with
+    Gson, which also takes strings in single quotes, member names without quotes, `;` for `,`, `=` and
+    `=>` for `:`, and `NaN` (as the string `"NaN"`): each of these is an error here ("Malformed JSON",
+    exit status 10). A `\u` escape for half of a pair without the other half is U+FFFD here, as a
+    string is a sequence of Unicode characters, and the half itself in TLC.
   - `CSV!CSVRead` of a line with fewer fields than there are column names: TLC makes a record with all
     the names and the fields there are, which fails when it is sorted or the missing field is read
     ("Index 2 out of bounds for length 2"). So printing it, comparing it with a record of as many fields

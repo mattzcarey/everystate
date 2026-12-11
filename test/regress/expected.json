@@ -4148,5 +4148,10 @@
   "exit": 75,
   "generated": 3,
   "distinct": 3
+ },
+ "record-set-evaluated-as-written": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
  }
 }

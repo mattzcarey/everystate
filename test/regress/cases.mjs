@@ -914,4 +914,12 @@ ASSUME AssertError("${message}", ${e})`) })),
   // the same message where it ends a search: in the invariant of the initial state, and in a step
   { name: 'choose-none-in-invariant', cfg: INV, tla: m('ChooseNone', 'Naturals', "VARIABLE v\nInit == v = 0\nNext == v < 3 /\\ v' = v + 1\nInv == (CHOOSE x \\in {} : TRUE) = v") },
   { name: 'choose-none-in-step', cfg: INV, tla: m('ChooseNone', 'Naturals', "VARIABLE v\nInit == v = 0\nNext == v' = IF v < 2 THEN v + 1 ELSE CHOOSE x \\in 1..v : x > v\nInv == TRUE") },
+  // the sets of [a : S, b : T] are evaluated in the order written, not in the order of the field names
+  // (`zb` is the older string here)
+  { name: 'record-set-evaluated-as-written', cfg: INV, tla: m('RecSetOrder', 'Naturals, TLC', `VARIABLE x
+Early == [zb |-> 1]
+Init == /\\ [za : IF TLCSet(1, 1) THEN {1} ELSE {}, zb : IF TLCSet(1, 2) THEN {1} ELSE {}] # {}
+        /\\ x = TLCGet(1)
+Next == x' = x
+Inv == x = 2`) },
 ];

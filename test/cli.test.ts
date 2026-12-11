@@ -24,6 +24,62 @@ test("TLC and Java options without an effect on the result are accepted silently
   assert.equal(r.status, 12);
   assert.doesNotMatch(r.stdout, /Warning|unrecognized/);
 });
+// With -json the result is all that is printed, so the warning is a member of it (and only then: the
+// result of a run without such an option is what it was).
+test('-json reports an unsupported option in "warnings"', () => {
+  const warnings = ['the option -continue is not supported by everystate: the check stops at the first violation.'];
+  let r = run('-json', '-continue');
+  assert.equal(r.status, 12);
+  assert.deepEqual(JSON.parse(r.stdout).warnings, warnings);
+  assert.equal(JSON.parse(r.stdout).status, 'invariant');
+  assert.equal(r.stdout.replace(',"warnings":' + JSON.stringify(warnings), ''), run('-json').stdout);
+  assert.doesNotMatch(run('-json').stdout, /warnings/);
+  r = run('-json', '-continue', '-simulate', 'num=2', '-depth', '3');
+  assert.deepEqual(JSON.parse(r.stdout).warnings, warnings);
+  r = run('-json', '-continue', '-config', 'NoSuch.cfg');
+  assert.equal(JSON.parse(r.stdout).status, 'setup-error');
+  assert.deepEqual(JSON.parse(r.stdout).warnings, warnings);
+});
+// TLC's messages for a value that is not a size. A value it accepts changes nothing here (the sets that
+// are refused for their size are the same), which is said: without the warning a model that TLC stops
+// at the bound would seem to pass with it.
+test('-maxSetSize is checked as TLC checks it and reported as unsupported', () => {
+  let r = run('-maxSetSize', '100');
+  assert.equal(r.status, 12);
+  assert.match(r.stdout, /^Warning: the option -maxSetSize is not supported by everystate: the largest set that is built is not changed\.\n/);
+  assert.match(JSON.parse(run('-json', '-maxSetSize', '100').stdout).warnings[0], /^the option -maxSetSize is not supported/);
+  for (const [value, message] of [['abc', 'An integer for maxSetSize required. But encountered abc'], ['0', 'Value in interval [0, 2147483647] for maxSetSize required. But encountered 0'],
+    ['-1', 'Value in interval [0, 2147483647] for maxSetSize required. But encountered -1']]) {
+    r = run('-maxSetSize', value);
+    assert.equal(r.status, 1, value);
+    assert.ok(r.stdout.startsWith(`Error: Error: ${message}\n`), r.stdout);
+  }
+  r = spawnSync(bin, ['Counter.tla', '-maxSetSize'], { cwd: path.resolve(here, '../examples'), encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, 'Error: Error: maxSetSize required.\n');
+});
+// -config without a value used to mean the default file, -dump without one no dump. (TLC has the message
+// for -dump too, but ends with an exception before it gets there; the exit status is the same.) `dot`
+// with nothing after it is a file name, as in TLC.
+test('-config and -dump without a value are errors', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-novalue-'));
+  fs.writeFileSync(path.join(dir, 'T.tla'), "---- MODULE T ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\n====\n");
+  fs.writeFileSync(path.join(dir, 'T.cfg'), 'INIT Init\nNEXT Next\n');
+  const last = (...args: string[]) => spawnSync(bin, ['T.tla', ...args], { cwd: dir, encoding: 'utf8' });
+  let r = last('-config');
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, 'Error: Error: expect a file name for -config option.\n');
+  for (const args of [['-dump'], ['-dump', 'projected:x']]) {
+    r = last(...args);
+    assert.equal(r.status, 1, args.join(' '));
+    assert.equal(r.stdout, 'Error: Error: A file name for dumping states required.\n');
+  }
+  r = last('-dump', 'dot');
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(fs.readFileSync(path.join(dir, 'dot.dump'), 'utf8'), 'State 1:\nx = 0\n\n');
+  fs.rmSync(dir, { recursive: true });
+});
 
 // Issue 8: the error trace and the edges of `-dump dot,actionlabels` name a step the same way. The command
 // follows current TLC (`Run(TRUE)`), the Java stand-in, which presents itself as TLC 2.19, that release (`Run`).
@@ -940,6 +996,21 @@ test('NodesOfDirectedMultiGraph is an error that names the operator', async () =
   const r = await assume('SVG', 'NodesOfDirectedMultiGraph({"v1", "v2"}, {<<"v1", "v2">>}, [algo |-> "Sugiyama", view_width |-> 100, view_height |-> 100, layering |-> "LONGEST_PATH", node_width |-> 5, node_height |-> 5])');
   assert.equal(r.status, 10);
   assert.match(r.stdout, /\nSVG!NodesOfDirectedMultiGraph is not supported: /);
+});
+
+// Two \u escapes that are the halves of a pair are one character, the one the file can also hold as it is.
+// The halves used to be read one by one, each as U+FFFD. (An escape after a first half that is not a
+// second half is still read by itself.) The values are TLC's.
+test('JsonDeserialize joins the two \\u escapes of a pair', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-json-'));
+  fs.writeFileSync(path.join(dir, 'pair.json'), '["\\ud83d\\ude00", "\u{1f600}", "\\ud83d\\u0041"]');
+  fs.writeFileSync(path.join(dir, 'T.tla'), '---- MODULE T ----\nEXTENDS Naturals, TLC, Json, Sequences\nASSUME PrintT(LET j == JsonDeserialize("pair.json") IN <<j[1] = j[2], Len(j[1]), Len(j[3]), SubSeq(j[3], 2, 2)>>)\n====\n');
+  fs.writeFileSync(path.join(dir, 'T.cfg'), '');
+  const r = spawnSync(bin, ['T.tla'], { cwd: dir, encoding: 'utf8' });
+  fs.rmSync(dir, { recursive: true });
+  assert.equal(r.status, 0, r.stdout);
+  assert.ok(r.stdout.includes('\n<<TRUE, 2, 2, "A">>\n'), r.stdout);
 });
 
 // The messages of TLC's CBOR override, each with the offset of the item it is about.

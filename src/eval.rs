@@ -2392,10 +2392,12 @@ impl Evaluator {
             E::RecSet(fields) => {
                 let mut idx: Vec<usize> = (0..fields.len()).collect();
                 idx.sort_by_key(|&i| fields[i].0 .0);
+                // the sets are evaluated in the order written, as in TLC, and kept in the order of the names
                 let mut sets = Vec::with_capacity(fields.len());
-                for &i in &idx {
-                    sets.push(self.eval_set(&fields[i].1, ctx)?);
+                for f in fields {
+                    sets.push(Some(self.eval_set(&f.1, ctx)?));
                 }
+                let sets = idx.iter().map(|&i| sets[i].take().unwrap()).collect();
                 Ok(Value::Set(Rc::new(SetV::new(SetK::RecSet(Rc::new(idx.iter().map(|&i| fields[i].0).collect()), sets)))))
             }
             E::Except { base, updates } => {

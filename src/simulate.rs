@@ -959,7 +959,7 @@ pub(crate) fn run_cli(rep: &Reporter, model: &Model, opts: &SimOptions, deadlock
     if json {
         // (a postcondition after a violation is evaluated for what it does; the result is the violation)
         out.postconditions(model);
-        rep.host.print(&format!("{}\n", sim_json(model, &out, &opts, false)));
+        rep.json(&sim_json(model, &out, &opts, false));
         return code;
     }
     let summary = || {

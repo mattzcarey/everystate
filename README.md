@@ -345,6 +345,11 @@ everystate [options] SPEC[.tla]
   -DTLA-Library=DIR[:DIR...]   more directories to look for modules in, after the spec's own
 ```
 
+TLC's other options are accepted. Those that would change what is checked or reported and are not
+implemented (`-continue`, `-difftrace`, `-dfid`, `-recover`, `-maxSetSize`, `-dumpTrace`, ...) give a
+line `Warning: the option -continue is not supported by everystate: ...` before anything else, and
+with `-json` the same text in an array `warnings` of the result.
+
 Exit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 150 parse error,
 151 config error. An expression that cannot be evaluated gives TLC's status for it: 75 in most places,
 255 or 14 (`Assert`) where TLC gives those. As in TLC, an invariant or property that is constant is
