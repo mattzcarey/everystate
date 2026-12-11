@@ -952,4 +952,74 @@ Inv == x = 2`) },
     'part-of-assume-prove': 'THEOREM T == ASSUME Inv, Op(1) = 1 PROVE Op(2) = 2\nTHEOREM T!1 => T!3\nTHEOREM T2 == T!3!1 = 2',
     'accepted': 'THEOREM T1 == Op(1) = 1\nTHEOREM Op(2) = 2 /\\ T1\nTHEOREM T2 == ASSUME NEW c \\in Nat PROVE Op(c) = c\nPROOF <1>1. Op(c) = c BY DEF Op\n<1>2. QED BY <1>1\nCOROLLARY T1 => Inv OBVIOUS\nPROPOSITION Spec == [][v\' = v]_v',
   }).map(([n, thm]) => ({ name: 'theorem-statement-' + n, cfg: INV0, tla: m('Thm', 'Naturals', `VARIABLE v\nOp(a) == a\nInit == v = 0\nNext == v' = v\nInv == v = 0\n${thm}`) })),
+  // The set on the right of \in is evaluated once when it is a closed constant (`Evaluator::member_set`).
+  // The sets here are not, or are but must still give TLC's answer: one kept from the first evaluation
+  // where it depends on a bound variable, a parameter, a LET definition, the state, what an instance
+  // substitutes or an operator with an effect changes the verdict or the counts.
+  ...Object.entries({
+    'quantifier': 'Inv == \\A i \\in 0..5 : (x \\in 0..i) = (x <= i)',
+    'exists': 'Inv == (\\E i \\in 0..2 : x \\notin 0..i) = (x > 0)',
+    'function': 'Inv == [i \\in 0..5 |-> x \\in 0..i] = [i \\in 0..5 |-> x <= i]',
+    'set-filter': 'Inv == {i \\in 0..5 : x \\in 0..i} = x..5',
+    'set-map': 'Inv == {<<i, x \\in 0..i>> : i \\in 0..5} = {<<i, x <= i>> : i \\in 0..5}',
+    'choose': 'Inv == (CHOOSE i \\in 0..5 : x \\in i..i) = x',
+    'parameter': 'Up(n) == x \\in 0..n\nInv == \\A i \\in 0..5 : Up(i) = (x <= i)',
+    'set-parameter': 'In(S) == x \\in S \\cup {}\nInv == In(0..5) /\\ ~In(6..9) /\\ In({x})',
+    'lambda': 'Ap(F(_), v) == F(v)\nInv == \\A i \\in 0..5 : Ap(LAMBDA n : x \\in 0..n, i) = (x <= i)',
+    'recursive-parameter': 'RECURSIVE Cnt(_)\nCnt(n) == IF n = 0 THEN 0 ELSE (IF x \\in 1..n THEN 1 ELSE 0) + Cnt(n - 1)\nInv == Cnt(5) = IF x = 0 THEN 0 ELSE 6 - x',
+    'recursive-function': 'f[n \\in 0..5] == IF n = 0 THEN 0 ELSE (IF x \\in 1..n THEN 1 ELSE 0) + f[n - 1]\nInv == f[5] = IF x = 0 THEN 0 ELSE 6 - x',
+    'let': 'Inv == LET n == x + 1 IN x \\in 0..n /\\ (n + 1) \\notin 0..n',
+    'let-of-bound': 'Inv == \\A i \\in 0..5 : LET n == i IN (x \\in 0..n) = (x <= i)',
+    'let-operator': 'Inv == LET S(k) == 0..k IN \\A i \\in 0..5 : (x \\in S(i)) = (x <= i)',
+    'let-inside': 'Inv == \\A i \\in 0..5 : (x \\in (LET n == i + 1 IN 0..n)) = (x <= i + 1)',
+    'state': 'Inv == x \\in 0..x /\\ (x + 1) \\notin 0..x',
+    'state-in-definition': 'S == 0..x\nT == S \\cup {7}\nInv == x \\in T /\\ (x + 1) \\notin T \\ {7}',
+    'primed': ["Inv == TRUE", "x < 5 /\\ x' = x + 1 /\\ x \\in 0..(x' - 1) /\\ x' \\notin 0..(x' - 1)"],
+    'in-action': ["Inv == x <= 5", "\\E i \\in 1..3 : x \\in 0..i /\\ x' = x + i"],
+    'register': ['ASSUME TLCSet(1, 0)\nInv == x \\in 0..TLCGet(1)', "x < 5 /\\ x' = x + 1 /\\ TLCSet(1, x + 1)"],
+    'effect-in-definition': ['G == TLCGet(1)\nP == IF PrintT("definition") THEN 5 ELSE 0\nInv == x \\in 0..G \\cup {} /\\ x \\in 0..P \\cup {}', "x < 5 /\\ x' = x + 1 /\\ TLCSet(1, x + 1)", 'x = 0 /\\ TLCSet(1, 0)'],
+    'printt': 'Inv == x \\in (IF PrintT("evaluated") THEN 0..5 ELSE {})',
+    'random': 'Inv == x \\in 0..RandomElement({5, 6})',
+    // closed constants: kept, and the answer is the same
+    'constant-holds': 'K == 0..3\nInv == x \\in {k + 10 : k \\in 0..2} \\cup K \\cup (LET n == 5 IN 4..n)',
+    'constant-violated': 'Inv == x \\in 0..3 \\cup {7}',
+    'constant-notin': 'Inv == x \\notin 6..9 \\cup {k \\in 0..9 : k > 7}',
+    'constant-fails': 'Inv == x < 3 \\/ x \\in 0..5 \\cup {CHOOSE k \\in {} : TRUE}',
+    'constant-filter': 'Inv == x \\in {k \\in 0..9 : k < 6} /\\ {x} \\in {s \\in SUBSET (0..5) : s # {}}',
+  }).map(([n, b]) => [n, typeof b === 'string' ? [b] : b]).map(([n, [inv, next = "x < 5 /\\ x' = x + 1", init = 'x = 0']]) => ({ name: 'member-set-' + n, cfg: INV,
+    tla: m('MemberSet', 'Naturals, TLC', `VARIABLE x\nInit == ${init}\nNext == ${next}\n${inv}`) })),
+  // a declared constant: of the configuration, replaced by a definition, and what each of two instances
+  // substitutes for it; a variable of the instance that stands for an expression on the state
+  { name: 'member-set-declared-constant', cfg: INV + 'CONSTANT N = 5\n', tla: m('MemberSet', 'Naturals', "CONSTANT N\nVARIABLE x\nInit == x = 0\nNext == x < 5 /\\ x' = x + 1\nInv == x \\in 0..N /\\ (x + 6) \\notin 0..N") },
+  { name: 'member-set-replaced-constant', cfg: INV + 'CONSTANT N <- Lim\n', tla: m('MemberSet', 'Naturals', "CONSTANT N\nVARIABLE x\nLim == 4\nInit == x = 0\nNext == x < 5 /\\ x' = x + 1\nInv == x \\in 0..N") },
+  ...Object.entries({ '': 'A!Ok /\\ (B!Ok = (x <= 2))', '-definition': 'A!OkDef /\\ (B!OkDef = (x <= 2))', '-order': '(B!Ok = (x <= 2)) /\\ A!Ok', '-variable': 'A!OkVar /\\ ~B!OkVar' })
+    .map(([n, inv]) => ({ name: 'member-set-instance' + n, cfg: INV, also: ['MemberSetInner.tla'],
+      tla: m('MemberSet', 'Naturals', `VARIABLE x\nA == INSTANCE MemberSetInner WITH N <- 5, v <- x\nB == INSTANCE MemberSetInner WITH N <- 2, v <- x - 1\nInit == x = 0\nNext == x < 5 /\\ x' = x + 1\nInv == ${inv}`) })),
+  // a definition of constant level that reads a register (`T`) where the set leaves it to be evaluated
+  // later, in a lazy filter that is an element: nothing is read when the set is made, and the filter
+  // keeps what it finds the first time, so the set is not kept
+  ...Object.entries({
+    'in-set': '{{x}} \\in {{s \\in SUBSET (0..5) : s = {T}}} \\cup {}',
+    'in-tuple': '<<{{x}}>> \\in {<<{s \\in SUBSET (0..5) : s = {T}}>>} \\cup {}',
+    'in-set-map': '{{x}} \\in {{s \\in SUBSET (0..5) : s = {T + j}} : j \\in {0}}',
+    'in-product': '<<{{x}}, 1>> \\in {{s \\in SUBSET (0..5) : s = {T}}} \\X {1}',
+    'in-records': '[a |-> {{x}}] \\in [a : {{s \\in SUBSET (0..5) : s = {T}}}]',
+    'level': '{{x + 1}} \\in {{s \\in SUBSET (0..6) : s = {TLCGet("level")}}} \\cup {}',
+    'level-in-definition': '{{x + 1}} \\in {{s \\in SUBSET (0..6) : s = {L}}} \\cup {}',
+  }).map(([n, inv]) => ({ name: 'member-set-delayed-' + n, cfg: INV,
+    tla: m('MemberSet', 'Naturals, TLC', `VARIABLE x\nT == TLCGet(1)\nL == TLCGet("level")\nInit == x = 0 /\\ TLCSet(1, 0)\nNext == x < 5 /\\ x' = x + 1 /\\ TLCSet(1, x + 1)\nInv == ${inv}`) })),
+  // the same for the set of an `x \in S` that assigns `x` in the initial predicate (`Evaluator::init_set`),
+  // which is kept for the enumeration: the register differs from one value of `y` to the next
+  ...Object.entries({
+    'definition': ['{T}', 'x = y'],
+    'in-definition': ['U', 'x = y'],
+    'interval': ['T..T', 'x = y'],
+    'filter': ['{k \\in 0..2 : k = T}', 'x = y'],
+    'set-map': ['{k + T : k \\in {0}}', 'x = y'],
+    'let': ['LET n == T IN {n}', 'x = y'],
+    'lazy-filter': ['{s \\in SUBSET (0..2) : s = {T}}', 'x = {y}'],
+    'lazy-filter-in-set': ['{{s \\in SUBSET (0..2) : s = {T}}}', 'x = {{y}}'],
+    'lazy-filter-in-records': ['[a : {{s \\in SUBSET (0..2) : s = {T}}}]', 'x = [a |-> {{y}}]'],
+  }).map(([n, [set, inv]]) => ({ name: 'init-set-register-' + n, cfg: INV,
+    tla: m('InitSet', 'Naturals, TLC', `VARIABLES x, y\nT == TLCGet(1)\nU == {T}\nInit == y \\in 0..2 /\\ TLCSet(1, y) /\\ x \\in ${set}\nNext == UNCHANGED <<x, y>>\nInv == ${inv}`) })),
 ];

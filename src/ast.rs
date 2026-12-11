@@ -176,6 +176,8 @@ pub struct Node {
     pub module: Cell<Option<Name>>,
     pub lvl: Cell<i8>,
     pub tf: Cell<i8>,                    // cache of modules::tail_fn (-1 unknown)
+    pub closed: Cell<i8>,                // cache of modules::closed (-1 unknown; 2: closed, and its set is not kept)
+    pub kept: OnceCell<Rc<crate::value::SetV>>, // the set of a closed constant on the right of \in (Evaluator::member_set)
     pub op_arg: Cell<bool>,              // a bare operator name where an operator argument is expected
     pub ld: Cell<Option<LocalDef>>,      // App resolved to a local definition
     pub junction: bool, // a junction list of two or more items
@@ -187,7 +189,7 @@ pub struct Node {
 
 impl Node {
     pub fn new(loc: Loc, e: E) -> Node {
-        Node { loc, module: Cell::new(None), lvl: Cell::new(-1), tf: Cell::new(-1), op_arg: Cell::new(false), ld: Cell::new(None), junction: false, paren: None, wraps: Vec::new(), e }
+        Node { loc, module: Cell::new(None), lvl: Cell::new(-1), tf: Cell::new(-1), closed: Cell::new(-1), kept: OnceCell::new(), op_arg: Cell::new(false), ld: Cell::new(None), junction: false, paren: None, wraps: Vec::new(), e }
     }
     pub fn is_k(&self, k: K) -> bool {
         matches!(&self.e, E::Op(k2, _) if *k2 == k)

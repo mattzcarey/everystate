@@ -1869,3 +1869,19 @@ test('a false assumption ends the run whatever the environment says', async () =
   }
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// The set on the right of \in is kept from its first evaluation only when it is a closed constant
+// (`Evaluator::member_set`). One with a PrintT in it is not: TLC prints in each of the 6 states.
+test('a set with PrintT on the right of \\in is evaluated in every state', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const { cases } = await import('./regress/cases.mjs');
+  const c = (cases as { name: string; tla: string; cfg: string }[]).find(c => c.name === 'member-set-printt')!;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-memberset-'));
+  fs.writeFileSync(path.join(dir, 'MemberSet.tla'), c.tla);
+  fs.writeFileSync(path.join(dir, 'MemberSet.cfg'), c.cfg);
+  for (const env of [{}, { EVERYSTATE_EVAL: 'tree' }] as Record<string, string>[]) {
+    const r = spawnSync(bin, ['-workers', '1', 'MemberSet.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+    assert.equal((r.stdout.match(/^"evaluated"$/gm) ?? []).length, 6, r.stdout);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

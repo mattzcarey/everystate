@@ -927,9 +927,14 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
     })
 }
 
+/// EVERYSTATE_EVAL_DEBUG, read once: `Comp::act` asks on every step that ends with every variable assigned.
+fn eval_debug() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("EVERYSTATE_EVAL_DEBUG").is_some())
+}
 /// EVERYSTATE_EVAL_DEBUG: each fallback site reports itself the first time it runs.
 fn debug_fb(seen: &Cell<bool>, what: &str, node: N) {
-    if !seen.replace(true) && std::env::var_os("EVERYSTATE_EVAL_DEBUG").is_some() {
+    if !seen.replace(true) && eval_debug() {
         eprintln!("fallback {} at line {} col {} to line {} col {}", what, node.loc[0], node.loc[1], node.loc[2], node.loc[3]);
     }
 }
@@ -1114,7 +1119,7 @@ pub(crate) fn builtin_same_again(d: &'static Def) -> bool {
 /// May evaluating `n` reach an operator with an effect? (Conservative: anything not understood counts.)
 fn impure(n: N, seen: &mut HashSet<usize>) -> bool {
     let r = impure0(n, seen);
-    if r && std::env::var_os("EVERYSTATE_EVAL_DEBUG").is_some() {
+    if r && eval_debug() {
         if let E::App { name, r, .. } = &n.e {
             eprintln!("  (may have an effect, or is not understood: {}{} at line {})", name, match r.get() { Res::Def(d) => format!(" of module {}{}", d.module, if d.inst.is_some() { " (instance)" } else { "" }), Res::Decl(_) => " (substituted declaration)".into(), _ => String::new() }, n.loc[0]);
         }
@@ -3510,7 +3515,7 @@ impl Comp {
         let sc = sc.clone();
         Box::new(move |cx, k| {
             if cx.ev.n_assigned.get() == cx.nv {
-                if std::env::var_os("EVERYSTATE_EVAL_DEBUG").is_some() {
+                if eval_debug() {
                     eprintln!("fallback all-assigned at line {} col {}", n.loc[0], n.loc[1]);
                 }
                 cx.fallbacks.set(cx.fallbacks.get() + 1);
@@ -4897,7 +4902,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         let (root, clear) = match root {
             Some(x) => x,
             None => {
-                if std::env::var_os("EVERYSTATE_EVAL_DEBUG").is_some() {
+                if eval_debug() {
                     eprintln!("action {}{} is not compiled (an operator with an effect, or a context that is not plain values and LET definitions)", a.name, a.params);
                 }
                 actions.push(None);
@@ -4908,7 +4913,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         let body = c.act(a.e, &root);
         units.append(&mut c.unit_stats);
         let skel = c.skel.take().filter(|_| model.vars.len() > 0).map(|sk| if clear.is_empty() { sk } else { Skel::Pre { ops: clear.clone(), body: Box::new(sk) } }).filter(|sk| sk.depth() <= PATH_MAX);
-        if std::env::var_os("EVERYSTATE_EVAL_DEBUG").is_some() {
+        if eval_debug() {
             eprintln!("action {}: {}", a.name, if skel.is_some() { "runs on ids" } else { "runs on values" });
         }
         let run: AE = if clear.is_empty() {
@@ -5228,7 +5233,7 @@ impl Plans {
                 m[2],
                 m[3]
             );
-            if std::env::var_os("EVERYSTATE_EVAL_DEBUG").is_some() {
+            if eval_debug() {
                 for u in &self.units {
                     cache += &format!(
                         "  unit at line {} col {}: {} lookups, {} hits{}; last verdict on {:.0} ns per state without against {:.0} ns with the cache ({} states)\n",

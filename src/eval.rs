@@ -550,6 +550,30 @@ fn captures_ctx(v: &Value) -> bool {
     }
 }
 
+/// Does `v` hold, at any depth, something that is evaluated later (a lazy filter, a function that is
+/// not built, an operator)? What that will read is not counted when `v` is made, and its result stays
+/// in `v`: one made from `T == TLCGet(1)` answers in every state with the register of the first.
+fn delayed(v: &Value) -> bool {
+    fn set(s: &SetV) -> bool {
+        match &s.k {
+            SetK::Filter(_) => true,
+            SetK::Enum(es) | SetK::Raw(es) => es.iter().any(delayed),
+            SetK::Cup(a, b) | SetK::Cap(a, b) | SetK::Diff(a, b) | SetK::FcnSet(a, b) => set(a) || set(b),
+            SetK::Subset(a) | SetK::Seq(a) | SetK::KSubset(_, a) => set(a),
+            SetK::RecSet(_, ss) | SetK::Cross(ss) | SetK::Union(ss) => ss.iter().any(|x| set(x)),
+            SetK::Interval(..) | SetK::Inf(_) | SetK::Any => false,
+        }
+    }
+    match v {
+        Value::Closure(_) | Value::LazyFcn(_) | Value::DefRef(_) | Value::Thunk(_) => true,
+        Value::Set(s) => set(s),
+        Value::Tuple(t) => t.e.iter().any(delayed),
+        Value::Record(r) => r.vals.iter().any(delayed),
+        Value::Fcn(f) => f.dom.iter().any(delayed) || f.vals.iter().any(delayed),
+        Value::Undef | Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) => false,
+    }
+}
+
 /// Action composition (\cdot) is off by default, as in TLC; `-cdot` or the Java property
 /// `-Dtlc2.tool.impl.Tool.cdot=true` (Java shim) switches it on.
 pub static CDOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1881,10 +1905,12 @@ impl Evaluator {
         PlanRun(self, self.plan_run.replace(self.plan_seq.get()))
     }
     /// `eval_set` of the set of an `x \in S` that assigns `x` while the initial states are enumerated:
-    /// a set that is the same wherever it is met (`const_expr`) is evaluated once, so that it is not
+    /// a set that is the same wherever it is met (`modules::closed`) is evaluated once, so that it is not
     /// built again for every value of the variables enumerated before it, and the states made from it
     /// share its elements, which the search then interns once (`hashcons`).
-    /// (Not inside an instance, where a constant stands for what the instance substitutes for it.)
+    /// (Not inside an instance, where a constant stands for what the instance substitutes for it, and
+    /// not a set whose evaluation read a register after all or left something to evaluate later, as
+    /// for `member_set`.)
     fn init_set(&self, n: N, ctx: &C) -> R<Rc<SetV>> {
         if !self.init_mode.get() || base_of(ctx).is_some() {
             return self.eval_set(n, ctx);
@@ -1895,10 +1921,37 @@ impl Evaluator {
                 return Ok(s.clone());
             }
         }
+        let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
         let s = self.eval_set(n, ctx)?;
         let mut m = self.init_sets.borrow_mut();
         if !m.contains_key(&key) {
-            m.insert(key, const_expr(n).then(|| s.clone()));
+            let same = crate::modules::closed(n) && self.st_touch.get() == s0 && self.pr_touch.get() == p0 && !delayed(&Value::Set(s.clone()));
+            m.insert(key, same.then(|| s.clone()));
+        }
+        Ok(s)
+    }
+    /// `eval_set` of the set on the right of `\in`: a closed constant (`modules::closed`) is evaluated
+    /// once and kept on its node, so that a type invariant does not build its sets again in every
+    /// state. Kept only when it is what evaluating again would give: outside an instance (where a
+    /// constant stands for what the instance substitutes for it), when the evaluation read no state
+    /// after all (a definition of constant level may read a register), and not a set with something
+    /// in it that is evaluated later (`delayed`: its reads are still to come) nor one of the
+    /// keep-lazy evaluation. An error is not kept: it is raised again where it is met.
+    fn member_set(&self, n: N, ctx: &C) -> R<Rc<SetV>> {
+        if !crate::modules::closed(n) || base_of(ctx).is_some() {
+            return self.eval_set(n, ctx);
+        }
+        if let Some(s) = n.kept.get() {
+            return Ok(s.clone());
+        }
+        let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
+        let s = self.eval_set(n, ctx)?;
+        if n.closed.get() == 1 {
+            if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && self.kl.get() == 0 && !delayed(&Value::Set(s.clone())) {
+                let _ = n.kept.set(s.clone());
+            } else {
+                n.closed.set(2);
+            }
         }
         Ok(s)
     }
@@ -2474,7 +2527,7 @@ impl Evaluator {
                         }
                         in_as_made(&es, &x)?
                     }
-                    _ => self.eval_set(&a[1], ctx)?.contains(&x)?,
+                    _ => self.member_set(&a[1], ctx)?.contains(&x)?,
                 };
                 Ok(Value::Bool(r == (k == K::In)))
             }
@@ -4010,30 +4063,3 @@ impl Drop for PlanRun<'_> {
     }
 }
 
-/// Is `n` the same value wherever and whenever it is evaluated: no state, no name bound around it,
-/// nothing but constants, definitions without parameters of constant level (which are evaluated once
-/// anyway) and operators of the standard modules that are functions of their arguments (as
-/// `modules::let_free` allows)?
-fn const_expr(n: N) -> bool {
-    match &n.e {
-        E::Num(_) | E::Str(..) | E::Bool(_) => true,
-        E::Op(_, a) => a.iter().all(const_expr),
-        E::App { args, r, .. } => {
-            args.iter().all(const_expr)
-                && match r.get() {
-                    Res::Decl(dc) => !dc.is_var && dc.subst.get().is_none() && dc.arity == 0,
-                    Res::Def(x) => {
-                        let x = x.resolved();
-                        x.inst.is_none()
-                            && if x.builtin.get().is_some() {
-                                matches!(&*x.module.to_string(), "Naturals" | "Integers" | "Reals" | "Sequences" | "FiniteSets" | "Bags")
-                            } else {
-                                x.params.is_empty() && crate::modules::def_level(x) == 0
-                            }
-                    }
-                    _ => false,
-                }
-        }
-        _ => false,
-    }
-}

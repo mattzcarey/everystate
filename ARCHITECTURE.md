@@ -348,6 +348,18 @@ for every way of satisfying it, with the primed variables assigned in the next-s
 in init mode it assigns unprimed variables in `ev.cur`. `eval` computes values. Operator arguments and
 LET definitions are delayed (`Lazy`, `Bind::LetLazy`) and evaluated on first use, as in TLC. This path
 is the reference: it words every error, and everything else falls back to it.
+The set on the right of `\in` is evaluated once when it is a closed constant (`Evaluator::member_set`,
+`modules::closed`, the test `let_closed` makes for a LET definition: no variable, primed or not, no name
+bound around it, and of operators only those of Naturals, Integers, Reals, Sequences, FiniteSets and
+Bags, so none with an effect such as `PrintT`, `TLCGet` or `RandomElement`; a definition without
+parameters of constant level is evaluated once anyway). The value is kept on the node for the whole
+check, and only one that evaluating again would give: not inside an instance, not when the evaluation
+read the state after all (a definition of constant level may read a register: `T == TLCGet(1)`), not
+one with something in it, at any depth, that is evaluated later (`delayed`: a lazy filter, a function
+that is not built; what it reads is not counted when the set is made, and it keeps what it finds), not
+an error. `x \in {e1, ..., en}` is not concerned: that set is never built. A type invariant evaluated by the tree-walker, as in
+simulation, does not build its sets in every state: kvstore with `-simulate num=2000 -depth 50`, 3.99 G
+instructions before and 1.65 G after. Compiled plans do not use it.
 
 **2. Compiled plans (`compile.rs`, the default).** Before the search `compile` turns each action, each
 invariant and each state constraint (CONSTRAINT; the search and its workers evaluate one through
@@ -477,10 +489,10 @@ by a plan compiled for that node (`InitPlans::run_init`; only in no context): in
 `IInv` in each of the candidates `TypeOK` makes. A plan that fails leaves the part to the tree-walker,
 as for an invariant, and a false part is counted for `-coverage` as the tree-walker counts it.
 The set of an `x \in S` that assigns `x` is evaluated once per enumeration when it is the same wherever
-it is met (`Evaluator::init_set`, `const_expr`: literals, constants, definitions of constant level without
-parameters and operators of the standard modules, outside an instance), not again for every value of the
-variables before it, and the states made from it share its elements. Bakery (655,200 initial states):
-7% fewer instructions.
+it is met (`Evaluator::init_set`, `modules::closed`: a closed constant, outside an instance, whose
+evaluation read no register and left nothing to evaluate later, as for `member_set`), not again
+for every value of the variables before it, and the states made from it share its elements. Bakery
+(655,200 initial states): 7% fewer instructions.
 
 **3. The step cache (`stepcache.rs`, recorded and consulted in `compile.rs`; on by default, native only).**
 A *unit* is what is left of a compiled action below its top-level disjunctions, existential quantifiers

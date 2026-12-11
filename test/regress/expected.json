@@ -4258,5 +4258,255 @@
   "exit": 0,
   "generated": 2,
   "distinct": 1
+ },
+ "member-set-quantifier": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-exists": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-set-filter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-set-map": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-choose": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-parameter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-set-parameter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-lambda": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-recursive-parameter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-recursive-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-let": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-let-of-bound": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-let-operator": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-let-inside": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-state": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-state-in-definition": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-primed": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-in-action": {
+  "exit": 12,
+  "generated": 10,
+  "distinct": 7
+ },
+ "member-set-register": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-printt": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-random": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-constant-holds": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-constant-violated": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "member-set-constant-notin": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-constant-fails": {
+  "exit": 76,
+  "generated": 4,
+  "distinct": 4
+ },
+ "member-set-constant-filter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-declared-constant": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-replaced-constant": {
+  "exit": 12,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-instance": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-instance-definition": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-instance-order": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-instance-variable": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-effect-in-definition": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-delayed-in-set": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-delayed-in-tuple": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-delayed-in-set-map": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-delayed-in-product": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-delayed-in-records": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-delayed-level": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-delayed-level-in-definition": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "init-set-register-definition": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-in-definition": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-interval": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-filter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-set-map": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-let": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-lazy-filter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-lazy-filter-in-set": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
+ },
+ "init-set-register-lazy-filter-in-records": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 3
  }
 }
