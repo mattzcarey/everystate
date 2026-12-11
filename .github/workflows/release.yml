@@ -98,7 +98,13 @@ jobs:
           version=$(node -p "require('./package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if npm view "everystate@$version" version >/dev/null 2>&1; then echo "everystate@$version already published"; exit 0; fi
-          npm publish --access public
+          # The transparency log that signs the provenance sometimes answers 500: try three times.
+          for attempt in 1 2 3; do
+            if npm publish --access public; then break; fi
+            if npm view "everystate@$version" version >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 30
+          done
           echo "published=true" >> "$GITHUB_OUTPUT"
       - name: Attach the binaries to a GitHub release
         if: steps.publish.outputs.published == 'true'
