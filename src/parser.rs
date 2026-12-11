@@ -792,7 +792,7 @@ impl Parser {
                     }
                 }
                 Some(f) => left = self.mk(bl, bc, E::Op(f, vec![left, right])),
-                None => left = self.mk(bl, bc, E::App { name: name(op), args: vec![left, right], sel: None, r: Cell::new(Res::None), implicit: false }),
+                None => left = self.mk(bl, bc, E::App { name: name(op), args: vec![left, right], sel: None, r: Cell::new(Res::None) }),
             }
         }
         Ok(left)
@@ -835,7 +835,7 @@ impl Parser {
                     }
                 }
                 let e = if &*t.v == "-" {
-                    self.mk_t(&t, E::App { name: name("-."), args: vec![arg], sel: None, r: Cell::new(Res::None), implicit: false })
+                    self.mk_t(&t, E::App { name: name("-."), args: vec![arg], sel: None, r: Cell::new(Res::None) })
                 } else {
                     self.mk_t(&t, E::Op(fixed(&t.v).unwrap(), vec![arg]))
                 };
@@ -875,7 +875,7 @@ impl Parser {
                 e = self.mk(bl, bc, E::Op(K::Prime, vec![e]));
             } else if postfix(&t.v) {
                 self.next()?;
-                e = self.mk(bl, bc, E::App { name: name(&t.v), args: vec![e], sel: None, r: Cell::new(Res::None), implicit: false });
+                e = self.mk(bl, bc, E::App { name: name(&t.v), args: vec![e], sel: None, r: Cell::new(Res::None) });
             } else {
                 break;
             }
@@ -897,9 +897,9 @@ impl Parser {
     }
 
     fn op_ref(&self, t: &Tok) -> Node {
-        let app = |nm: &str, loc: Loc| Node::new(loc, E::App { name: name(nm), args: vec![], sel: None, r: Cell::new(Res::None), implicit: false });
+        let app = |nm: &str, loc: Loc| Node::new(loc, E::App { name: name(nm), args: vec![], sel: None, r: Cell::new(Res::None) });
         let f = match fixed(&t.v) {
-            None => return self.mk_t(t, E::App { name: name(&t.v), args: vec![], sel: None, r: Cell::new(Res::None), implicit: false }),
+            None => return self.mk_t(t, E::App { name: name(&t.v), args: vec![], sel: None, r: Cell::new(Res::None) }),
             Some(f) => f,
         };
         let loc: Loc = [t.line, t.col, t.line, t.ec];
@@ -927,7 +927,7 @@ impl Parser {
         if let Some(f) = fixed(&t.v) {
             return Ok(self.mk_t(t, E::Op(f, args)));
         }
-        Ok(self.mk_t(t, E::App { name: name(&t.v), args, sel: None, r: Cell::new(Res::None), implicit: false }))
+        Ok(self.mk_t(t, E::App { name: name(&t.v), args, sel: None, r: Cell::new(Res::None) }))
     }
 
     fn parse_args(&mut self) -> R<Vec<Node>> {
@@ -1135,7 +1135,7 @@ impl Parser {
                 nm.push('!');
                 nm.push_str(&self.next()?.v);
             }
-            e = self.mk_t(&t, E::App { name: name(&nm), args: vec![], sel: None, r: Cell::new(Res::None), implicit: false });
+            e = self.mk_t(&t, E::App { name: name(&nm), args: vec![], sel: None, r: Cell::new(Res::None) });
         } else {
             e = self.parse_primary()?;
         }
@@ -1218,7 +1218,7 @@ impl Parser {
             sel.push(Sel { k, nargs: args.len() - n0 });
         }
         let sel = if sel.len() > 1 { Some(sel) } else { None };
-        Ok(self.mk_t(&t, E::App { name: name(&nm), args, sel, r: Cell::new(Res::None), implicit: false }))
+        Ok(self.mk_t(&t, E::App { name: name(&nm), args, sel, r: Cell::new(Res::None) }))
     }
 
     fn parse_keyword_expr(&mut self, t: &Tok) -> R<Node> {

@@ -217,7 +217,7 @@ fn mk_app(nm: &str, sym: Sym) -> N {
         Sym::Def(d) => (d.loc, Res::Def(d)),
         Sym::Decl(d) => ([0; 4], Res::Decl(d)),
     };
-    leak(Node::new(loc, E::App { name: name(nm), args: vec![], sel: None, r: Cell::new(r), implicit: false }))
+    leak(Node::new(loc, E::App { name: name(nm), args: vec![], sel: None, r: Cell::new(r) }))
 }
 
 struct Builder {
@@ -971,15 +971,15 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
                 return config_err(format!("The possible {} specified in the configuration file\nis a temporal formula; only state- and action-level predicates are supported.", n));
             }
             str_id(n);
-            let arg0 = Node::new(sd.loc, E::App { name: name(n), args: vec![], sel: None, r: Cell::new(Res::Def(sd)), implicit: false });
-            let e: N = leak(Node::new(sd.loc, E::App { name: name("_Track"), args: vec![arg0, strn(n)], sel: None, r: Cell::new(Res::Def(track)), implicit: false }));
+            let arg0 = Node::new(sd.loc, E::App { name: name(n), args: vec![], sel: None, r: Cell::new(Res::Def(sd)) });
+            let e: N = leak(Node::new(sd.loc, E::App { name: name("_Track"), args: vec![arg0, strn(n)], sel: None, r: Cell::new(Res::Def(track)) }));
             let p = Pred { name: n.clone(), e, ctx: None };
             if lv <= 1 {
                 constraints.push(p);
             } else {
                 action_constraints.push(p);
             }
-            let ce: N = leak(Node::new(sd.loc, E::App { name: name("_CheckName"), args: vec![strn(n)], sel: None, r: Cell::new(Res::Def(check)), implicit: false }));
+            let ce: N = leak(Node::new(sd.loc, E::App { name: name("_CheckName"), args: vec![strn(n)], sel: None, r: Cell::new(Res::Def(check)) }));
             let (loc, module) = body_loc(Sym::Def(sd));
             postconditions.push(PostCond { possible: true, pred: Pred { name: n.clone(), e: ce, ctx: None }, loc, module });
         }

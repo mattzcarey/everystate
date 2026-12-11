@@ -161,7 +161,6 @@ node! {
     defs / set_defs / defs_opt: Expr,
     lhs / set_lhs / lhs_opt: Ast,
     decls / set_decls / decls_opt: V<Ast>,
-    macros / set_macros / macros_opt: V<Ast>,
     prcds / set_prcds / prcds_opt: V<Ast>,
     procs / set_procs / procs_opt: V<Ast>,
     body / set_body / body_opt: V<Ast>,
@@ -618,50 +617,8 @@ impl Printer {
                 s
             }
             K::Goto => format!("{}[type |-> \"goto\",  to |-> \"{}\"]", lc, n.to()),
-            K::Macro => {
-                let mut s = self.indent(&lc);
-                s += &format!("[name   |-> \"{}\", ", name);
-                s += &self.new_line();
-                s += &self.indent(" params |-> ");
-                s += &self.quoted_plain(n.sparams_opt());
-                s += ",";
-                self.end_indent();
-                s += &self.new_line();
-                s += &self.field(" body   |-> ", n.body_opt(), "]");
-                self.end_indent();
-                s
-            }
-            K::MacroCall => {
-                let mut s = self.indent(&lc);
-                s += "[type |-> \"macrocall\",";
-                s += &self.new_line();
-                s += &format!(" name |-> \"{}\",", name);
-                s += &self.new_line();
-                s += &self.indent(" args     |-> ");
-                s += &self.expr_seq(n.args_opt());
-                s += "]";
-                self.end_indent();
-                self.end_indent();
-                s
-            }
+            // a macro is not part of the tree, and every call of one was replaced by its expansion
+            K::Macro | K::MacroCall => unreachable!(),
         }
-    }
-    /// `VectorToSeqString` of a vector of plain strings (macro parameters).
-    fn quoted_plain(&mut self, v: Option<V<String>>) -> String {
-        let v = match v {
-            None => return "null".to_string(),
-            Some(v) => v,
-        };
-        let mut r = self.indent("<<");
-        for i in 0..v.len() {
-            if i > 0 {
-                r += ", ";
-                r += &self.new_line();
-            }
-            r += &v.get(i);
-        }
-        r += ">>";
-        self.end_indent();
-        r
     }
 }

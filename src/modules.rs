@@ -478,7 +478,7 @@ impl Loader {
                     for d in m.consts.iter().chain(m.vars.iter()) {
                         let e: N = match explicit.get(&d.name) {
                             Some(e) => e,
-                            None => leak(Node::new(u.loc, E::App { name: d.name, args: vec![], sel: None, r: Cell::new(Res::None), implicit: true })),
+                            None => leak(Node::new(u.loc, E::App { name: d.name, args: vec![], sel: None, r: Cell::new(Res::None) })),
                         };
                         substs.push(InstSubst { name: d.name, e, arity: d.arity });
                     }
@@ -791,7 +791,7 @@ impl Loader {
                                 for c in im.consts.iter().chain(im.vars.iter()) {
                                     let e: N = match d.substs.iter().find(|x| x.0 == c.name) {
                                         Some(x) => &x.1,
-                                        None => leak(Node::new(d.loc, E::App { name: c.name, args: vec![], sel: None, r: Cell::new(Res::None), implicit: true })),
+                                        None => leak(Node::new(d.loc, E::App { name: c.name, args: vec![], sel: None, r: Cell::new(Res::None) })),
                                     };
                                     substs.push(InstSubst { name: c.name, arity: c.arity, e });
                                 }

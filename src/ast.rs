@@ -146,7 +146,7 @@ pub enum E {
     StepRef,
     AssumeProve,
     /// `sel` is what the parser saw when the name has a `!`; name resolution turns it into `r`, nothing else reads it.
-    App { name: Name, args: Vec<Node>, sel: Option<Vec<Sel>>, r: Cell<Res>, implicit: bool },
+    App { name: Name, args: Vec<Node>, sel: Option<Vec<Sel>>, r: Cell<Res> },
     Op(K, Vec<Node>),
     Case { arms: Vec<(Node, Node)>, other: Option<Box<Node>> },
     Let { defs: &'static [LetDef], body: N },

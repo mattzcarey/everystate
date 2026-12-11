@@ -2241,17 +2241,8 @@ impl Evaluator {
     #[inline(never)]
     fn eval_slow(&self, n: N, ctx: &C) -> R<Value> {
         match &n.e {
-            E::Num(v) => Ok(Value::Int(*v)),
-            E::Str(s, id) => Ok(Value::Str(self.str_node(s, id))),
-            E::Bool(b) => Ok(Value::Bool(*b)),
-            E::App { .. } => {
-                let v = self.eval_app(n, ctx)?;
-                if let Value::LazyFcn(f) = &v {
-                    return f.named(self);
-                }
-                Ok(v)
-            }
-            E::Op(k, a) => self.eval_op(n, *k, a, ctx),
+            // eval_inner, the only caller, takes these itself
+            E::Num(_) | E::Str(..) | E::Bool(_) | E::App { .. } | E::Op(..) => unreachable!(),
             E::Case { arms, other } => {
                 for (c, e) in arms {
                     if self.eval_bool(c, ctx)? {
@@ -2460,27 +2451,10 @@ impl Evaluator {
     #[inline(never)]
     fn eval_op(&self, n: N, k: K, a: &'static [Node], ctx: &C) -> R<Value> {
         match k {
-            K::And => {
-                for x in a {
-                    if !self.eval_bool(x, ctx)? {
-                        return Ok(Value::Bool(false));
-                    }
-                }
-                Ok(Value::Bool(true))
-            }
-            K::Or => {
-                for x in a {
-                    if self.eval_bool(x, ctx)? {
-                        return Ok(Value::Bool(true));
-                    }
-                }
-                Ok(Value::Bool(false))
-            }
-            K::Not => Ok(Value::Bool(!self.eval_bool(&a[0], ctx)?)),
+            // eval_op_fast, the only caller, takes these itself
+            K::And | K::Or | K::Not | K::Eq | K::Ne | K::If => unreachable!(),
             K::Imp => Ok(Value::Bool(!self.eval_bool(&a[0], ctx)? || self.eval_bool(&a[1], ctx)?)),
             K::Eqv => Ok(Value::Bool(self.eval_bool(&a[0], ctx)? == self.eval_bool(&a[1], ctx)?)),
-            K::Eq => Ok(Value::Bool(val_eq(&self.eval(&a[0], ctx)?, &self.eval(&a[1], ctx)?)?)),
-            K::Ne => Ok(Value::Bool(!val_eq(&self.eval(&a[0], ctx)?, &self.eval(&a[1], ctx)?)?)),
             K::In | K::NotIn => {
                 let x = self.eval(&a[0], ctx)?;
                 let r = match &a[1].e {
@@ -2625,13 +2599,6 @@ impl Evaluator {
                     sets.push(self.eval_set(x, ctx)?);
                 }
                 Ok(Value::Set(Rc::new(SetV::new(SetK::Cross(sets)))))
-            }
-            K::If => {
-                if self.eval_bool(&a[0], ctx)? {
-                    self.eval(&a[1], ctx)
-                } else {
-                    self.eval(&a[2], ctx)
-                }
             }
             K::SetEnum => {
                 let mut out = Vec::with_capacity(a.len());
