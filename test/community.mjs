@@ -26,10 +26,7 @@ fs.rmSync(work, { recursive: true, force: true });
 for (const d of ['tests', 'build/tests', 'build/json', 'target/json']) fs.mkdirSync(path.join(work, d), { recursive: true });
 for (const f of fs.readdirSync(official)) fs.copyFileSync(path.join(official, f), path.join(work, 'tests', f));
 for (const spec of ['SequencesExtTests', 'FoldsTests', 'BagsExtTests', 'BitwiseTests', 'CombinatoricsTests', 'DyadicRationalsTests', 'GraphsTests', 'StatisticsTests',
-  'UndirectedGraphsTests', 'CSVTests', 'JsonTests', 'VectorClocksTests', 'IOUtilsTests']) run(work, 'tests/' + spec);
-console.log('-- known to be blocked in the TypeScript engine too:');
-const before = [pass, fail];
-for (const spec of ['FiniteSetsExtTests', 'FunctionsTests', 'RelationTests']) run(work, 'tests/' + spec);
-console.log(JSON.stringify({ pass: before[0], fail: before[1], blockedPass: pass - before[0], blockedFail: fail - before[1] }));
+  'UndirectedGraphsTests', 'CSVTests', 'JsonTests', 'VectorClocksTests', 'IOUtilsTests', 'FiniteSetsExtTests', 'FunctionsTests', 'RelationTests']) run(work, 'tests/' + spec);
+console.log(JSON.stringify({ pass, fail }));
 fs.rmSync(here, { recursive: true, force: true });
-process.exit(before[1] ? 1 : 0);
+process.exit(fail ? 1 : 0);

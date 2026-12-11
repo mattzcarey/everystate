@@ -2097,8 +2097,10 @@ impl<'a> Checker<'a> {
                 let mut m = t.msg.clone();
                 if with_loc {
                     if let Some(l) = t.loc {
-                        if l[0] > 0 {
-                            m += &format!("\n(evaluating the expression at line {}, col {} to line {}, col {} of module {})", l[0], l[1], l[2], l[3], t.module.as_deref().unwrap_or("?"));
+                        // (a message that ends with this place, as those in TLC's words do, has said where)
+                        let at = crate::model::loc_str(&l, t.module.as_deref().unwrap_or("?"));
+                        if l[0] > 0 && !m.ends_with(&at) {
+                            m += &format!("\n(evaluating the expression at {})", at);
                         }
                     }
                 }

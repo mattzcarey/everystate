@@ -971,6 +971,125 @@ test('CBOR refuses what TLC refuses, in its words', async () => {
   }
 });
 
+// What TLC's Bags prints for a function that is not a bag (a count that is 0 or not a number), and the
+// words of its refusals. (test/regress/cases.mjs has the same in a model, with the exit statuses.)
+test('Bags on a function that is not a bag answers and refuses as TLC does', async () => {
+  for (const [expr, printed] of [
+    ['BagIn(1, 1 :> 0)', 'FALSE'],
+    ['BagIn(2, 1 :> "a")', 'FALSE'],
+    ['CopiesIn(1, 1 :> 0)', '0'],
+    ['BagUnion({5})', '5'],
+    ['BagUnion({1 :> 0})', '<<0>>'],
+    ['BagUnion({1 :> 0, 2 :> 1})', '<<0, 1>>'],
+    ['BagUnion({1 :> "a", 2 :> 1})', '<<"a", 1>>'],
+    ['BagUnion({1 :> 0, 1 :> 1})', '<<1>>'],
+    ['BagOfAll(LAMBDA x : x + 1, 1 :> 0 @@ 2 :> 3)', '(2 :> 0 @@ 3 :> 3)'],
+    ['BagOfAll(LAMBDA x : x \\div 10, 1 :> 0 @@ 2 :> 3)', '(0 :> 3)'],
+    ['(1 :> 1) (-) (1 :> 0)', '<<1>>'],
+  ] as [string, string][]) {
+    const r = await assume('Bags', expr);
+    assert.equal(r.status, 0, expr + '\n' + r.stdout);
+    assert.ok(r.stdout.includes(`\n${printed}\n`), expr + '\n' + r.stdout);
+  }
+  for (const [expr, message] of [
+    ['BagIn(1, 1 :> "a")', 'The second argument of BagIn should be a bag, but instead it is:\n<<"a">>'],
+    ['CopiesIn(1, 1 :> "a")', 'The second argument of CopiesIn should be a bag, but instead it is:\n<<"a">>'],
+    ['BagCardinality(1 :> 0)', 'Applying BagCardinality to the following value,\nwhich is not a bag:\n<<0>>'],
+    ['BagCardinality(1 :> "a")', 'Applying BagCardinality to the following value,\nwhich is not a bag:\n<<"a">>'],
+    ['BagCardinality(5)', 'Applying BagCardinality to the following value,\nwhich is not a function with a finite domain:\n5'],
+    ['(1 :> 0) (+) (1 :> 1)', 'The first argument of (+) should be a bag, but instead it is:\n<<0>>'],
+    ['(1 :> 1) (+) (2 :> 1 @@ 3 :> 0)', 'The second argument of (+) should be a bag, but instead it is:\n(2 :> 1 @@ 3 :> 0)'],
+    ['(1 :> 1) (+) (1 :> "a")', 'The second argument of (+) should be a bag, but instead it is:\n<<"a">>'],
+    ['(1 :> 0) (+) SetToBag({1})', 'The first argument of (+) should be a bag, but instead it is:\n<<0>>'],
+    ['BagUnion({5, 6})', 'Attempted to apply BagUnion to the following set, whose\nelement is not a bag:\n{5, 6}'],
+    ['BagOfAll(LAMBDA x : x \\div 10, 1 :> 2147483647 @@ 2 :> 3)', 'Overflow when computing 2147483647+3'],
+    // (TLC's Java method ends with a ClassCastException here: its first three lines)
+    ['BagUnion({1 :> "a", 1 :> "b"})', 'Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.Bags.BagUnion(tlc2.value.impl.Value),\nbut it produced the following error:'],
+    ['BagOfAll(LAMBDA x : x \\div 10, 1 :> "a" @@ 2 :> 1)', 'Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.Bags.BagOfAll(tlc2.value.impl.Value,tlc2.value.impl.Value),\nbut it produced the following error:'],
+  ] as [string, string][]) {
+    const r = await assume('Bags', expr);
+    assert.equal(r.status, 10, expr);
+    assert.ok(r.stdout.includes(`of module T failed.\n${message}\n`), expr + '\n' + r.stdout);
+  }
+});
+
+// Tail and SubSeq take a string as a sequence of characters, and SubSeq names the argument TLC names: the
+// second when it is not a position of the sequence, whatever the third is.
+test('Tail and SubSeq of a string, and the argument SubSeq refuses', async () => {
+  for (const [expr, printed] of [
+    ['Tail("abc")', '"bc"'], ['Tail("a")', '""'], ['SubSeq("abc", 2, 3)', '"bc"'], ['SubSeq("abc", 3, 2)', '""'], ['SubSeq("abc", 5, 2)', '""'],
+    ['SubSeq("", 1, 0)', '""'], ['SubSeq(<<1, 2>>, 3, 2)', '<<>>'], ['SubSeq(<<1, 2>>, 2, 2)', '<<2>>'],
+  ] as [string, string][]) {
+    const r = await assume('Sequences', expr);
+    assert.equal(r.status, 0, expr + '\n' + r.stdout);
+    assert.ok(r.stdout.includes(`\n${printed}\n`), expr + '\n' + r.stdout);
+  }
+  const domain = (which: string, s: string, n: number) => `The ${which} argument of SubSeq must be in the domain of its first argument:\n${s}\n, but instead it is\n${n}`;
+  for (const [expr, message] of [
+    ['Tail("")', 'Attempted to apply Tail to the empty sequence.'],
+    ['SubSeq("abc", 0, 2)', domain('second', '"abc"', 0)],
+    ['SubSeq("abc", 1, 4)', domain('third', '"abc"', 4)],
+    ['SubSeq("abc", 4, 4)', domain('second', '"abc"', 4)],
+    ['SubSeq("abc", 4, 5)', domain('second', '"abc"', 4)],
+    ['SubSeq("", 1, 1)', domain('second', '""', 1)],
+    ['SubSeq(<<1, 2>>, 3, 5)', domain('second', '<<1, 2>>', 3)],
+    ['SubSeq(<<1, 2>>, 3, 3)', domain('second', '<<1, 2>>', 3)],
+    ['SubSeq(<<>>, 1, 1)', domain('second', '<<>>', 1)],
+    ['SubSeq(<<1, 2>>, 0, 5)', domain('second', '<<1, 2>>', 0)],
+    ['SubSeq(<<1, 2>>, 1, 3)', domain('third', '<<1, 2>>', 3)],
+    ['SubSeq(5, 1, 1)', 'The first argument of SubSeq should be a sequence, but instead it is:\n5'],
+  ] as [string, string][]) {
+    const r = await assume('Sequences', expr);
+    assert.equal(r.status, 10, expr);
+    assert.ok(r.stdout.includes(`of module T failed.\n${message}\n`), expr + '\n' + r.stdout);
+  }
+});
+
+// The message of a CHOOSE that fails ends with the line that says where the CHOOSE is, as TLC's does (it
+// is part of the message: AssertError compares it, test/regress/cases.mjs `assert-error-...`). Max and Min
+// of FiniteSetsExt are computed here and evaluated from their definitions by TLC: the line is that of the
+// definition.
+test('a failed CHOOSE says where it is, as in TLC', async () => {
+  const none = 'Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n';
+  for (const [expr, message] of [
+    ['CHOOSE x \\in {} : TRUE', none + 'line 3, col 15 to line 3, col 36 of module T'],
+    ['CHOOSE x \\in 1..3 : x > 5', none + 'line 3, col 15 to line 3, col 39 of module T'],
+    ['LET S == {} IN CHOOSE <<x, y>> \\in S : TRUE', none + 'line 3, col 30 to line 3, col 57 of module T'],
+    ['LET f[i \\in 1..2] == CHOOSE x \\in {} : x = i IN f[1]', none + 'line 3, col 36 to line 3, col 58 of module T'],
+    ['CHOOSE x : x = 1', 'TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\nline 3, col 15 to line 3, col 30 of module T'],
+    ['ChooseUnique({2, 3}, LAMBDA x : TRUE)', none + 'line 163, col 26 to line 164, col 64 of module FiniteSetsExt'],
+    ['Max({})', none + 'line 121, col 11 to line 121, col 46 of module FiniteSetsExt'],
+    ['Min({})', none + 'line 122, col 11 to line 122, col 46 of module FiniteSetsExt'],
+  ] as [string, string][]) {
+    const r = await assume('FiniteSetsExt', expr);
+    assert.equal(r.status, 10, expr);
+    assert.ok(r.stdout.includes(`of module T failed.\n${message}\n`), expr + '\n' + r.stdout);
+  }
+});
+
+// In a search the line is printed once, as TLC prints it: our own "(evaluating the expression at ...)" is
+// for the messages that do not say where. The text is TLC's.
+test('an error that says where it is is not followed by the place a second time', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-place-'));
+  for (const [name, next, inv, text] of [
+    ['Step', "v' = IF v < 2 THEN v + 1 ELSE CHOOSE x \\in 1..v : x > v", 'TRUE',
+      ': Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\nline 5, col 39 to line 5, col 63 of module Step\nError: The behavior up to this point is:\n'],
+    ['Inv', "v < 2 /\\ v' = v + 1", '(CHOOSE x \\in 0..1 : x = v) = v',
+      'Error: Evaluating invariant Inv failed.\nAttempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\nline 6, col 9 to line 6, col 33 of module Inv\nError: The behavior up to this point is:\n'],
+    ['Sub', "v < 2 /\\ v' = v + 1", 'v < 1 \\/ Nat \\subseteq {v}',
+      'Error: Evaluating invariant Inv failed.\nAttempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\nline 6, col 17 to line 6, col 33 of module Sub\nError: The behavior up to this point is:\n'],
+  ] as [string, string, string, string][]) {
+    fs.writeFileSync(path.join(dir, name + '.tla'), `---- MODULE ${name} ----\nEXTENDS Naturals\nVARIABLE v\nInit == v = 0\nNext == ${next}\nInv == ${inv}\n====\n`);
+    fs.writeFileSync(path.join(dir, name + '.cfg'), 'INIT Init\nNEXT Next\nINVARIANT Inv\n');
+    for (const [workers, env] of [['1', {}], ['4', { EVERYSTATE_PAR_MIN: '1' }]] as [string, Record<string, string>][]) {
+      const r = spawnSync(bin, ['-workers', workers, name + '.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+      assert.ok(r.stdout.includes(text), `${name}, ${workers} workers\n${r.stdout}`);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // An evaluation error ends the search as TLC's ends: the states found before it are counted, with those TLC
 // finds when it goes over the successors of the state once more, and the behaviour printed is the one TLC
 // prints. The values are TLC's (the specifications: test/regress/cases.mjs, which has the exit statuses).

@@ -738,18 +738,16 @@ pub fn elem_at(f: &Value, k: &Value) -> Option<Value> {
         _ => None,
     }
 }
-/// Whether `e` is in the set `v`, or in the domain of the function (bag) `v`. None when that cannot be told.
+/// Whether `e` is in the set `v`, or in the bag `v` as BagIn says it: a function in which `e` has a
+/// count above 0 (the read of `BagIn(e, var)` is of this kind, so the two must agree). None when that
+/// cannot be told, as for a count that is not a number, which BagIn refuses.
 pub fn member_of(v: &Value, e: &Value) -> Option<bool> {
     match v {
         Value::Set(s) => s.contains(e).ok(),
-        Value::Fcn(f) => bsearch(&f.dom, e).ok().map(|x| x.is_some()),
-        Value::Tuple(t) => match e {
-            Value::Int(i) => Some(*i >= 1 && *i as usize <= t.len()),
-            _ => None,
-        },
-        Value::Record(r) => match e {
-            Value::Str(s) => Some(r.get(*s).is_some()),
-            _ => None,
+        Value::Fcn(_) | Value::Tuple(_) | Value::Record(_) => match elem_at_checked(v, e)? {
+            Some(Value::Int(n)) => Some(n > 0),
+            Some(_) => None,
+            None => Some(false),
         },
         _ => None,
     }

@@ -899,6 +899,12 @@ impl Evaluator {
     pub fn fail<T>(&self, msg: String, n: N) -> R<T> {
         Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "eval", in_fcn: false })))
     }
+    /// Where an expression is, as the last line of the message of an error TLC's evaluator raises on it
+    /// (Tool.java: `Assert.fail(... + "\n" + expr, ...)`). It is part of the message: AssertError
+    /// compares it. The error of a module's operator has no such line.
+    fn place(&self, n: N) -> String {
+        crate::model::loc_str(&n.loc, &n.module_str().unwrap_or_default())
+    }
     fn at_node<T>(&self, r: R<T>, n: N) -> R<T> {
         match r {
             Err(mut e) => {
@@ -2266,7 +2272,7 @@ impl Evaluator {
             E::Choose { bound, body } => {
                 let set = match &bound.set {
                     Some(s) => s,
-                    None => return self.fail("TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).".into(), n),
+                    None => return self.fail(format!("TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\n{}", self.place(n)), n),
                 };
                 let s = self.eval_set(set, ctx)?;
                 // CHOOSE x \in S : TRUE, the usual way to pick an element: no binding needed
@@ -2304,7 +2310,7 @@ impl Evaluator {
                         return Ok(x.clone());
                     }
                 }
-                self.fail("Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.".into(), n)
+                self.fail(format!("Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n{}", self.place(n)), n)
             }
             E::SetFilter { bound, pred } => {
                 let s = self.eval_set(bound.set.as_ref().unwrap(), ctx)?;
@@ -2485,8 +2491,7 @@ impl Evaluator {
                     // (TLC refuses Nat, Int, STRING, Seq(S) and Any here, and enumerates any other set,
                     // which refuses in its own words)
                     if x.overridden() {
-                        let at = crate::model::loc_str(&n.loc, &n.module_str().unwrap_or_default());
-                        return self.fail(format!("Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n{}", at), n);
+                        return self.fail(format!("Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n{}", self.place(n)), n);
                     }
                     self.at_node(x.elems().map(|_| ()), n)?;
                     return self.fail(format!("Attempted to check if the non-enumerable set {} is a subset of {}", fmt_set(&x), fmt_set(&y)), n);

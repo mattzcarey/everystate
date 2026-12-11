@@ -164,6 +164,25 @@ fn bag_n(v: &Value) -> i64 {
         _ => 0,
     }
 }
+/// The count of an element where TLC reads it as an integer; `bag_n` is the lenient read `(-)` keeps.
+fn bag_count(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(i) => Some(*i),
+        _ => None,
+    }
+}
+/// TLC casts the two counts it adds to integers (Bags.BagUnion, BagOfAll): another value ends its Java
+/// method with a ClassCastException, which is a general error. The last line is ours.
+fn bag_sum(x: &Value, y: &Value, method: &str) -> R<Value> {
+    match (bag_count(x), bag_count(y)) {
+        (Some(a), Some(b)) => Ok(Value::Int(bag_add(a, b)?)),
+        (a, _) => fail(format!(
+            "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.Bags.{},\nbut it produced the following error:\nThe number of copies of an element is not an integer:\n{}",
+            method,
+            pfmt(if a.is_none() { x } else { y })
+        )),
+    }
+}
 fn possible_counts(ev: &Evaluator) -> Value {
     worker_impure("the _POSSIBLE counters");
     ev.registers.borrow().get(&RegKey::Str(str_id("s:_possible"))).cloned().unwrap_or_else(empty_tuple)
@@ -566,6 +585,15 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
         Ok(s[0].clone())
     });
     m.op("Tail", 1, |_, a| {
+        // (a string is a sequence of characters for Tail and SubSeq, as in TLC)
+        if let Value::Str(s) = &a[0] {
+            let st = string(*s);
+            let mut rest = st.chars();
+            if rest.next().is_none() {
+                return fail("Attempted to apply Tail to the empty sequence.".into());
+            }
+            return Ok(mk_str(rest.as_str()));
+        }
         let s = seq(&a[0], "Tail", 0)?;
         if s.is_empty() {
             return fail("Attempted to apply Tail to the empty sequence.".into());
@@ -573,28 +601,29 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
         Ok(Value::Tuple(TupleV::rc(s[1..].to_vec())))
     });
     m.op("SubSeq", 3, |_, a| {
-        if let Value::Str(s) = &a[0] {
-            let (m, n) = (int(&a[1], "SubSeq", 1)?, int(&a[2], "SubSeq", 2)?);
-            let st = string(*s);
-            let chars: Vec<char> = st.chars().collect();
-            let lo = (m - 1).clamp(0, chars.len() as i64) as usize;
-            let hi = n.clamp(0, chars.len() as i64) as usize;
-            let out: String = if lo < hi { chars[lo..hi].iter().collect() } else { String::new() };
-            return Ok(mk_str(&out));
-        }
-        let (s, m, n) = (seq(&a[0], "SubSeq", 0)?, int(&a[1], "SubSeq", 1)?, int(&a[2], "SubSeq", 2)?);
+        let chars: Option<Vec<char>> = match &a[0] {
+            Value::Str(s) => Some(string(*s).chars().collect()),
+            _ => None,
+        };
+        let len = match &chars {
+            Some(c) => c.len(),
+            None => seq(&a[0], "SubSeq", 0)?.len(),
+        } as i64;
+        let (m, n) = (int(&a[1], "SubSeq", 1)?, int(&a[2], "SubSeq", 2)?);
         if m > n {
-            return Ok(empty_tuple());
+            return Ok(if chars.is_some() { mk_str("") } else { empty_tuple() });
         }
-        if m < 1 || n > s.len() as i64 {
-            return fail(format!(
-                "The {} argument of SubSeq must be in the domain of its first argument:\n{}\n, but instead it is\n{}",
-                if m < 1 { "second" } else { "third" },
-                pfmt(&a[0]),
-                if m < 1 { m } else { n }
-            ));
+        // TLC asks the second argument first, then the third: each must be a position of the sequence
+        for (i, k) in [(1, m), (2, n)] {
+            if k < 1 || k > len {
+                return fail(format!("The {} argument of SubSeq must be in the domain of its first argument:\n{}\n, but instead it is\n{}", ORD[i], pfmt(&a[0]), k));
+            }
         }
-        Ok(Value::Tuple(TupleV::rc(s[(m - 1) as usize..n as usize].to_vec())))
+        let (lo, hi) = ((m - 1) as usize, n as usize);
+        Ok(match &chars {
+            Some(c) => mk_str(&c[lo..hi].iter().collect::<String>()),
+            None => Value::Tuple(TupleV::rc(seq(&a[0], "SubSeq", 0)?[lo..hi].to_vec())),
+        })
     });
     m.op_ops("SelectSeq", 2, 0b10, |ev, a| {
         let s = seq(&a[0], "SelectSeq", 0)?;
@@ -970,10 +999,26 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
         let e = set(&a[0], "SetToBag", 0)?.elems()?;
         Ok(make_fcn(e, e.iter().map(|_| Value::Int(1)).collect()))
     });
-    m.op("BagIn", 2, |_, a| Ok(Value::Bool(bsearch(&bag_pairs(&a[1], "BagIn")?.0, &a[0])?.is_some())));
+    m.op("BagIn", 2, |_, a| {
+        let (d, v) = bag_pairs(&a[1], "BagIn")?;
+        match bsearch(&d, &a[0])? {
+            // (an element with the count 0 is not in the bag)
+            Some(k) => match bag_count(&v[k]) {
+                Some(n) => Ok(Value::Bool(n > 0)),
+                None => arg_err(1, "BagIn", "bag", &a[1]),
+            },
+            None => Ok(Value::Bool(false)),
+        }
+    });
     m.val("EmptyBag", empty_tuple());
     m.op("\\oplus", 2, |_, a| {
         let ((d0, v0), (d1, v1)) = (bag_pairs(&a[0], "(+)")?, bag_pairs(&a[1], "(+)")?);
+        // TLC adds bags only (IsABag): every count a positive integer
+        for (i, v) in [v0, v1].into_iter().enumerate() {
+            if !v.iter().all(|x| matches!(x, Value::Int(n) if *n > 0)) {
+                return arg_err(i, "(+)", "bag", &a[i]);
+            }
+        }
         if let Some(v) = bag_merge(&d0, v0, &d1, v1, true) {
             return Ok(v);
         }
@@ -1002,20 +1047,29 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
         mk_bag(out)
     });
     m.op("BagUnion", 1, |_, a| {
-        let mut out: Vec<(Value, i64)> = vec![];
-        for b in set(&a[0], "BagUnion", 0)?.elems()? {
+        let s = set(&a[0], "BagUnion", 0)?.elems()?;
+        // TLC returns the element of a one-element set as it is, bag or not
+        if s.len() == 1 {
+            return Ok(s[0].clone());
+        }
+        // and keeps the count of an element that only one of the bags has, whatever it is
+        let mut out: Vec<(Value, Value)> = vec![];
+        for b in s {
+            if !is_fcn(b) {
+                return fail(format!("Attempted to apply BagUnion to the following set, whose\nelement is not a bag:\n{}", pfmt(&a[0])));
+            }
             let (d, v) = bag_pairs(b, "BagUnion")?;
             'next: for i in 0..d.len() {
                 for p in out.iter_mut() {
                     if val_eq(&p.0, &d[i])? {
-                        p.1 = bag_add(p.1, bag_n(&v[i]))?;
+                        p.1 = bag_sum(&p.1, &v[i], "BagUnion(tlc2.value.impl.Value)")?;
                         continue 'next;
                     }
                 }
-                out.push((d[i].clone(), bag_n(&v[i])));
+                out.push((d[i].clone(), v[i].clone()));
             }
         }
-        mk_bag(out)
+        make_fcn_from_pairs(out)
     });
     m.op("\\sqsubseteq", 2, |_, a| {
         let ((d0, v0), (d1, v1)) = (bag_pairs(&a[0], "\\sqsubseteq")?, bag_pairs(&a[1], "\\sqsubseteq")?);
@@ -1048,29 +1102,37 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
     });
     m.op_ops("BagOfAll", 2, 0b01, |ev, a| {
         let (d, v) = bag_pairs(&a[1], "BagOfAll")?;
-        let mut out: Vec<(Value, i64)> = vec![];
+        // (as BagUnion: a count that is not added to another is kept as it is)
+        let mut out: Vec<(Value, Value)> = vec![];
         'next: for i in 0..d.len() {
             let x = ev.apply_op(&a[0], std::slice::from_ref(&d[i]))?;
             for p in out.iter_mut() {
                 if val_eq(&p.0, &x)? {
-                    p.1 += bag_n(&v[i]);
+                    p.1 = bag_sum(&p.1, &v[i], "BagOfAll(tlc2.value.impl.Value,tlc2.value.impl.Value)")?;
                     continue 'next;
                 }
             }
-            out.push((x, bag_n(&v[i])));
+            out.push((x, v[i].clone()));
         }
-        mk_bag(out)
+        make_fcn_from_pairs(out)
     });
     m.op("BagCardinality", 1, |_, a| {
+        if !is_fcn(&a[0]) {
+            return fail(format!("Applying BagCardinality to the following value,\nwhich is not a function with a finite domain:\n{}", pfmt(&a[0])));
+        }
         let mut x = 0;
         for y in bag_pairs(&a[0], "BagCardinality")?.1 {
-            x = bag_add(x, bag_n(y))?;
+            match bag_count(y) {
+                Some(n) if n > 0 => x = bag_add(x, n)?,
+                _ => return fail(format!("Applying BagCardinality to the following value,\nwhich is not a bag:\n{}", pfmt(&a[0]))),
+            }
         }
         Ok(Value::Int(x))
     });
     m.op("CopiesIn", 2, |_, a| {
         let (d, v) = bag_pairs(&a[1], "CopiesIn")?;
         Ok(match bsearch(&d, &a[0])? {
+            Some(k) if bag_count(&v[k]).is_none() => return arg_err(1, "CopiesIn", "bag", &a[1]),
             Some(k) => v[k].clone(),
             None => Value::Int(0),
         })
@@ -1270,6 +1332,17 @@ fn tlc_get(ev: &Evaluator, k: &str) -> Option<Value> {
 
 // ---- native overrides for bundled community modules ----
 const NO_CHOICE: &str = "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.";
+thread_local! {
+    /// Where the definitions of FiniteSetsExt!Max and Min are (`apply_overrides`): TLC evaluates them, and
+    /// the message of the CHOOSE that fails on the empty set ends with that line.
+    static CHOOSE_AT: std::cell::RefCell<HashMap<&'static str, String>> = std::cell::RefCell::new(HashMap::new());
+}
+fn no_choice<T>(op: &str) -> R<T> {
+    eval_err(match CHOOSE_AT.with(|c| c.borrow().get(op).cloned()) {
+        Some(at) => format!("{}\n{}", NO_CHOICE, at),
+        None => NO_CHOICE.into(),
+    })
+}
 
 fn fold_function(ev: &Evaluator, op: &Value, base: &Value, fun: &Value) -> R<Value> {
     if !is_fcn(fun) {
@@ -1547,7 +1620,7 @@ fn overrides() -> Vec<Ov> {
     v.push(("FiniteSetsExt", "Max", 0, false, |_, a| {
         let e = set(&a[0], "Max", 0)?.elems()?;
         if e.is_empty() {
-            return eval_err(NO_CHOICE.into());
+            return no_choice("Max");
         }
         let mut x = int(&e[0], ">=", 0)?;
         for y in e {
@@ -1558,7 +1631,7 @@ fn overrides() -> Vec<Ov> {
     v.push(("FiniteSetsExt", "Min", 0, false, |_, a| {
         let e = set(&a[0], "Min", 0)?.elems()?;
         if e.is_empty() {
-            return eval_err(NO_CHOICE.into());
+            return no_choice("Min");
         }
         let mut x = int(&e[0], "=<", 0)?;
         for y in e {
@@ -2002,6 +2075,10 @@ pub fn apply_overrides(loader: &Loader) {
         if let Some(m) = loader.modules.get(&name(mname)) {
             if let Some(Sym::Def(d)) = m.syms.get(name(op)) {
                 d.builtin.set(Some(leak(Builtin { f: BFn::Native(f), ops, lazy, raw: false, arith: 0 })));
+                if mname == "FiniteSetsExt" && (op == "Max" || op == "Min") {
+                    let (loc, module) = crate::model::body_loc(Sym::Def(d));
+                    CHOOSE_AT.with(|c| c.borrow_mut().insert(op, crate::model::loc_str(&loc, &module)));
+                }
             }
         }
     }

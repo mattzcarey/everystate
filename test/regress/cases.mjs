@@ -825,4 +825,93 @@ Inv == ${inv}`) })),
     'unsatisfiable-init': ['x = 0 /\\ x = 1', 'INIT Init\n'], 'constraint-excludes-init': ['x \\in 0..2', 'INIT Init\nCONSTRAINT C\n'], 'specification-unsatisfiable-init': ['x = 0 /\\ x = 1', 'SPECIFICATION Spec\n'],
     'unsatisfiable-init-postcondition': ['x = 0 /\\ x = 1', 'INIT Init\nPOSTCONDITION Post\n'], 'constraint-excludes-init-postcondition': ['x \\in 0..2', 'SPECIFICATION Spec\nCONSTRAINT C\nPOSTCONDITION Post\n'],
   }).map(([n, [init, cfg]]) => ({ name: 'config-no-next-' + n, cfg, tla: m('NoNext', 'Naturals', `VARIABLE x\nInit == ${init}\nSpec == Init\nC == x > 5\nPost == FALSE`) })),
+  // Bags on functions that are not bags (`z` has a count of 0, `s` one that is not a number): TLC's BagIn
+  // reads the count, BagUnion and BagOfAll keep a count they do not add to another, and BagCardinality and
+  // (+) refuse the function. (-) is as lenient as it was.
+  ...Object.entries({
+    'values': ['b', `~BagIn(1, z) /\\ BagIn(2, z) /\\ ~BagIn(3, z) /\\ ~BagIn(2, s) /\\ CopiesIn(1, z) = 0 /\\ CopiesIn(2, s) = 0
+  /\\ BagUnion({5}) = 5 /\\ BagUnion({z}) = z /\\ BagUnion({z, 3 :> 1}) = (1 :> 0 @@ 2 :> 2 @@ 3 :> 1) /\\ BagUnion({s, 2 :> 1}) = (1 :> "a" @@ 2 :> 1)
+  /\\ BagUnion({z, 1 :> 3}) = (1 :> 3 @@ 2 :> 2) /\\ BagUnion({}) = <<>>
+  /\\ BagOfAll(LAMBDA e : e + 1, z) = (2 :> 0 @@ 3 :> 2) /\\ BagOfAll(LAMBDA e : e, s) = s /\\ BagOfAll(LAMBDA e : e \\div 10, z @@ 3 :> 4) = (0 :> 6)
+  /\\ z (-) (2 :> 1) = (2 :> 1) /\\ (b (+) (1 :> 1)) (-) z = (1 :> 1) /\\ BagCardinality(b (+) (2 :> 2)) = 2`],
+    'bagin-count-not-a-number': ['b', 'BagIn(1, s)'],
+    'copiesin-count-not-a-number': ['b', 'CopiesIn(1, s) = 0'],
+    'cardinality-count-zero': ['b', 'BagCardinality(z) = 2'],
+    'cardinality-count-not-a-number': ['b', 'BagCardinality(s) = 0'],
+    'plus-first-count-zero': ['b', 'z (+) (1 :> 1) = (1 :> 1 @@ 2 :> 2)'],
+    'plus-second-count-zero': ['b', '(1 :> 1) (+) z = (1 :> 1 @@ 2 :> 2)'],
+    'plus-count-not-a-number': ['b', '(2 :> 1) (+) s = (2 :> 1)'],
+    'union-counts-not-numbers': ['b', 'BagUnion({s, 1 :> "b"}) = <<>>'],
+    'union-not-bags': ['b', 'BagUnion({5, 6}) = <<>>'],
+    'of-all-count-not-a-number': ['b', 'BagOfAll(LAMBDA e : e \\div 10, s @@ 2 :> 1) = (0 :> 1)'],
+    'of-all-overflow': ['b', 'BagOfAll(LAMBDA e : e \\div 10, 1 :> 2147483647 @@ 2 :> 3) = <<>>'],
+    // (in the next-state relation: the paths that add one element to a variable)
+    'plus-one-in-step': ['IF c < 2 THEN b (+) SetToBag({c}) ELSE z (+) SetToBag({c})', 'TRUE'],
+    'plus-one-absent-in-step': ['IF c < 2 THEN b (+) SetToBag({c}) ELSE z (+) SetToBag({7})', 'TRUE'],
+    'plus-variable-in-step': ['(IF c < 2 THEN b ELSE [e \\in DOMAIN b |-> 0]) (+) SetToBag({1})', 'TRUE'],
+    // (a refusal of the module ends the search with 255, a failed cast in its Java method with 75)
+    'cardinality-in-step': ['IF c < 2 THEN b ELSE <<BagCardinality(z)>>', 'TRUE'],
+    'cardinality-of-number-in-step': ['IF c < 2 THEN b ELSE <<BagCardinality(c)>>', 'TRUE'],
+    'bagin-in-step': ['IF c < 2 THEN b ELSE <<BagIn(1, s)>>', 'TRUE'],
+    'copiesin-in-step': ['IF c < 2 THEN b ELSE <<CopiesIn(1, s)>>', 'TRUE'],
+    'union-in-step': ['IF c < 2 THEN b ELSE BagUnion({s, 1 :> "b"})', 'TRUE'],
+    'union-not-bags-in-step': ['IF c < 2 THEN b ELSE BagUnion({5, 6})', 'TRUE'],
+    'of-all-in-step': ['IF c < 2 THEN b ELSE BagOfAll(LAMBDA e : e \\div 10, s @@ 2 :> 1)', 'TRUE'],
+  }).map(([n, [next, inv]]) => ({ name: 'bags-not-a-bag-' + n, cfg: INV, tla: m('NotABag', 'Naturals, Bags, TLC', `VARIABLES b, c
+z == 1 :> 0 @@ 2 :> 2
+s == 1 :> "a"
+Init == b = <<>> /\\ c = 0
+Next == c < 3 /\\ c' = c + 1 /\\ b' = ${next}
+Inv == ${inv}`) })),
+  // BagIn of a variable is a read of its own kind for the step cache (whether the element is in the bag):
+  // it must say what BagIn says, also for the states whose function is not a bag. A step computed for a
+  // proper bag was reused for a count of 0, and for a count that is not a number, which TLC refuses.
+  ...Object.entries({
+    'count-zero': ['{<<1>>, <<0>>, <<>>, <<1, 0>>, <<0, 2>>, 1 :> 2 @@ 3 :> 1, 2 :> 1, 2 :> 0}', 'IF BagIn(1, b) THEN c + 1 ELSE IF BagIn(2, b) THEN c + 3 ELSE c + 4', 'b'],
+    'count-zero-in-record': ['{[p |-> 1], [p |-> 0], [q |-> 1], [p |-> 2, q |-> 0]}', 'IF BagIn("p", b) THEN c + 1 ELSE c + 4', 'b'],
+    'count-not-a-number': ['{[p |-> 1], [p |-> 0], [q |-> 1]}', 'IF BagIn("p", b) THEN c + 1 ELSE c + 4', 'IF c = 5 THEN [b EXCEPT !.p = "x"] ELSE b'],
+  }).map(([n, [init, next, bag]]) => ({ name: 'bagin-of-a-variable-' + n, cfg: INV, tla: m('BagInVar', 'Naturals, Bags, TLC', `VARIABLES b, c
+Init == c = 0 /\\ b \\in ${init}
+Next == c < 9 /\\ c' = (${next}) /\\ b' = ${bag}
+Inv == TRUE`) })),
+  // Tail and SubSeq of a string: a string is a sequence of characters there, with the bounds of one.
+  ...Object.entries({
+    'values': ['x', `Tail("abc") = "bc" /\\ Tail("a") = "" /\\ SubSeq("abc", 2, 3) = "bc" /\\ SubSeq("abc", 1, 1) = "a" /\\ SubSeq("abc", 3, 2) = ""
+  /\\ SubSeq("abc", 5, 2) = "" /\\ SubSeq("", 1, 0) = "" /\\ SubSeq(<<1, 2>>, 3, 2) = <<>> /\\ SubSeq(<<1, 2>>, 2, 2) = <<2>>`],
+    'tail-empty': ['x', 'Tail("") = ""'],
+    'subseq-from-zero': ['x', 'SubSeq("abc", 0, 2) = "ab"'],
+    'subseq-past-the-end': ['x', 'SubSeq("abc", 1, 4) = "abc"'],
+    'subseq-after-the-end': ['x', 'SubSeq("abc", 4, 4) = ""'],
+    'subseq-of-empty': ['x', 'SubSeq("", 1, 1) = ""'],
+    'tail-in-step': ['IF x = "" THEN x ELSE Tail(x)', 'TRUE'],
+    'tail-empty-in-step': ['Tail(x)', 'TRUE'],
+    'subseq-in-step': ['SubSeq(x, 2, Len(x) + 1)', 'TRUE'],
+  }).map(([n, [next, inv]]) => ({ name: 'sequences-on-strings-' + n, cfg: INV, tla: m('SeqStr', 'Naturals, Sequences', `VARIABLE x
+Init == x = "abc"
+Next == x' = ${next}
+Inv == ${inv}`) })),
+  // AssertError compares the whole message of TLC's error. Where TLC's evaluator fails on an expression
+  // the message ends with a line that says where the expression is (a failed CHOOSE, also one in the
+  // definition of a community module's operator); the error of a module's operator has no such line.
+  ...Object.entries({
+    'choose': ['Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\\nline 3, col 6 to line 3, col 27 of module AssertErr', 'E'],
+    'choose-without-location': ['Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.', 'E'],
+    'choose-other-location': ['Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\\nline 3, col 1 to line 3, col 27 of module AssertErr', 'E'],
+    'choose-unbounded': ['TLC attempted to evaluate an unbounded CHOOSE.\\nMake sure that the expression is of form CHOOSE x \\\\in S: P(x).\\nline 4, col 6 to line 4, col 21 of module AssertErr', 'U'],
+    'choose-unbounded-without-location': ['TLC attempted to evaluate an unbounded CHOOSE.\\nMake sure that the expression is of form CHOOSE x \\\\in S: P(x).', 'U'],
+    'choose-in-module': ['Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\\nline 163, col 26 to line 164, col 64 of module FiniteSetsExt', 'ChooseUnique({2, 3}, LAMBDA y : TRUE)'],
+    'max-of-empty-set': ['Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\\nline 121, col 11 to line 121, col 46 of module FiniteSetsExt', 'Max({})'],
+    'min-of-empty-set': ['Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\\nline 122, col 11 to line 122, col 46 of module FiniteSetsExt', 'Min({})'],
+    'max-without-location': ['Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.', 'Max({})'],
+    'module-operator': ['Attempted to apply Head to the empty sequence.', 'Head(<<>>)'],
+    'no-error': ['x', '1'],
+  }).map(([n, [message, e]]) => ({ name: 'assert-error-' + n, cfg: 'INIT Init\nNEXT Next\n', tla: m('AssertErr', 'Naturals, Sequences, TLC, TLCExt, FiniteSetsExt', `E == CHOOSE x \\in {} : TRUE
+U == CHOOSE x : x = 1
+VARIABLE v
+Init == v = 0
+Next == v' = v
+ASSUME AssertError("${message}", ${e})`) })),
+  // the same message where it ends a search: in the invariant of the initial state, and in a step
+  { name: 'choose-none-in-invariant', cfg: INV, tla: m('ChooseNone', 'Naturals', "VARIABLE v\nInit == v = 0\nNext == v < 3 /\\ v' = v + 1\nInv == (CHOOSE x \\in {} : TRUE) = v") },
+  { name: 'choose-none-in-step', cfg: INV, tla: m('ChooseNone', 'Naturals', "VARIABLE v\nInit == v = 0\nNext == v' = IF v < 2 THEN v + 1 ELSE CHOOSE x \\in 1..v : x > v\nInv == TRUE") },
 ];

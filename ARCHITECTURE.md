@@ -819,6 +819,15 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
   name, `RandomElement({})`, the Json, SVG, Bitwise and IOUtils operators): those sites raise a
   general error, or turn the module's into one with `intern::general`. Which is which was found by
   running TLC on each operator, not read from our text for the error.
+- **The line that says where.** Where TLC's evaluator fails on an expression, its message ends with a
+  line that says where the expression is (`Tool.java`: `Assert.fail(... + "\n" + expr, ...)`). The line
+  is part of the message: `TLCExt!AssertError` compares the whole of it. `Evaluator::place` makes the
+  line, and the sites that have TLC's text carry it: a CHOOSE with no element or without a set,
+  `\subseteq` of a set that cannot be enumerated, and `stdlib::no_choice` for `Max` and `Min` of
+  FiniteSetsExt, which TLC evaluates from their definitions (the line is that of the definition). Our
+  other general errors are not in TLC's words and have no such line; the error of a module's operator
+  never has one. The search adds its own "(evaluating the expression at ...)" to a message that does not
+  end with that place already (`Checker::describe_err`).
 - **The successors found before the error count.** TLC's worker handles each successor as the action
   yields it, so `Checker::search` keeps the successors of the actions before the failing one and
   runs the loop body on them (on values: `late`), then reports the error. A successor with an
@@ -1242,6 +1251,11 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
 - **What an action reads or how it assigns** in compiled code: the step cache's recording (`Rec`, `Loc`,
   `DOp` in `compile.rs` and `stepcache.rs`) must describe it, or the unit must mark the evaluation as not
   storable (`rec.bad`).
+- **What the Bags operators say** (`stdlib.rs`) and what the step cache makes of them: `BagIn(x, var)` is
+  recorded as a read of whether `x` is in the bag, which `stepcache::member_of` answers for a later state
+  (a count above 0; a count that is not a number cannot be told, so the operator runs and refuses), and
+  `B (+) SetToBag({e})` / `B (-) SetToBag({e})` as a change that `stdlib::bag_one` and `IdOp::Bag` apply
+  to proper bags only.
 - **A new operator with an effect or an order-dependent result**: it must call `worker_impure` (and
   return `impure_err` on a worker), and its module must stay out of `pure_module` in `compile.rs`.
 - **The loop body of `Checker::search`** (constraints, fingerprint, invariants, action properties, the

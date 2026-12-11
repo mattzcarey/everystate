@@ -213,8 +213,8 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
   written in a property is the exception, evaluated on every step as in TLC. Whether a
   module's operator fails with its own error (255) or a general one (75) was compared with TLC for
   some 200 operator errors; still different are operators that refuse an argument in one and not in
-  the other (`TLCSet` with a string, `SortSeq` with a value for its operator, `Seq(1)`, `CopiesIn`
-  and `BagCardinality` of a function that is not a bag, `BagUnion(1)`), `Assert` with a first argument
+  the other (`TLCSet` with a string, `SortSeq` with a value for its operator, `Seq(1)`,
+  `BagUnion(1)`), `Assert` with a first argument
   that is not a Boolean (TLC: a failed assertion, 14), and `RandomElement`, `Permutations` and
   `BagToSet` of a set that cannot be enumerated (TLC: the module's error, here a general one). A
   successor with an undefined variable is counted as TLC counts it, but TLC also prints it as the last

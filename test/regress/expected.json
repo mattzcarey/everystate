@@ -3913,5 +3913,240 @@
   "exit": 0,
   "generated": 3,
   "distinct": 0
+ },
+ "bags-not-a-bag-values": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "bags-not-a-bag-bagin-count-not-a-number": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-copiesin-count-not-a-number": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-cardinality-count-zero": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-cardinality-count-not-a-number": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-plus-first-count-zero": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-plus-second-count-zero": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-plus-count-not-a-number": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-union-counts-not-numbers": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-union-not-bags": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-of-all-count-not-a-number": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-of-all-overflow": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "bags-not-a-bag-plus-one-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-plus-one-absent-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-plus-variable-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-cardinality-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-cardinality-of-number-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-bagin-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-copiesin-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-union-in-step": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-union-not-bags-in-step": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bags-not-a-bag-of-all-in-step": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "bagin-of-a-variable-count-zero": {
+  "exit": 0,
+  "generated": 50,
+  "distinct": 50
+ },
+ "bagin-of-a-variable-count-zero-in-record": {
+  "exit": 0,
+  "generated": 28,
+  "distinct": 28
+ },
+ "bagin-of-a-variable-count-not-a-number": {
+  "exit": 255,
+  "generated": 15,
+  "distinct": 15
+ },
+ "sequences-on-strings-values": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "sequences-on-strings-tail-empty": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "sequences-on-strings-subseq-from-zero": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "sequences-on-strings-subseq-past-the-end": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "sequences-on-strings-subseq-after-the-end": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "sequences-on-strings-subseq-of-empty": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "sequences-on-strings-tail-in-step": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 4
+ },
+ "sequences-on-strings-tail-empty-in-step": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 4
+ },
+ "sequences-on-strings-subseq-in-step": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "assert-error-choose": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "assert-error-choose-without-location": {
+  "exit": 10,
+  "generated": null,
+  "distinct": null
+ },
+ "assert-error-choose-other-location": {
+  "exit": 10,
+  "generated": null,
+  "distinct": null
+ },
+ "assert-error-choose-unbounded": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "assert-error-choose-unbounded-without-location": {
+  "exit": 10,
+  "generated": null,
+  "distinct": null
+ },
+ "assert-error-choose-in-module": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "assert-error-max-of-empty-set": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "assert-error-min-of-empty-set": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "assert-error-max-without-location": {
+  "exit": 10,
+  "generated": null,
+  "distinct": null
+ },
+ "assert-error-module-operator": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "assert-error-no-error": {
+  "exit": 10,
+  "generated": null,
+  "distinct": null
+ },
+ "choose-none-in-invariant": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "choose-none-in-step": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
  }
 }
