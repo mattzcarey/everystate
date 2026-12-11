@@ -166,6 +166,10 @@ impl Parser {
         if t.stop {
             return self.fail("Unexpected end of junction list item");
         }
+        // (the end of the file is never taken: nothing stands after it, and a field name may be any word)
+        if t.t == T::Eof {
+            return self.fail("Unexpected end of file");
+        }
         self.last = t.clone();
         self.p += 1;
         Ok(t)
@@ -1011,19 +1015,31 @@ impl Parser {
         Ok(out)
     }
 
-    fn attempt<X>(&mut self, f: impl FnOnce(&mut Parser) -> R<X>) -> Option<X> {
-        let save = self.p;
-        let save_last = self.last.clone();
-        let js = self.js.clone();
-        match f(self) {
-            Ok(x) => Some(x),
-            Err(_) => {
-                self.p = save;
-                self.last = save_last;
-                self.js = js;
-                None
+    /// Do names and `\in` come next: `x \in`, `<<x, y>> \in`, and with `list` also `x, y \in` and
+    /// `<<>> \in`? (SANY's matchFcnConst, which decides what a brace or a bracket opens without
+    /// reading further.)
+    fn bound_ahead(&self, list: bool) -> bool {
+        let tuple = is_op(self.peek_at(0), "<<");
+        let mut k = tuple as usize;
+        if !(tuple && list && is_op(self.peek_at(k), ">>")) {
+            loop {
+                if self.peek_at(k).t != T::Id {
+                    return false;
+                }
+                k += 1;
+                if !((tuple || list) && is_op(self.peek_at(k), ",")) {
+                    break;
+                }
+                k += 1;
             }
         }
+        if tuple {
+            if !is_op(self.peek_at(k), ">>") {
+                return false;
+            }
+            k += 1;
+        }
+        is_op(self.peek_at(k), "\\in")
     }
 
     fn parse_primary(&mut self) -> R<Node> {
@@ -1338,36 +1354,32 @@ impl Parser {
         if self.eat_op("}")? {
             return Ok(self.mk_t(t, E::Op(K::SetEnum, vec![])));
         }
-        let p0 = self.peek().clone();
-        let p1 = self.peek_at(1).clone();
-        if (p0.t == T::Id && is_op(&p1, "\\in")) || is_op(&p0, "<<") {
-            let r = self.attempt(|s| {
-                let bound;
-                if p0.t == T::Id {
-                    s.next()?;
-                    s.next()?;
-                    bound = Bound { names: Some(vec![name(&p0.v)]), tuple: None, set: Some(Box::new(s.parse_expr()?)) };
-                } else {
-                    s.next()?;
-                    let mut tuple = vec![];
-                    loop {
-                        tuple.push(name(&s.expect_id()?.v));
-                        if !s.eat_op(",")? {
-                            break;
-                        }
-                    }
-                    s.expect_op(">>")?;
-                    s.expect_op("\\in")?;
-                    bound = Bound { names: None, tuple: Some(tuple), set: Some(Box::new(s.parse_expr()?)) };
-                }
-                s.expect_op(":")?;
-                let pred = s.parse_expr()?;
-                s.expect_op("}")?;
-                Ok(s.mk_t(t, E::SetFilter { bound, pred: Box::new(pred) }))
-            });
-            if let Some(r) = r {
-                return Ok(r);
+        // `x \in` or `<<x, y>> \in` after the brace: what follows \in is the set of `{x \in S : P}`, or
+        // with no colon after it the right-hand side of a first element `x \in S`, as in SANY
+        if self.bound_ahead(false) {
+            let lhs = self.parse_primary()?;
+            self.next()?;
+            let set = self.parse_expr()?;
+            if self.eat_op(":")? {
+                let id = |x: &Node| match &x.e {
+                    E::App { name, .. } => *name,
+                    _ => unreachable!(),
+                };
+                let bound = match &lhs.e {
+                    E::Op(_, ids) => Bound { names: None, tuple: Some(ids.iter().map(id).collect()), set: Some(Box::new(set)) },
+                    _ => Bound { names: Some(vec![id(&lhs)]), tuple: None, set: Some(Box::new(set)) },
+                };
+                let pred = self.parse_expr()?;
+                self.expect_op("}")?;
+                return Ok(self.mk_t(t, E::SetFilter { bound, pred: Box::new(pred) }));
             }
+            let (bl, bc) = start_of(&lhs);
+            let mut items = vec![self.mk(bl, bc, E::Op(K::In, vec![lhs, set]))];
+            while self.eat_op(",")? {
+                items.push(self.parse_expr()?);
+            }
+            self.expect_op("}")?;
+            return Ok(self.mk_t(t, E::Op(K::SetEnum, items)));
         }
         let first = self.parse_expr()?;
         if self.eat_op(":")? {
@@ -1421,17 +1433,13 @@ impl Parser {
             return Ok(self.mk_t(t, if is_rec { E::Rec(fields, OnceCell::new()) } else { E::RecSet(fields) }));
         }
         // [x \in S |-> e]
-        if p0.t == T::Id || is_op(&p0, "<<") {
-            let r = self.attempt(|s| {
-                let bounds = s.parse_bounds(false)?;
-                s.expect_op("|->")?;
-                let body = s.parse_expr()?;
-                s.expect_op("]")?;
-                Ok(s.mk_t(t, E::FnDef { bounds, body: Box::new(body), recname: None, is_rec: Cell::new(false) }))
-            });
-            if let Some(r) = r {
-                return Ok(r);
-            }
+        // (SANY takes names and \in after the bracket for a function constructor, and nothing else)
+        if self.bound_ahead(true) {
+            let bounds = self.parse_bounds(false)?;
+            self.expect_op("|->")?;
+            let body = self.parse_expr()?;
+            self.expect_op("]")?;
+            return Ok(self.mk_t(t, E::FnDef { bounds, body: Box::new(body), recname: None, is_rec: Cell::new(false) }));
         }
         let e = self.parse_expr()?;
         if self.eat_op("->")? {

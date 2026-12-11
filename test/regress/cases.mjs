@@ -922,4 +922,34 @@ Init == /\\ [za : IF TLCSet(1, 1) THEN {1} ELSE {}, zb : IF TLCSet(1, 2) THEN {1
         /\\ x = TLCGet(1)
 Next == x' = x
 Inv == x = 2`) },
+  // A module that ends where any word may stand as a field name (after `x.`, after the comma of a record or
+  // of a set of records, in an EXCEPT path) is a parse error.
+  ...Object.entries({ 'field': 'x.', 'record': '[a |-> 1,', 'record-set': '[a : {1},', 'except-path': '[x EXCEPT !.', 'except-second-path': '[x EXCEPT !.a = 1, !.' }).map(([n, e]) => ({ name: 'end-of-file-at-field-name-' + n, cfg: '', tla: `---- MODULE Trunc ----\nVARIABLE x\nA == ${e}` })),
+  // Names and \in after a brace or a bracket, read as SANY reads them: what follows \in is the set of
+  // `{x \in S : P}`, or the whole right-hand side of a first element `x \in S` (also below an operator that
+  // binds less than \in); after a bracket only a function constructor may follow. (test/cli.test.ts has the
+  // time for forty such braces one in another.)
+  ...Object.entries({
+    'nested': '{b \\in {b \\in {b \\in {b}}}} = {TRUE}',
+    'element': '{a \\in {{1}}} = {TRUE} /\\ {a \\in {{1}}, a \\in {{2}}} = BOOLEAN /\\ {a \\in {{2}} \\cup {{1}}} = {TRUE}',
+    'subset': '{y \\in {1, 2} : y > 1} = {2} /\\ {<<y, z>> \\in {1, 2} \\X {3} : y > 1} = {<<2, 3>>} /\\ {y \\in {z \\in {1, 2} : z > 1} : TRUE} = {2}',
+    'element-and': '{b \\in BOOLEAN /\\ TRUE} = {TRUE}',
+    'element-equals': '{b \\in {TRUE} = TRUE} = {TRUE}',
+    'function-set': '[a \\in {{1}} -> {1}] = {}',
+    'action': '[a \\in BOOLEAN]_v',
+    'function': '[y \\in {1, 2} |-> y] = <<1, 2>> /\\ [y, z \\in {1} |-> y][1, 1] = 1 /\\ [<<y, z>> \\in {1} \\X {2}, w \\in {3} |-> z][<<1, 2>>, 3] = 2',
+  }).map(([n, inv]) => ({ name: 'names-and-in-' + n, cfg: INV0, tla: m('NamesIn', 'Naturals', `VARIABLE v\na == {1}\nb == TRUE\nInit == v = 0\nNext == v' = v\nInv == ${inv}`) })),
+  // The statement of a theorem is an expression like another: an unknown name or a wrong number of
+  // arguments in it is an error, with a name before it or without. (What stands in an ASSUME ... PROVE or in a
+  // proof is not looked at, so a statement that names a part of one, `T!1`, is let through.)
+  ...Object.entries({
+    'unknown': 'THEOREM Foo = 1',
+    'named-unknown': 'THEOREM T == Foo = 1',
+    'lemma-unknown': 'LEMMA T == Foo',
+    'arguments': 'THEOREM Op(1, 2) = 1',
+    'named-arguments': 'THEOREM T == Op = 1',
+    'later-name': 'THEOREM Later = 1\nLater == 1',
+    'part-of-assume-prove': 'THEOREM T == ASSUME Inv, Op(1) = 1 PROVE Op(2) = 2\nTHEOREM T!1 => T!3\nTHEOREM T2 == T!3!1 = 2',
+    'accepted': 'THEOREM T1 == Op(1) = 1\nTHEOREM Op(2) = 2 /\\ T1\nTHEOREM T2 == ASSUME NEW c \\in Nat PROVE Op(c) = c\nPROOF <1>1. Op(c) = c BY DEF Op\n<1>2. QED BY <1>1\nCOROLLARY T1 => Inv OBVIOUS\nPROPOSITION Spec == [][v\' = v]_v',
+  }).map(([n, thm]) => ({ name: 'theorem-statement-' + n, cfg: INV0, tla: m('Thm', 'Naturals', `VARIABLE v\nOp(a) == a\nInit == v = 0\nNext == v' = v\nInv == v = 0\n${thm}`) })),
 ];

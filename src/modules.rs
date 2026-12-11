@@ -184,6 +184,9 @@ pub struct Loader {
     ahead: HashMap<Name, Option<R<&'static ModuleNode>>>,
     /// Of every module read so far: the modules it extends and those it instantiates, and its strings.
     rel: HashMap<Name, (Vec<Name>, Vec<Name>, Vec<Rc<str>>)>,
+    /// The names of the theorems read so far that are an ASSUME ... PROVE: the parser dropped what they
+    /// state, so `T!1` cannot be resolved.
+    assume_prove: HashSet<Name>,
 }
 
 fn sem_err<T>(msg: String, loc: Option<Loc>, module: Name) -> R<T> {
@@ -201,7 +204,7 @@ fn contains_ptr<T>(v: &[&'static T], x: &'static T) -> bool {
 
 impl Loader {
     pub fn new(resolve_source: SourceResolver, builtins: HashMap<Name, Rc<ModuleInfo>>) -> Loader {
-        Loader { hidden: vec![], modules: HashMap::new(), builtins, resolve_source, load_order: vec![], refused: vec![], loading: HashSet::new(), globals: OrdMap::default(), extra_sources: HashMap::new(), lab: Default::default(), ahead: HashMap::new(), rel: HashMap::new() }
+        Loader { hidden: vec![], modules: HashMap::new(), builtins, resolve_source, load_order: vec![], refused: vec![], loading: HashSet::new(), globals: OrdMap::default(), extra_sources: HashMap::new(), lab: Default::default(), ahead: HashMap::new(), rel: HashMap::new(), assume_prove: HashSet::new() }
     }
 
     fn scan_extra_modules(&mut self, src: &str) {
@@ -430,6 +433,8 @@ impl Loader {
         }
         let mut resolve_later: Vec<(&'static InstNode, Rc<Vec<InstSubst>>)> = vec![];
         let mut theorem_defs: Vec<&'static Def> = vec![];
+        // the statements of the theorems without a name
+        let mut theorems: Vec<N> = vec![];
         let mut recursive: HashSet<Name> = HashSet::new();
         for u in &ast.units {
             match u {
@@ -532,7 +537,11 @@ impl Loader {
                             info.usable.entry(*nm).or_insert((loc[2], loc[3]));
                             info.own_defs.push(def);
                             theorem_defs.push(def);
+                        } else {
+                            self.assume_prove.insert(*nm);
                         }
+                    } else {
+                        theorems.push(e);
                     }
                 }
                 Unit::Module(m) => {
@@ -553,11 +562,22 @@ impl Loader {
             let body = d.body.get().unwrap();
             self.lab = Default::default();
             if let Err(e) = self.resolve(body, &mut scope, &info) {
-                // Theorems may mention things we do not model (proof-only constructs); ignore them.
-                if !matches!(*e, Fail::Tla(_)) || !contains_ptr(&theorem_defs, d) {
+                // (a statement that names a part of an ASSUME ... PROVE, `T!1`, cannot be resolved: it is let
+                // through as before)
+                if !matches!(*e, Fail::Tla(_)) || !contains_ptr(&theorem_defs, d) || !mentions(body, &self.assume_prove) {
                     return Err(e);
                 }
                 d.body.set(Some(leak(Node::new(d.loc, E::Bool(true)))));
+            }
+        }
+        // (the statement of a theorem is an expression like another to SANY: a name it does not know is an
+        // error there too. What is in an ASSUME ... PROVE or in a proof is parsed and dropped.)
+        for e in theorems {
+            self.lab = Default::default();
+            if let Err(x) = self.resolve(e, &mut vec![], &info) {
+                if !matches!(*x, Fail::Tla(_)) || !mentions(e, &self.assume_prove) {
+                    return Err(x);
+                }
             }
         }
         for a in info.assumes.clone() {
@@ -1140,6 +1160,7 @@ pub fn level_of(n: N) -> i8 {
         return c;
     }
     let mut l: i8 = 0;
+    let early = EARLY.get();
     macro_rules! up {
         ($x:expr) => {{
             let v = level_of($x);
@@ -1253,10 +1274,26 @@ pub fn level_of(n: N) -> i8 {
         }
         E::Dot { e, .. } => up!(e),
     }
-    n.lvl.set(l);
+    // (a level that counts a definition of a cycle still open is not kept: it may be too low)
+    if EARLY.get() == early {
+        n.lvl.set(l);
+    }
     l
 }
 
+thread_local! {
+    /// The definitions whose level is being computed, with the level found for each so far: those
+    /// still open, and above each of them those that are done but belong to its cycle.
+    static OPEN: RefCell<Vec<(&'static Def, i8)>> = const { RefCell::new(Vec::new()) };
+    /// The lowest place in `OPEN` that the definition being computed has reached.
+    static LOW: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// How many levels were handed out before they were final.
+    static EARLY: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The level of a definition. Definitions that reach one another (RECURSIVE) all have the level of the
+/// highest of them, whichever is asked first: one met while it is still open counts for what is known of
+/// it, and gets its level when the first of its cycle is done.
 pub fn def_level(d: &'static Def) -> i8 {
     if let Some(o) = d.over.get() {
         return def_level(o);
@@ -1264,7 +1301,16 @@ pub fn def_level(d: &'static Def) -> i8 {
     if d.level.get() >= 0 {
         return d.level.get();
     }
-    d.level.set(0); // recursion guard
+    if let Some((k, l)) = OPEN.with(|o| o.borrow().iter().enumerate().find(|(_, e)| std::ptr::eq(e.0, d)).map(|(k, e)| (k, e.1))) {
+        LOW.set(LOW.get().min(k));
+        EARLY.set(EARLY.get() + 1);
+        return l;
+    }
+    let me = OPEN.with(|o| {
+        o.borrow_mut().push((d, 0));
+        o.borrow().len() - 1
+    });
+    let below = LOW.replace(usize::MAX);
     let mut l = 0;
     if let Some(inst) = &d.inst {
         l = def_level(inst.orig);
@@ -1278,7 +1324,20 @@ pub fn def_level(d: &'static Def) -> i8 {
     } else if let Some(b) = d.body.get() {
         l = level_of(b);
     }
-    d.level.set(l);
+    let low = LOW.get();
+    LOW.set(low.min(below));
+    if low < me {
+        // in the cycle of a definition that is still open
+        OPEN.with(|o| o.borrow_mut()[me].1 = l);
+        EARLY.set(EARLY.get() + 1);
+        return l;
+    }
+    LOW.set(below);
+    OPEN.with(|o| {
+        for (x, _) in o.borrow_mut().drain(me..) {
+            x.level.set(l);
+        }
+    });
     l
 }
 
@@ -1319,6 +1378,18 @@ fn collect_refs(n: N, out: &Rc<RefCell<HashSet<Name>>>) {
         }
     }
     for_children(n, &mut |c| collect_refs(c, out));
+}
+
+/// Does `n` use one of `names`, alone or in a path (`T!1`, `I!T!2`)?
+fn mentions(n: N, names: &HashSet<Name>) -> bool {
+    if let E::App { name, sel, .. } = &n.e {
+        if names.contains(name) || sel.iter().flatten().any(|s| matches!(s.k, SelK::Name(x) if names.contains(&x))) {
+            return true;
+        }
+    }
+    let mut found = false;
+    for_children(n, &mut |c| found = found || mentions(c, names));
+    found
 }
 
 /// Calls `f` on every direct child expression of `n` (including LET definitions and instance substitutions).

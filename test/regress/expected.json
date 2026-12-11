@@ -4153,5 +4153,110 @@
   "exit": 0,
   "generated": 2,
   "distinct": 1
+ },
+ "end-of-file-at-field-name-field": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "end-of-file-at-field-name-record": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "end-of-file-at-field-name-record-set": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "end-of-file-at-field-name-except-path": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "end-of-file-at-field-name-except-second-path": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "names-and-in-nested": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "names-and-in-element": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "names-and-in-subset": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "names-and-in-element-and": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "names-and-in-element-equals": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "names-and-in-function-set": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "names-and-in-action": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "names-and-in-function": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "theorem-statement-unknown": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "theorem-statement-named-unknown": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "theorem-statement-lemma-unknown": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "theorem-statement-arguments": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "theorem-statement-named-arguments": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "theorem-statement-later-name": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "theorem-statement-accepted": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "theorem-statement-part-of-assume-prove": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
  }
 }

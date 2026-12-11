@@ -558,6 +558,39 @@ test('an action property is reported the same when its steps are remembered', as
   fs.rmSync(dir, { recursive: true });
 });
 
+// `{x \in` is read once, whether a set of the form {x \in S : P} or an element `x \in S` follows: forty
+// such braces one in another parse at once (they took 2^40 steps when each was tried as the first and then
+// read again as the second). TLC finds no error either.
+test('braces that open with a name and \\in are not read twice', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-braces-'));
+  fs.writeFileSync(path.join(dir, 'Braces.tla'), `---- MODULE Braces ----\nVARIABLE v\nb == TRUE\nInit == v = 0\nNext == v' = v\nInv == ${'{b \\in '.repeat(40)}{b}${'}'.repeat(40)} = {TRUE}\n====\n`);
+  fs.writeFileSync(path.join(dir, 'Braces.cfg'), 'INIT Init\nNEXT Next\nINVARIANT Inv\n');
+  const r = spawnSync(bin, ['Braces.tla'], { cwd: dir, encoding: 'utf8', timeout: 20_000 });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /^2 states generated, 1 distinct states found/m);
+  fs.rmSync(dir, { recursive: true });
+});
+
+// Definitions that reach one another through a RECURSIVE declaration have one level, whichever of them is
+// asked first: B below was a constant (and C with it) when A came first in the module. (The levels are
+// those of SANY's exporter for the same modules.)
+test('the XMLExporter stand-in gives mutually recursive definitions one level', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-xml-'));
+  const levels = (name: string, body: string[]) => {
+    fs.writeFileSync(path.join(dir, name + '.tla'), [`---- MODULE ${name} ----`, 'EXTENDS Naturals', 'VARIABLE x', ...body, '====', ''].join('\n'));
+    const r = spawnSync(bin, ['java', '-cp', '_', 'tla2sany.xml.XMLExporter', '-o', name + '.tla'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, name);
+    return Object.fromEntries([...r.stdout.matchAll(/<UserDefinedOpKind><level>(\d)<\/level><uniquename>([A-Z])<\/uniquename>/g)].map(m => [m[2], +m[1]]));
+  };
+  assert.deepEqual(levels('First', ['RECURSIVE B', 'A == IF x = 0 THEN 1 ELSE 5 + (IF FALSE THEN B ELSE 0)', 'B == A + 1', 'C == B']), { A: 1, B: 1, C: 1 });
+  assert.deepEqual(levels('Second', ['RECURSIVE A', 'B == A + 1', 'A == IF x = 0 THEN 1 ELSE 5 + (IF FALSE THEN B ELSE 0)', 'C == B']), { A: 1, B: 1, C: 1 });
+  assert.deepEqual(levels('Params', ['RECURSIVE B(_)', 'A(n) == IF n = 0 THEN x ELSE B(n - 1)', 'B(n) == A(n)', 'C == B(1)', 'D == A(1)']), { A: 1, B: 1, C: 1, D: 1 });
+  assert.deepEqual(levels('Three', ['RECURSIVE B, C', "A == IF TRUE THEN x' = x ELSE B", 'B == C', 'C == A', 'D == B', 'E == ENABLED C']), { A: 2, B: 2, C: 2, D: 2, E: 1 });
+  fs.rmSync(dir, { recursive: true });
+});
+
 // The XMLExporter stand-in lists the parameters of an operator as SANY does: an entry for each with its
 // name and arity, and in the operator's entry a reference to each, marked Leibniz unless the parameter
 // occurs under a prime, ENABLED, UNCHANGED or a temporal operator, also through another operator.
