@@ -4728,5 +4728,70 @@
   "exit": 0,
   "generated": 6,
   "distinct": 6
+ },
+ "empty-seq-eq-seq": {
+  "exit": 0,
+  "generated": 24,
+  "distinct": 13
+ },
+ "empty-seq-eq-set": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 2
+ },
+ "empty-seq-eq-str": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 2
+ },
+ "empty-seq-eq-rec": {
+  "exit": 0,
+  "generated": 33,
+  "distinct": 20
+ },
+ "empty-seq-eq-fcn": {
+  "exit": 0,
+  "generated": 33,
+  "distinct": 20
+ },
+ "empty-seq-eq-num": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 2
+ },
+ "hand-read": {
+  "exit": 0,
+  "generated": 245,
+  "distinct": 105
+ },
+ "hand-read-outside-above": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "hand-read-outside-zero": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "hand-read-outside-key": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "hand-read-outside-in-invariant": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "hand-read-one": {
+  "exit": 0,
+  "generated": 5753,
+  "distinct": 1811
+ },
+ "hand-read-one-outside": {
+  "exit": 75,
+  "generated": 5359,
+  "distinct": 1723
  }
 }

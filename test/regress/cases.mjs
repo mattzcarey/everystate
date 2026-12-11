@@ -479,6 +479,23 @@ Prop == ${p}`) })),
   { name: 'nested-application-outside', file: 'FnApp2.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out\n' },
   { name: 'nested-application-outside-first', file: 'FnApp2.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out2\n' },
   { name: 'nested-application-outside-in-action', file: 'FnApp2.tla', cfg: 'INIT Init\nNEXT NextOut\nINVARIANT Inv\n' },
+  // var[a][b] and var[a] with arguments at hand (constants of the action, bound variables, numbers),
+  // read without a copy of the arguments: every shape of function (one over pairs, which is read the
+  // general way after the first look), and an argument outside the domain
+  // in an action (a number above the length, zero, a string) and in an invariant
+  { name: 'hand-read', file: 'HandRead.tla' },
+  ...Object.entries({
+    'above': ['3', '"a"', 'Bounded Table Grid Zero'],
+    'zero': ['0', '"a"', 'Bounded Table Grid Zero'],
+    'key': ['2', '"c"', 'Bounded Table Grid Rec Zero'],
+    'in-invariant': ['3', '"a"', 'Bounded Table Grid Rec Zero'],
+  }).map(([n, [top, key, invs]]) => ({ name: 'hand-read-outside-' + n, file: 'HandRead.tla',
+    cfg: `SPECIFICATION Spec\nCONSTANTS Top = ${top} Key = ${key}\nINVARIANTS ${invs}\nCHECK_DEADLOCK FALSE\n` })),
+  // var[k] with a constant of the action for `k`: taken where the state has it once the step cache
+  // stops noting what the actions read, which needs more states than the cases above have; and an
+  // argument outside the domain read so
+  ...Object.entries({ '': 'a', '-outside': 'e' }).map(([n, out]) => ({ name: 'hand-read-one' + n, file: 'HandReadOne.tla',
+    cfg: `SPECIFICATION Spec\nINVARIANT Inv\nCONSTANTS K = 4 Out = "${out}"\nCHECK_DEADLOCK FALSE\n` })),
   // f[a, b] and f[<<a, b>>] of functions over tuples of numbers, and of a pair outside the domain
   { name: 'tuple-application', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   { name: 'tuple-application-outside', file: 'FnTup.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Out\nCHECK_DEADLOCK FALSE\n' },
@@ -1079,4 +1096,10 @@ Inv == x = 2`) },
     'search-fails': 'Inv == x < 3 \\/ x \\in {"a", "b"} \\cup {}',
   }).map(([n, b]) => [n, typeof b === 'string' ? [b] : b]).map(([n, [inv, next = "x < 5 /\\ x' = x + 1"]]) => ({ name: 'member-set-plan-' + n, cfg: INV,
     tla: m('MemberSet', 'Naturals', `VARIABLE x\nInit == x = 0\nNext == ${next}\n${inv}`) })),
+  // `x = <<>>` and `x # <<>>` in compiled code, which asks a sequence whether it is empty: a function
+  // with no argument is equal to <<>>, a record and a function over {0} are not, and a set, a string
+  // or a number is not compared with it (the value is in a variable, so that it is compared when the
+  // action runs, and in a definition)
+  ...['seq', 'set', 'str', 'rec', 'fcn', 'num'].map(k => ({ name: 'empty-seq-eq-' + k, file: 'EmptySeqEq.tla',
+    cfg: `SPECIFICATION Spec\nCONSTANT Kind = "${k}"\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n` })),
 ];

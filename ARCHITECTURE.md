@@ -452,7 +452,16 @@ increment and decrement of its count were a tenth of PaxosCommit's time. So does
 `var[a]` is a plain function in the state (`a` and then `b` are evaluated, in TLC's order):
 `clock[p][q]` in MCLamportMutex, 6% of its instructions. The place of `var[a]` in `var` is found once (`elem_pos`,
 then `elem_at` after `b`: the state does not change in between), and a sequence at a number is read
-inline. `Head(s)` and `Len(s)` of a sequence are compiled without the call of the operator; an empty
+inline. Arguments that are at hand when the plan runs (`Hand`: a number, a constant of the action, since
+Next is taken apart over the values of its outer quantifiers, or a bound variable in its slot) are not
+evaluated at all: `var[a][b]` looks at them where they are and takes the element, with no call per
+argument and no copy of it to drop, and so does `var[a]` for a constant `a` (not for a bound variable:
+that is often `grid[p]` with a pair, which is found another way, and looking first cost GameOfLife
+0.8%). That is only done for a plain function that has the element and an argument that is not a
+tuple; anything else, and every read the step cache notes, goes the general way, which also words the
+errors, and a `var[a][b]` that did not find its element once stops looking. MCLamportMutex, where `p`
+and `q` in `network[q][p]`, `req[p][q]` and `clock[p]` are constants of the action: 7.5% fewer
+instructions with one worker, 0.8 of the 7.5 from `var[a]`. `Head(s)` and `Len(s)` of a sequence are compiled without the call of the operator; an empty
 sequence or another value goes to the operator, which words the error. MCLamportMutex
 (`Head(network[q][p])` in every receive action): 4.1% fewer instructions with one worker.
 An EXCEPT with several paths into the same element, `[f EXCEPT ![a][b].x = .., ![a][b].y = ..]`,
@@ -466,6 +475,11 @@ record or a value that is not a scalar, and `contains` answers. PaxosCommit's `D
 a record for every message it looked for.
 `x = "s"` with a string literal compares the string by its id, without a value for the literal,
 and `m.type = "phase1b"` reads the field where the frame holds the record.
+`x = <<>>` and `x # <<>>` ask a sequence whether it is empty, without an empty one made for every
+comparison; a value that is not a tuple is compared with `<<>>` as any two values are. MCLamportMutex
+(`network[q][p] # <<>>` comes first in eighteen of its twenty-seven actions): 5.2% fewer instructions
+with one worker. With four workers, where the count differs by a few percent between runs, this and
+the reads with arguments at hand together take about a tenth fewer.
 In `\E m \in S : m.f = "s" /\ ...`, in an action or an expression, and in `{m \in S : m.f = "s" /\ ...}`,
 the first conjunct is tested on each element before it is bound (`Pre`): an element that is a record
 whose field is another string is passed over, since the body is false for it or gives no successor.

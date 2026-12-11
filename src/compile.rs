@@ -461,6 +461,17 @@ fn elem_at(f: &Value, i: usize) -> Option<&Value> {
         _ => None,
     }
 }
+/// `f[x]` where `f` has it, for a function that is a plain value (`elem_pos`, `elem_at`) and an
+/// argument that is not a tuple (for one the caller has `apply_ints`).
+#[inline(always)]
+fn elem_of<'v>(f: &'v Value, x: &Value) -> Option<&'v Value> {
+    match (f, x) {
+        // (a number below 1 is no index at all)
+        (Value::Tuple(t), Value::Int(i)) => t.get((*i as usize).wrapping_sub(1)),
+        (_, Value::Tuple(_)) => None,
+        _ => elem_at(f, elem_pos(f, x)?),
+    }
+}
 /// `f[<<a, b, ..>>]` for a function `fv` whose domain is tuples of numbers, `items` being the
 /// components: the value, found without the tuple being made. None: `fv` is another value, a
 /// component is not a number, or the tuple is not in the domain (then the tuple is made, and applied
@@ -1548,6 +1559,38 @@ fn slot_field(n: N, sc: &Rc<Sc>) -> Option<(usize, StrId)> {
     match &e.e {
         E::App { name, args, r, .. } if args.is_empty() && matches!(r.get(), Res::Local) => match lookup(sc, *name) {
             Found::Slot(slot) => Some((slot, *field)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// An operand whose value is at hand when the code runs, so that it is looked at without a call and
+/// a copy to drop again: a number, a constant of the action (Next is taken apart over the values of
+/// its outer quantifiers, so `p` in `\E p \in Proc : Receive(p)` is one), or a bound variable in its
+/// slot.
+enum Hand {
+    Const(Value),
+    Slot(usize),
+}
+impl Hand {
+    #[inline]
+    fn with<'a, T>(&self, cx: &Cx<'a>, f: impl FnOnce(&Value) -> Option<T>) -> Option<T> {
+        match self {
+            Hand::Const(v) => f(v),
+            Hand::Slot(slot) => cx.f.with(|fv| f(fv.get(*slot)?)),
+        }
+    }
+}
+fn hand(n: N, sc: &Rc<Sc>) -> Option<Hand> {
+    match &n.e {
+        E::Num(v) => Some(Hand::Const(Value::Int(*v))),
+        E::App { name, args, r, .. } if args.is_empty() && matches!(r.get(), Res::Local) => match lookup(sc, *name) {
+            Found::Slot(slot) => Some(Hand::Slot(slot)),
+            Found::Const(v) => Some(Hand::Const(v)),
+            Found::Arg(a) => match &a.k {
+                ScK::Arg { bd: ArgBd::Const(v), .. } => Some(Hand::Const(v.clone())),
+                _ => None,
+            },
             _ => None,
         },
         _ => None,
@@ -2684,6 +2727,9 @@ impl Comp {
                         // var[a][b]: the element is read where the state has it, without a copy of
                         // var[a] to drop again (as `fce` makes, which is used when the step cache notes
                         // what is read, or when var[a] is not a plain function)
+                        // (arguments at hand, as in `network[q][p]` with `p` and `q` constants of the
+                        // action or bound variables, are looked at where they are: see `Hand`)
+                        let hands = hand(a, sc).zip(hand(b, sc));
                         let (a, b) = (self.expr(a, sc), self.expr(b, sc));
                         let inner: N = f;
                         // (a plain function in the state, not a lazy one to force)
@@ -2693,7 +2739,7 @@ impl Comp {
                             Value::Undef => bail(),
                             v => Ok(v),
                         };
-                        return Box::new(move |cx| {
+                        let general: CE = Box::new(move |cx| {
                             if cx.rec_on.get() {
                                 let fv = fce(cx)?;
                                 let v = cx.ev.apply_fcn(&fv, &b(cx)?, Some(n))?;
@@ -2733,12 +2779,39 @@ impl Comp {
                             }
                             Ok(v)
                         });
+                        let Some((ha, hb)) = hands else { return general };
+                        // (the step cache notes what is read: the general way. So does a place that did
+                        // not find its element once, `grid[p][q]` with tuples for arguments: it would
+                        // look in vain every time)
+                        let off = Cell::new(false);
+                        return Box::new(move |cx| {
+                            if !cx.rec_on.get() && !off.get() {
+                                let v = cx.cur.with(|vs| {
+                                    let g = ha.with(cx, |x| elem_of(vs.get(idx)?, x))?;
+                                    hb.with(cx, |y| elem_of(g, y)).filter(|v| !matches!(v, Value::LazyFcn(_))).cloned()
+                                });
+                                if let Some(v) = v {
+                                    return Ok(v);
+                                }
+                                off.set(true);
+                            }
+                            general(cx)
+                        });
                     }
                 }
+                // (a constant only, and no tuple: `grid[p]` with `p` bound to a pair is common, and
+                // would look here in vain before it goes the general way)
+                let h = match &args[..] {
+                    [a] => match hand(a, sc) {
+                        Some(Hand::Const(v)) if !matches!(v, Value::Tuple(_)) => Some(v),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 let args: Vec<CE> = args.iter().map(|a| self.expr(a, sc)).collect();
                 if let (Some(idx), true) = (fvar, self.cache) {
                     // var[k]: for the step cache this reads one element of the variable
-                    return Box::new(move |cx| {
+                    let general: CE = Box::new(move |cx| {
                         let arg = if args.len() == 1 {
                             args[0](cx)?
                         } else {
@@ -2769,6 +2842,17 @@ impl Comp {
                             return lf.force(cx.ev);
                         }
                         Ok(v)
+                    });
+                    // (with a constant `k`, as above for var[a][b])
+                    let Some(h) = h else { return general };
+                    return Box::new(move |cx| {
+                        if !cx.rec_on.get() {
+                            let v = cx.cur.with(|vs| elem_of(vs.get(idx)?, &h).filter(|v| !matches!(v, Value::LazyFcn(_))).cloned());
+                            if let Some(v) = v {
+                                return Ok(v);
+                            }
+                        }
+                        general(cx)
                     });
                 }
                 Box::new(move |cx| {
@@ -3209,6 +3293,17 @@ impl Comp {
                         let eq = match &x {
                             Value::Str(x) => *x == y,
                             x => val_eq(x, &Value::Str(y))?,
+                        };
+                        Ok(Value::Bool(eq == want))
+                    });
+                }
+                if matches!(&a[1].e, E::Op(K::Tuple, e) if e.is_empty()) {
+                    // x = <<>>: a sequence is empty or not, without an empty one made to compare it with
+                    return Box::new(move |cx| {
+                        let x = x(cx)?;
+                        let eq = match &x {
+                            Value::Tuple(t) => t.is_empty(),
+                            _ => val_eq(&x, &empty_tuple())?,
                         };
                         Ok(Value::Bool(eq == want))
                     });
