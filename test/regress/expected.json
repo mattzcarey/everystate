@@ -459,6 +459,31 @@
   "generated": 261,
   "distinct": 65
  },
+ "recursive-operators-over-a-set-of-arguments": {
+  "exit": 0,
+  "generated": 8969,
+  "distinct": 1537
+ },
+ "recursive-operator-over-a-set-of-arguments-error-function-in-the-state-outside-its-domain": {
+  "exit": 76,
+  "generated": 4,
+  "distinct": 4
+ },
+ "recursive-operator-over-a-set-of-arguments-error-function-in-the-state-outside-its-domain-call-on-the-left": {
+  "exit": 76,
+  "generated": 4,
+  "distinct": 4
+ },
+ "recursive-operator-over-a-set-of-arguments-error-not-a-function": {
+  "exit": 76,
+  "generated": 3,
+  "distinct": 3
+ },
+ "recursive-operator-over-a-set-of-arguments-error-overflow": {
+  "exit": 76,
+  "generated": 3,
+  "distinct": 3
+ },
  "recursive-operator-over-a-set-error-outside-the-domain": {
   "exit": 76,
   "generated": 4,
@@ -3653,6 +3678,41 @@
   "exit": 12,
   "generated": null,
   "distinct": null
+ },
+ "initial-predicate-values-step": {
+  "exit": 12,
+  "generated": 31,
+  "distinct": 27
+ },
+ "initial-predicate-values-later-part": {
+  "exit": 12,
+  "generated": 19,
+  "distinct": 18
+ },
+ "initial-predicate-values-whole": {
+  "exit": 12,
+  "generated": 19,
+  "distinct": 18
+ },
+ "initial-predicate-values-other-part": {
+  "exit": 12,
+  "generated": null,
+  "distinct": null
+ },
+ "initial-predicate-values-other-part-step": {
+  "exit": 12,
+  "generated": 55,
+  "distinct": 51
+ },
+ "initial-predicate-values-holds": {
+  "exit": 0,
+  "generated": 35,
+  "distinct": 17
+ },
+ "initial-predicate-values-other-part-holds": {
+  "exit": 0,
+  "generated": 100,
+  "distinct": 50
  },
  "initial-predicate-invariant-instance": {
   "exit": 0,

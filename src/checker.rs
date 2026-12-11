@@ -2136,7 +2136,7 @@ impl<'a> Checker<'a> {
         ev.n_assigned.set(0);
         ev.init_unsat.set(0);
         ev.init_held.borrow_mut().clear();
-        let en = InitEnum { ev, model, nvars, plans: plans.filter(|p| p.has_inits()), leaves, buf: &buf, tally, parts: RefCell::default() };
+        let en = InitEnum { ev, model, nvars, plans: plans.filter(|p| p.has_inits()), leaves, buf: &buf, tally, parts: RefCell::default(), given: RefCell::default(), invs: Default::default() };
         let r = en.go(0, None, each);
         ev.init_mode.set(false);
         ev.init_sets.borrow_mut().clear();
@@ -3670,6 +3670,10 @@ struct InitEnum<'a> {
     tally: Option<&'a RefCell<Vec<[u64; 2]>>>,
     /// `held`: the conjuncts of a part, by the part's address
     parts: RefCell<std::collections::HashMap<usize, Rc<[usize]>>>,
+    /// `given`, by the part's address
+    given: RefCell<Vec<(usize, Rc<[usize]>)>>,
+    /// the conjuncts of the invariants (in no context), by address
+    invs: std::cell::OnceCell<std::collections::HashSet<usize>>,
 }
 impl InitEnum<'_> {
     /// `f`, unless this is a leaf (see `Leaves`) that is not taken.
@@ -3717,17 +3721,55 @@ impl InitEnum<'_> {
                 Some((b, c)) => self.walk(plans, b, &c, k),
                 None => ev.enumerate(e, ctx, k),
             },
+            // a part that gives variables their values (`num \in [Procs -> Nat]`): it holds wherever the
+            // enumeration goes on from it, with the values given so far, and reads no variable given later
+            _ if ctx.is_none() => {
+                let parts = self.given(e);
+                // (most models: no invariant has such a part)
+                if parts.is_empty() {
+                    return ev.enumerate(e, ctx, k);
+                }
+                ev.enumerate(e, ctx, &mut || {
+                    let n = ev.init_held.borrow().len();
+                    ev.init_held.borrow_mut().extend_from_slice(&parts);
+                    let r = k();
+                    ev.init_held.borrow_mut().truncate(n);
+                    r
+                })
+            }
             _ => ev.enumerate(e, ctx, k),
         }
     }
-    /// `k` with the conjuncts of `e`, found to hold in the state as it is, noted in `init_held`.
-    fn held(&self, e: N, k: &mut dyn FnMut() -> R<()>) -> R<()> {
+    /// `parts_of` a part that gives variables their values, those only that are conjuncts of an invariant.
+    fn given(&self, e: N) -> Rc<[usize]> {
         let id = e as *const Node as usize;
-        let parts = self.parts.borrow_mut().entry(id).or_insert_with(|| {
+        // (a few parts, asked for at every step of the enumeration)
+        if let Some((_, p)) = self.given.borrow().iter().find(|(n, _)| *n == id) {
+            return p.clone();
+        }
+        let invs = self.invs.get_or_init(|| {
+            let mut out = vec![];
+            for p in &self.model.invariants {
+                crate::stepmemo::conjuncts(self.ev, p.e, &p.ctx, 0, &mut out);
+            }
+            out.iter().filter(|(_, c)| c.is_none()).map(|(n, _)| *n as *const Node as usize).collect()
+        });
+        let p: Rc<[usize]> = self.parts_of(e).iter().copied().filter(|n| invs.contains(n)).collect();
+        self.given.borrow_mut().push((id, p.clone()));
+        p
+    }
+    /// The conjuncts of the part `e` (in no context), by address.
+    fn parts_of(&self, e: N) -> Rc<[usize]> {
+        let id = e as *const Node as usize;
+        self.parts.borrow_mut().entry(id).or_insert_with(|| {
             let mut out = vec![];
             crate::stepmemo::conjuncts(self.ev, e, &None, 0, &mut out);
             out.iter().filter(|(_, c)| c.is_none()).map(|(n, _)| *n as *const Node as usize).collect()
-        }).clone();
+        }).clone()
+    }
+    /// `k` with the conjuncts of `e`, found to hold in the state as it is, noted in `init_held`.
+    fn held(&self, e: N, k: &mut dyn FnMut() -> R<()>) -> R<()> {
+        let parts = self.parts_of(e);
         let n = self.ev.init_held.borrow().len();
         self.ev.init_held.borrow_mut().extend_from_slice(&parts);
         let r = k();

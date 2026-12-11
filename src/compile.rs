@@ -383,6 +383,20 @@ struct Fold {
     op: &'static Builtin,
     /// the call is the left operand
     call_left: bool,
+    /// `item` is `f[x]` with `f` another parameter (`Sum(f, S)`)
+    map: Option<FoldMap>,
+    /// a vector for the items, so that a call need not make one
+    spare: Cell<Vec<Value>>,
+}
+/// The item `f[x]` of a `Fold`, `f` a parameter: what the compiled application does (`E::FnApp` in
+/// `expr0`), with the function read once for the call, where the parameter's slot would give the same
+/// for every element, and the element applied to from where the set has it instead of through `x`.
+struct FoldMap {
+    /// `f` as the function of `f[x]` (`Comp::param`, lazy)
+    f: CE,
+    n: N,
+    pts: FnPts,
+    last: RefCell<Option<(usize, Rc<FnPt>)>>,
 }
 impl Fold {
     /// The value of the call whose frame is `cx.f`, entered at depth `cd`. `body`: the definition as
@@ -397,10 +411,29 @@ impl Fold {
         if cd as usize + es.len() > DEPTH_MAX as usize {
             return bail();
         }
+        // (the function of a `FoldMap`: evaluated by the first item, as the parameter is)
+        let fv: OnceCell<Value> = OnceCell::new();
         let at = |i: usize| -> R<Value> {
             cx.ev.call_depth.set(cd + i as u32);
-            cx.f.set(self.x, es[i].clone());
-            (self.item)(cx)
+            let Some(m) = &self.map else {
+                cx.f.set(self.x, es[i].clone());
+                return (self.item)(cx);
+            };
+            let fv = match fv.get() {
+                Some(v) => v,
+                None => {
+                    let _ = fv.set((m.f)(cx)?);
+                    fv.get().unwrap()
+                }
+            };
+            let v = match fv {
+                Value::LazyFcn(lf) => apply_lazy(cx, lf, &es[i], &m.pts, &m.last)?,
+                _ => cx.ev.apply_fcn(fv, &es[i], Some(m.n))?,
+            };
+            if let Value::LazyFcn(lf) = &v {
+                return lf.force(cx.ev);
+            }
+            Ok(v)
         };
         let base = || {
             cx.ev.call_depth.set(cd + es.len() as u32);
@@ -415,14 +448,18 @@ impl Fold {
             }
             return Ok(acc);
         }
-        let mut items = Vec::with_capacity(es.len());
+        // (taken while it is in use: an item may call the definition again)
+        let mut items = self.spare.take();
+        items.clear();
+        items.reserve(es.len());
         for i in 0..es.len() {
             items.push(at(i)?);
         }
         let mut acc = base()?;
-        for v in items.into_iter().rev() {
+        while let Some(v) = items.pop() {
             acc = apply2(cx, self.op, v, acc)?;
         }
+        self.spare.set(items);
         Ok(acc)
     }
 }
@@ -640,8 +677,12 @@ struct FoldShape {
     op: &'static Builtin,
     call_left: bool,
 }
+/// `n` is the local name `nm`.
+fn is_local(n: N, nm: Name) -> bool {
+    matches!(&n.e, E::App { name, args, r, .. } if args.is_empty() && *name == nm && matches!(r.get(), Res::Local))
+}
 fn fold_shape(d: &'static Def, body: N) -> Option<FoldShape> {
-    let local = |n: N, nm: Name| matches!(&n.e, E::App { name, args, r, .. } if args.is_empty() && *name == nm && matches!(r.get(), Res::Local));
+    let local = is_local;
     let empty = |n: N| matches!(&n.e, E::Op(K::SetEnum, e) if e.is_empty());
     fn mentions(n: N, nm: Name) -> bool {
         if matches!(&n.e, E::App { name, r, .. } if *name == nm && matches!(r.get(), Res::Local)) {
@@ -2979,10 +3020,21 @@ impl Comp {
             let nfb = self.nfb;
             let x = self.slot();
             let base = self.expr(sh.base, &inner);
-            let item = self.expr(sh.item, &push(&inner, ScK::Slot { name: sh.x, slot: x }));
+            let isc = push(&inner, ScK::Slot { name: sh.x, slot: x });
+            let item = self.expr(sh.item, &isc);
+            // `f[x]`, `f` a parameter
+            let map = match &sh.item.e {
+                E::FnApp { f: fnode, args } if args.len() == 1 && is_local(&args[0], sh.x) => match &fnode.e {
+                    E::App { name, args: none, r, .. } if none.is_empty() && matches!(r.get(), Res::Local) && matches!(lookup(&isc, *name), Found::Param { .. }) => {
+                        self.lazy_operand(fnode, &isc).map(|fce| FoldMap { f: fce, n: sh.item, pts: self.fnpts.clone(), last: RefCell::new(None) })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
             // (a part left to the tree-walker would be given the whole of `S` for the parameter)
             if self.nfb == nfb {
-                let _ = f.fold.set(Fold { set: Comp::param(sh.set, slots[sh.set], false), x, base, item, op: sh.op, call_left: sh.call_left });
+                let _ = f.fold.set(Fold { set: Comp::param(sh.set, slots[sh.set], false), x, base, item, op: sh.op, call_left: sh.call_left, map, spare: Cell::default() });
             }
         }
         f.nslots.set(self.nslots);

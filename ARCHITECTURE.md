@@ -412,6 +412,11 @@ them in, then `base`, then the operator from the last element back, so that the 
 evaluation and the depth each part is evaluated at are those of the calls. No smaller set is built and no
 frame is taken per element. The loop is used when `S` is a set with its elements at hand and neither part
 needs the tree-walker; otherwise the call runs the compiled body as before.
+When `item` is `f[x]` with `f` another parameter, as in `Sum(f, S)`, the loop reads the function once
+for the call (the parameter's slot would give the same for every element) and applies it to each element
+from where the set has it, by the steps of the compiled `f[x]` (`FoldMap`): no slot is written for `x` and
+none read for `f` per element. The items are kept in a vector the definition keeps (`Fold::spare`).
+GameOfLife: 10.32 to 9.04 billion instructions with one worker.
 The value of a closed constant `LET` definition is asked of the tree-walker once and kept on the definition
 (`cval`), as the tree-walker keeps it. A LET definition without parameters that would be closed but for
 some names from outside it, `points == {<<p[1] + x, p[2] + y>> : <<x, y>> \in nbrs}` in an operator of `p`,
@@ -647,6 +652,13 @@ part of the initial predicate that a plan found to hold in that state once every
 values, and only a conjunct with a memo, which gives the same every time, is known so. That is the
 check of an inductive invariant, `Init == TypeOK /\ IInv` with `INVARIANT TypeOK /\ IInv`: Bakery's
 `IInv` is not evaluated again in its 655,200 initial states, 18% fewer instructions with one worker.
+So is a conjunct of a part that gave variables their values (`num \in [Procs -> Nat]`; any part the
+enumeration goes on from before every variable has a value, in no context: `InitEnum::walk`; only the
+parts that are conjuncts of the model's invariants are noted, `InitEnum::given`): the part
+holds with the values given so far wherever the enumeration goes on from it, and it read no variable
+that got its value later, so it holds in the state. `TypeOK`'s conjuncts are then not looked up in
+their memos for an initial state that `TypeOK` made: Bakery, 19.26 to 18.35 billion instructions with
+one worker.
 A conjunct `x \in SUBSET S` or `x \subseteq S`, with `x` a variable and `S` a set that reads no
 variable (`msgs \in SUBSET Message`), is remembered by element instead (`StepMemo::each`): a set of
 messages sent so far has a new id in nearly every state, its elements do not. It is known in a state

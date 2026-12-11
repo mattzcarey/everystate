@@ -297,6 +297,20 @@ export const cases = [
   // a recursive operator that takes the elements of a set one at a time runs as a loop: the values, the order
   // of the elements and the errors are those of the recursion
   { name: 'recursive-operators-over-a-set', file: 'SetFold.tla' },
+  // the item is `f[x]` with `f` a parameter: the loop reads the function once and applies it to each element
+  { name: 'recursive-operators-over-a-set-of-arguments', cfg: 'SPECIFICATION Spec\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n', file: 'SetFoldMap.tla' },
+  ...Object.entries({
+    'function-in-the-state-outside-its-domain': 'Sum(v, 1..x) >= 0',
+    'function-in-the-state-outside-its-domain-call-on-the-left': 'SumL(v, 1..x) >= 0',
+    'not-a-function': 'Sum(IF x = 2 THEN 7 ELSE v, 1..x) >= 0',
+    'overflow': 'Sum([i \\in 1..2 |-> 1073741824], 1..x) >= 0',
+  }).map(([n, inv]) => ({ name: 'recursive-operator-over-a-set-of-arguments-error-' + n, cfg: INV, tla: m('T', 'Integers, Sequences', `VARIABLES x, v
+RECURSIVE Sum(_, _), SumL(_, _)
+Sum(g, S) == IF S = {} THEN 0 ELSE LET e == CHOOSE e \\in S : TRUE IN g[e] + Sum(g, S \\ {e})
+SumL(g, S) == IF S = {} THEN 0 ELSE LET e == CHOOSE e \\in S : TRUE IN SumL(g, S \\ {e}) + g[e]
+Inv == ${inv}
+Init == x = 0 /\\ v = <<1, 2>>
+Next == x < 3 /\\ x' = x + 1 /\\ v' = v`) })),
   ...Object.entries({
     'outside-the-domain': 'Sum(f, 0..x) >= 0',
     'not-a-set': 'x < 2 \\/ Count(IF x = 2 THEN <<1>> ELSE {}) = 0',
@@ -763,6 +777,15 @@ Inv == TRUE`) },
   { name: 'initial-predicate-invariant-other', file: 'InitHeld.tla', cfg: 'INIT Init\nNEXT Stay\nINVARIANT Inv2\n' },
   { name: 'initial-predicate-invariant-more', file: 'InitHeld.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv3\n' },
   { name: 'initial-predicate-invariant-level', file: 'InitHeld.tla', cfg: 'INIT InitL\nNEXT Stay\nINVARIANT Inv\nINVARIANT Lvl\n' },
+  // a part of the initial predicate that gives variables their values holds in the initial states made from
+  // it: an invariant with that part is not evaluated there, and is in every other state
+  { name: 'initial-predicate-values-step', file: 'InitGen.tla', cfg: 'INIT Init\nNEXT Grow\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'initial-predicate-values-later-part', file: 'InitGen.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Range\nINVARIANT Lim\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'initial-predicate-values-whole', file: 'InitGen.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'initial-predicate-values-other-part', file: 'InitGen.tla', cfg: 'INIT Init2\nNEXT Grow\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'initial-predicate-values-other-part-step', file: 'InitGen.tla', cfg: 'INIT Init2\nNEXT Grow\nINVARIANT Lim\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'initial-predicate-values-holds', file: 'InitGen.tla', cfg: 'INIT Init\nNEXT Stay\nINVARIANT Inv\nINVARIANT Range\nINVARIANT Odd\n' },
+  { name: 'initial-predicate-values-other-part-holds', file: 'InitGen.tla', cfg: 'INIT Init2\nNEXT Stay\nINVARIANT Lim\nINVARIANT Pick\n' },
   { name: 'initial-predicate-invariant-instance', file: 'InitHeldInst.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\n', also: ['InitHeldInner.tla'] },
   { name: 'initial-predicate-invariant-other-instance', file: 'InitHeldInst.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nINVARIANT Inv2\n', also: ['InitHeldInner.tla'] },
   // Functions of the state over intervals of numbers and their products, kept for a state by place, and
