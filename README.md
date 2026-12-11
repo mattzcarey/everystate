@@ -43,7 +43,7 @@ Find race conditions, deadlocks and lost updates in your design before they reac
 ```sh
 npm install -g everystate     # prebuilt binary for Linux, macOS and Windows
 brew install mattzcarey/tap/everystate
-cargo install everystate      # or build from source
+cargo install --locked everystate      # or build from source
 ```
 
 ## Example

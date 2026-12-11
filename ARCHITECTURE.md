@@ -1408,7 +1408,7 @@ default build and runs the file again), its WebAssembly half needs `node:sqlite`
 fetched by `scripts/fetch-refs.sh`: the tlaplus/Examples manifests, the statechart corpus, workers against
 one worker, the PlusCal corpus, and TLC's own test models (`--skip tlc` leaves the last one out). All of
 it takes about twelve minutes on four cores. CONFORMANCE.md says what each compares. `.github/workflows/gates.yml` runs the gates
-except `tlc` on every pull request.
+on every pull request.
 
 The regression suite runs every case under five settings (default, tree-walker, no step cache, step cache
 forced, two workers) and requires the exit status and state counts that Java TLC gave
@@ -1478,8 +1478,6 @@ result.
    updates the Homebrew formula in `mattzcarey/homebrew-tap` (`scripts/release/brew-formula.mjs`; needs
    the secret `HOMEBREW_TAP_TOKEN`, skipped without it) and publishes the crate to crates.io (trusted
    publishing).
-4. Before merging the Version pull request, run `npm run gates` locally including `tlc`; CI does not run
-   that gate.
 
 Every GitHub Action in every workflow is pinned to a full commit SHA with the version in a comment. A tag
 or branch can be moved by whoever controls the action, and the publish jobs can mint the tokens npm and
