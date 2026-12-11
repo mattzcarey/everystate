@@ -1902,3 +1902,25 @@ test('a definition that reaches TLCGet is evaluated at each use', async () => {
   }
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// With a CONSTRAINT, a worker asks who found a successor first in the level before it asks the constraints
+// (`par::Firsts`), so a state outside them is evaluated where the level first meets it: an invariant
+// that fails there, or a constraint that cannot be evaluated there, is reported with the counts of one
+// worker (TLC's, in test/regress/expected.json) however the level is shared out. Which worker meets such
+// a state first changes from run to run: several runs, with small units of work.
+test('a state outside the constraints that a level meets twice is reported where one worker reports it', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const { cases } = await import('./regress/cases.mjs');
+  const expected = JSON.parse(fs.readFileSync(path.join(here, 'regress/expected.json'), 'utf8'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-condup-'));
+  fs.copyFileSync(path.join(here, 'regress/ConDup.tla'), path.join(dir, 'ConDup.tla'));
+  for (const c of (cases as { name: string; file?: string; cfg: string }[]).filter(c => c.file === 'ConDup.tla')) {
+    fs.writeFileSync(path.join(dir, 'ConDup.cfg'), c.cfg);
+    for (const chunk of ['1', '1', '1', '1', '3', '3', '3', '3']) {
+      const r = spawnSync(bin, ['-workers', '4', 'ConDup.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, EVERYSTATE_PAR_MIN: '1', EVERYSTATE_PAR_CHUNK: chunk } });
+      const g = /^(\d+) states generated, (\d+) distinct/m.exec(r.stdout);
+      assert.deepEqual({ exit: r.status, generated: g ? +g[1] : null, distinct: g ? +g[2] : null }, expected[c.name], `${c.name}, units of ${chunk}`);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

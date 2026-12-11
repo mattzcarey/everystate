@@ -479,6 +479,11 @@ Prop == ${p}`) })),
   // a candidate, and has its invariants evaluated (here one fails only there, after many states)
   { name: 'constraint-flat-outside-violated', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   { name: 'constraint-flat-outside', file: 'ConOut.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  // states outside the constraint that several states of a level lead to: a worker evaluates such a state
+  // where the level first meets it (the invariant that fails there, the constraint that fails there)
+  { name: 'constraint-flat-outside-met-twice-violated', file: 'ConDup.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'constraint-flat-outside-met-twice', file: 'ConDup.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'constraint-flat-outside-met-twice-error', file: 'ConDup.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Fails\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
   // constraints known to hold or not by the ids of the values they read: an error in the constraint before
   // one known false is reported, an invariant is evaluated in a state outside a constraint known false there
   { name: 'constraint-memo-error-before-known-false', file: 'ConMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Fails Low\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },

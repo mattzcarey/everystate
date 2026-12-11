@@ -769,10 +769,23 @@ traces are the same with any number of workers. There are two ways:
   by number, `Nums`), and workers expand on ids. A worker does not keep every value it has met to
   the end: see below. `Firsts`, a table of the level's new fingerprints with
   the earliest position each was found at, lets a worker drop most occurrences that are not the first.
+  It is asked before the constraints are: a state outside them is noted there too, and evaluated
+  (constraints, invariants) only where the level meets it first, which is where the one-worker search
+  would report what it finds in it; the occurrence at the earliest position is never dropped.
+  (MCLamportMutex: four workers interned the rows of 264K of the 276K successors of the model with
+  `maxClock = 4` to ask the constraint, one worker 114.5K; asked first, the table leaves 10.4% fewer
+  instructions with four workers, and 2.3% fewer on Queue.)
   At the end of the level the set grows to room for every candidate (by segment, in parallel: `Grow`),
   then each worker inserts the candidates of its groups of segments, chosen by the fingerprint's top
   bits, in level order (`Claim`): the first to insert a fingerprint is the state the one-worker search
   finds first. The main thread then only numbers the new states and appends their parents.
+
+A candidate gets its numbers from the ids of its values where the worker has interned them to ask
+the memos (`Keying`, `Rows::interned`), not from their encodings: a value the worker has numbered
+before is not encoded again (MCLamportMutex with `maxClock = 4`: 52K encodings where there were
+180K), and when the state comes back to the worker that found it, that worker knows its values by
+number and neither decodes nor interns them (39K decodings where there were 61K). Four workers,
+every level parallel: 9% fewer instructions on that model, 3% on Queue.
 
 What a worker on ids keeps (`Nums::end_level`). Every worker interns the values of the states it
 expands and of the successors it finds in its own table, and `Dict` has the encoding of each for the

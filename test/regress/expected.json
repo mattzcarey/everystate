@@ -3594,6 +3594,21 @@
   "generated": 9439,
   "distinct": 4840
  },
+ "constraint-flat-outside-met-twice-violated": {
+  "exit": 12,
+  "generated": 520,
+  "distinct": 208
+ },
+ "constraint-flat-outside-met-twice": {
+  "exit": 0,
+  "generated": 607,
+  "distinct": 208
+ },
+ "constraint-flat-outside-met-twice-error": {
+  "exit": 255,
+  "generated": 520,
+  "distinct": 208
+ },
  "initial-set-of-a-state-definition": {
   "exit": 0,
   "generated": 40,

@@ -435,7 +435,9 @@ impl ChunkOut {
 /// (id mode, `Par::level_ids`): fingerprint -> the smallest position (state of the level, successor)
 /// it was found at so far. A worker that finds a fingerprint at a later position than one already
 /// noted drops it: that is not the occurrence the sequential search meets first. (Only a shortcut: the
-/// claim after the level decides; a fingerprint that finds no room here is a candidate.)
+/// claim after the level decides; a fingerprint that finds no room here is a candidate.) A state
+/// outside the constraints is noted as well, so that it is evaluated once in a level and not at every
+/// occurrence.
 struct Firsts {
     keys: Box<[std::sync::atomic::AtomicU64]>,
     /// the complement of the earliest position (0: none yet; zeroed memory is a table with nothing in it)
@@ -1101,8 +1103,20 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         if fps.get(fp).is_some() {
             continue;
         }
-        // (a state outside the constraints has its invariants evaluated wherever it is met, as in the
-        // sequential search, and is never a candidate)
+        // (before the constraints: an occurrence that is not the first of the level is in the set
+        // when the sequential search meets it, or is a state outside the constraints, which the
+        // first occurrence has evaluated; the earliest occurrence is never dropped)
+        let first = match firsts {
+            // (position: the state in the level, then the successor; past 2^24 successors, every one is a candidate)
+            Some((f, at)) if i < 1 << 24 => f.first(fp, at << 24 | i as u64),
+            Some(_) => true,
+            None => local.put(fp, 0).is_none(),
+        };
+        if !first {
+            continue;
+        }
+        // (a state outside the constraints has its invariants evaluated where it is first met in a
+        // level, and is never a candidate)
         let mut built = None;
         // (whether the values of the successor were interned to ask the memos by ids: `Keying`)
         let mut keyed = None;
@@ -1145,15 +1159,6 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
             }
             built = t;
         }
-        let first = match firsts {
-            // (position: the state in the level, then the successor; past 2^24 successors, every one is a candidate)
-            Some((f, at)) if i < 1 << 24 => f.first(fp, at << 24 | i as u64),
-            Some(_) => true,
-            None => local.put(fp, 0).is_none(),
-        };
-        if !first {
-            continue;
-        }
         let row: &[crate::hashcons::Id] = match rows.row(i, nv) {
             Some(row) => row,
             None => {
@@ -1165,11 +1170,16 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
                 &scratch.recipe_row
             }
         };
+        // (whether the values of the candidate are interned to ask the memos by ids: `Keying`)
+        let have = keyed.unwrap_or_else(|| !m.invariants.is_empty() && scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row));
         let mark = out.bytes.len();
         match numbers {
             Some((dict, _)) => {
+                // (by the ids where the values are interned: this thread then knows the state when
+                // it comes back by its numbers, and decodes and interns nothing)
+                let ids = if have { &scratch.key_row } else { row };
                 for k in 0..nv {
-                    let x = row[k];
+                    let x = ids[k];
                     let y = if x == cur[k] {
                         Some(scratch.pnums[k])
                     } else if x < NOT_INTERNED {
@@ -1203,8 +1213,8 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         out.ent.push(Ent { fp, act: rows.meta.found[i].act, kind: CAND, len: (out.bytes.len() - mark) as u32 });
         // (an invariant known to hold in this state is not evaluated, and no values are built when all
         // are: `Checker::invariants_known`; with debug assertions they are evaluated all the same)
-        // (asked by ids, for which the values of the candidate are interned while that pays: `Keying`)
-        let keyed = !m.invariants.is_empty() && keyed.unwrap_or_else(|| scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row));
+        // (asked by ids, for which the values of the candidate are interned while that pays)
+        let keyed = !m.invariants.is_empty() && have;
         let ids = if keyed { &scratch.key_row } else { row };
         let known = m.invariants.is_empty() || ck.invariants_known(Some(cur), ids, &[]);
         if keyed {
@@ -2342,7 +2352,8 @@ impl Par {
         let (a, n) = (frontier.base, frontier.len());
         let eng = self.engine.as_mut().unwrap();
         std::mem::swap(&mut ck.fps, Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared"));
-        // (room for a few new fingerprints per state; more than that only makes candidates)
+        // (room for a few new fingerprints per state, those of states outside the constraints among
+        // them; more than that only makes candidates)
         let firsts = Firsts::new((4 * n).next_power_of_two().max(1 << 12));
         let (chunks, stop) = eng.run_with(false, frontier, lvl, chunk, Some(firsts), Some(self.dict.clone()));
         let t2 = ck.ev.host.borrow().now_ms();
