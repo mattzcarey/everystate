@@ -884,6 +884,11 @@ pub struct Checker<'a> {
     flat: bool,
     /// the action `successors_with` is evaluating, or evaluated last
     act_now: Cell<u32>,
+    /// an action of the state `successors_with` expanded last needed the state's values, or was found
+    /// disabled by a test on them (`Plans::disabled`)
+    vals_needed: Cell<bool>,
+    /// the buffer `successors_with` assigned the successors of the last state in, for the next one
+    nxt_spare: Cell<Option<StateRef>>,
     /// the compiled actions and invariants (see compile.rs); None with EVERYSTATE_EVAL=tree
     plans: Option<crate::compile::Plans>,
     /// Flat and one worker: states are kept as rows of value ids (`IdStore`), successors are found as
@@ -1028,6 +1033,8 @@ impl<'a> Checker<'a> {
             empty: StateData::blank(0),
             plans: if crate::compile::enabled() { Some(crate::compile::compile(model, ext.is_none())) } else { None },
             act_now: Cell::new(0),
+            vals_needed: Cell::new(false),
+            nxt_spare: Cell::new(None),
             flat: !opts_record && model.constraints.iter().all(|c| crate::compile::same_again_in(c.e, &c.ctx)) && model.action_constraints.is_empty() && model.view.is_none() && model.symmetry.is_none(),
             idmode: false,
             store: IdStore { nv: model.vars.len(), ..Default::default() },
@@ -2446,7 +2453,14 @@ impl<'a> Checker<'a> {
         let m = self.model;
         let n = self.nvars;
         let actions = &m.actions;
-        let mut nxt = StateData::blank(n);
+        // The buffer is all-unassigned again after the actions of a state: the next state takes it,
+        // unless something kept a reference to it (as for the actions of one state, below; the
+        // evaluator has one while the buffer is its next state).
+        let mut nxt = match self.nxt_spare.take() {
+            Some(b) if Rc::strong_count(&b) == 1 + ev.nxt.borrow().as_ref().is_some_and(|x| Rc::ptr_eq(x, &b)) as usize => b,
+            _ => StateData::blank(n),
+        };
+        debug_assert!((0..n).all(|i| nxt.is_undef(i)));
         let mut own_ids = vec![];
         // the state's values, when it does not have them yet
         let filled = Cell::new(fill.is_none());
@@ -2456,9 +2470,12 @@ impl<'a> Checker<'a> {
                 (fill.unwrap())();
             }
         };
-        if cur.is_none() {
+        // (where the last state needed its values, or its tests used them, this one is given them at
+        // once: its first actions are then tested as the others are, see `Plans::disabled` below)
+        if cur.is_none() || self.vals_needed.get() {
             have_values();
         }
+        let needed = Cell::new(false);
         let cur: &[crate::hashcons::Id] = match cur {
             Some(c) => c,
             None if self.plans.as_ref().is_some_and(|p| p.caching_now()) => {
@@ -2483,6 +2500,14 @@ impl<'a> Checker<'a> {
             ev.prime_depth.set(0);
             ev.call_depth.set(0);
             ev.n_assigned.set(0);
+            // most actions are not enabled in a state: where the conditions an action starts with can
+            // be tested on the state's values, a false one is found without running the plan (the
+            // values are not made for that: a state whose actions all run on ids does without them)
+            if filled.get() && self.plans.as_ref().is_some_and(|p| p.disabled(ev, ai, s)) {
+                // (the values paid for themselves: the next state is to have them for its tests too)
+                needed.set(true);
+                continue;
+            }
             let mut compiled = true;
             if let (Some(plans), Some(r)) = (&self.plans, rows) {
                 if plans.has_skel(ai) && !cur.is_empty() {
@@ -2493,6 +2518,7 @@ impl<'a> Checker<'a> {
                     let vals = || {
                         if !set.get() {
                             set.set(true);
+                            needed.set(true);
                             have_values();
                             ev.set_state(s, Some(&nxt));
                         }
@@ -2521,6 +2547,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            needed.set(true);
             have_values();
             ev.set_state(s, Some(&nxt));
             if let (Some(plans), true) = (&self.plans, compiled) {
@@ -2569,6 +2596,8 @@ impl<'a> Checker<'a> {
             };
             ev.enumerate(a.e, &a.ctx, &mut found)?;
         }
+        self.vals_needed.set(needed.get());
+        self.nxt_spare.set(Some(nxt));
         Ok(())
     }
 

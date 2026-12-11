@@ -382,6 +382,41 @@ assigns which variable is decided once. Three rules keep it equal to the tree-wa
 A plan that falls back more than four times per evaluation over its first 512 evaluations is switched off
 (`Usage`). `EVERYSTATE_EVAL=tree` turns compilation off.
 
+Most actions of a state are not enabled, and a plan finds that at its first false conjunct, after a
+frame, a context and a chain of closures. So the conditions an action starts with are also kept apart
+(`Quick`, `Plans::disabled`), and `Checker::successors_with` tests them on the state's values before it
+runs the plan: a false one, and the action is done with. They are the conjuncts the enumerator meets
+first, in its order, through conjunctions, LETs and inlined definitions (`quick_open` in `act_inner1`
+says whether the node compiled next is still on that way; a disjunction, a quantifier or an assignment
+ends it), of these forms: `t = c` and `t # c`, `c \in t` and `c \notin t`, `t` and `~t`, where `t` is
+a variable, `t[c]`, `Head(t)` or `t.f` (through a LET definition without parameters or a parameter of
+an inlined definition) and `c` a literal, a constant of the action or a constant definition.
+`pc[self] = "lbl"` opens every action of a PlusCal algorithm. A test answers only where the plan's own
+code gives that answer without an error: for a value of the kind it is compared with, found where it
+is looked for. Anything else (a number compared with a string, no such field, `Head` of `<<>>`, a
+constant definition that has no value yet) is no answer, the tests stop there and the plan runs, so
+the error is still the tree-walker's (`quick-test-...` in `test/regress/cases.mjs`). A test evaluates
+nothing and has no effect (a string literal has had its place in the order of strings since its module
+was read). Only compiled actions have tests, and those reach no operator with an effect. The tests
+need the state's values, and a search on ids does not make them for that: they are made at once for a
+state when an action of the state before needed them or a test found one of its actions disabled
+(`vals_needed`; without the second, a state whose enabled actions all ran on ids left the next one
+without tests: Philosophers and Commit had next to nothing from them), and where no action has
+needed the values yet there is no test. Where the conditions of an action mostly hold the test is paid on top of the
+plan, so an action whose tests found it disabled in fewer than a quarter of 1024 evaluations goes
+without for the next 16,384 (`QuickUse`; counted, not timed, and the successors are the same either way).
+MCLamportMutex, where 23 of the 27 actions of a state are not enabled and the tests find 85% of the
+evaluations of an action disabled: 4.15 to 3.16 billion instructions with maxClock = 4 and one worker,
+56 to 37 million first-level data misses (33 to 40 million instruction misses: the tests are inlined
+in the loop over the actions); MCbtree 25% fewer instructions, MCBakery 12%, EWD840 with liveness 4%.
+Queue, where the values of a state are needed anyway and Consume is nearly always enabled, 2% more.
+
+The actions of a state assign their successors in one buffer, which is all-unassigned again after each
+enumeration. `successors_with` keeps it for the next state too (`nxt_spare`) instead of allocating one
+per state, under the test it already makes between two actions: nothing but the evaluator holds a
+reference to it (a lazy value may keep one). Queue: 407.9 to 397.5 million instructions; Philosophers,
+Commit, MCbtree and MCBakery 1.1% to 1.5% fewer, MCLamportMutex 0.8%.
+
 An action is compiled as the enumerator walks it, and the number of times it reaches the end is the
 number of successors counted as generated, duplicates included, as in TLC. A LET operator applied in an
 action is inlined there as a definition is. `\A` in an action whose body cannot prime or assign is the
@@ -1429,7 +1464,7 @@ Read by the binary:
 | `EVERYSTATE_STEP_CACHE` | `off`: no step cache. `always`: every unit uses it whether or not it pays (testing). `on`: as the default, and also with `EVERYSTATE_EVAL=tree` (which then still compiles). |
 | `EVERYSTATE_STEP_CACHE_MB` | Budget of the step cache per worker in MB (default 32); also what a trial may add to the table of values on a thread that keeps no states. |
 | `EVERYSTATE_EVAL_STATS` | Print on standard error, at the end, how many evaluations were compiled, redone or fell back, and the step cache's counters. |
-| `EVERYSTATE_EVAL_DEBUG` | Print why an action is not compiled, each fallback site the first time it runs, and with `EVERYSTATE_EVAL_STATS` the verdict per unit. |
+| `EVERYSTATE_EVAL_DEBUG` | Print why an action is not compiled, whether it runs on ids and how many of its first conditions are tested before it runs, each fallback site the first time it runs, and with `EVERYSTATE_EVAL_STATS` the verdict per unit. |
 | `EVERYSTATE_PAR_MIN` | Smallest level searched in parallel (default 64); setting it also starts the workers at once. Test hook. |
 | `EVERYSTATE_PAR_CHUNK` | States per unit of work handed to a worker (default: chosen per level). Test hook. |
 | `EVERYSTATE_PAR_DEBUG` | Print what the workers did, on standard error (every line starts with `par`). |

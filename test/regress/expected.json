@@ -4853,5 +4853,355 @@
   "exit": 75,
   "generated": 5359,
   "distinct": 1723
+ },
+ "quick-test-Str-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Str-str": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Str-model": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Str-seq": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-NotStr-str": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-NotStr-set": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-NotStr-true": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Num-num": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Num-str": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Num-seq1": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-True-true": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-True-false": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-True-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Bool-true": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Bool-false": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Bool-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Bool-str": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Not-true": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Not-false": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Not-set": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-In-set": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-In-both": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-In-none": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-In-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-In-seq1": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-NotIn-set": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-NotIn-both": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-NotIn-rec": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Field-rec": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Field-rec2": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Field-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Field-fcn": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Head-seq1": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Head-seq": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Head-fcn": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Head-num": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Elem-fcn": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Elem-seq1": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Elem-seq": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Elem-rec": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Model-model": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Model-num": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Model-str": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Const-str": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Const-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Const-model": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Def-both": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-Def-set": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Def-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-Def-seq1": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-NoElems-set": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-NoElems-none": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-NoElems-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-NoElems-seq": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-NoItems-seq": {
+  "exit": 0,
+  "generated": 129,
+  "distinct": 62
+ },
+ "quick-test-NoItems-seq1": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-NoItems-set": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-After-num": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-After-str": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Later-false": {
+  "exit": 0,
+  "generated": 58,
+  "distinct": 36
+ },
+ "quick-test-Later-true": {
+  "exit": 0,
+  "generated": 57,
+  "distinct": 36
+ },
+ "quick-test-Later-num": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-string-argument": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 4
+ },
+ "quick-test-string-condition": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 4
+ },
+ "quick-test-string-let": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 4
+ },
+ "quick-test-string-later": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 4
+ },
+ "quick-test-string-unmet": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "quick-test-string-not-argument": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 4
+ },
+ "quick-test-substituted-variable": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "quick-test-substituted-expression": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 2
  }
 }

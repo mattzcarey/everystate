@@ -1385,6 +1385,10 @@ struct Comp {
     /// the one a structural node of `act_inner1` leaves for `act_inner0` to pass on
     skel: Option<Skel>,
     skel_out: Option<Skel>,
+    /// the conditions an action starts with (`Quick`); `quick_open`: the node `act_inner1` is about to
+    /// compile is what the action evaluates next when all of them hold
+    quick: Vec<QTest>,
+    quick_open: bool,
     /// the recursive definitions met so far (None: one that cannot be compiled as a function)
     recs: std::collections::HashMap<usize, Option<Rc<RecFn>>>,
     /// whether a definition can reach itself (`recursive`), for all the plans of one `compile`: the
@@ -1602,6 +1606,240 @@ fn slot_field(n: N, sc: &Rc<Sc>) -> Option<(usize, StrId)> {
             Found::Slot(slot) => Some((slot, *field)),
             _ => None,
         },
+        _ => None,
+    }
+}
+/// The first conditions of an action, tested where the state has its values before the plan is run
+/// (`Plans::disabled`): most actions of a state are not enabled, and for one of those the test costs
+/// a few loads where running the plan to its first false conjunct costs a frame, a `Cx` and a chain of
+/// closures. `pc[self] = "lbl"` opens every action of a PlusCal algorithm.
+/// The steps are the conjuncts the enumerator meets first, in its order, through conjunctions, LETs
+/// and inlined definitions; a step is taken only where the plan evaluates the same thing next.
+pub struct Quick {
+    steps: Vec<QTest>,
+}
+/// A value in the current state that is found without evaluating anything: a variable, and from
+/// there `t[c]` with `c` a constant of the action, `Head(t)`, `t.f`.
+struct QTerm {
+    var: usize,
+    path: Vec<QPath>,
+}
+enum QPath {
+    Elem(Value),
+    Head,
+    /// (where the field was in the record read last, as `field_at`)
+    Field(StrId, Cell<usize>),
+}
+struct QTest {
+    t: QTerm,
+    k: QKind,
+    /// `=` and `\in`; false for `#` and `\notin`
+    want: bool,
+}
+/// What the term is compared with.
+enum QKind {
+    Str(&'static Rc<str>, &'static Cell<Option<StrId>>),
+    Int(i64),
+    Bool(bool),
+    /// `<<>>`
+    NoItems,
+    /// `{}`
+    NoElems,
+    /// a constant of the action or of the model
+    Val(Value),
+    /// a constant definition: the value the tree-walker keeps on it once it has evaluated it
+    Def(&'static Def),
+    /// `c \in t`
+    Has(Value),
+}
+impl QTerm {
+    #[inline]
+    fn get<'v>(&self, vs: &'v [Value]) -> Option<&'v Value> {
+        let mut v = vs.get(self.var)?;
+        for st in &self.path {
+            v = match (st, v) {
+                (QPath::Elem(x), _) => elem_of(v, x)?,
+                (QPath::Head, Value::Tuple(t)) => t.first()?,
+                (QPath::Field(f, at), Value::Record(r)) => {
+                    let i = at.get();
+                    if r.names.get(i) != Some(f) {
+                        at.set(r.names.iter().position(|n| n == f)?);
+                    }
+                    &r.vals[at.get()]
+                }
+                _ => return None,
+            };
+        }
+        Some(v)
+    }
+}
+impl QTest {
+    /// The value of the condition, when it has one that the plan would find too: only for a value of
+    /// the kind compared with. Anything else (an error too) is None, and left to the plan.
+    #[inline]
+    fn holds(&self, ev: &Evaluator, vs: &[Value]) -> Option<bool> {
+        let eq = match (&self.k, self.t.get(vs)?) {
+            (QKind::Str(s, id), Value::Str(x)) => *x == ev.str_node(s, id),
+            (QKind::Int(i), Value::Int(x)) => x == i,
+            (QKind::Bool(b), Value::Bool(x)) => x == b,
+            (QKind::NoItems, Value::Tuple(t)) => t.is_empty(),
+            (QKind::NoElems, Value::Set(s)) => match &s.k {
+                SetK::Enum(e) => e.is_empty(),
+                _ => return None,
+            },
+            (QKind::Has(x), Value::Set(s)) if matches!(s.k, SetK::Enum(_)) => s.contains(x).ok()?,
+            (QKind::Val(y), x) => same(x, y)?,
+            (QKind::Def(d), x) => match d.cache.borrow().as_ref() {
+                Some(y) if plain(y) => same(x, y)?,
+                // (not evaluated yet: the plan asks the tree-walker for it, at its time)
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(eq == self.want)
+    }
+}
+/// `x = y` as `Comp::op` evaluates it for two values; None for an error.
+#[inline]
+fn same(x: &Value, y: &Value) -> Option<bool> {
+    match scalar_cmp(x, y) {
+        Some(c) => Some(c == std::cmp::Ordering::Equal),
+        None => val_eq(x, y).ok(),
+    }
+}
+impl Quick {
+    /// One of the conditions is false in the state with the values `vs`, and those before it hold: the
+    /// action gives no successor there. False when a condition has no value here (the plan decides).
+    #[inline]
+    fn disabled(&self, ev: &Evaluator, vs: &[Value]) -> bool {
+        for t in &self.steps {
+            match t.holds(ev, vs) {
+                Some(true) => {}
+                Some(false) => return true,
+                None => return false,
+            }
+        }
+        false
+    }
+}
+/// A constant of the action: a number, or a name that stands for a value wherever the action runs.
+fn qconst(n: N, sc: &Rc<Sc>, depth: u32) -> Option<Value> {
+    match &n.e {
+        E::Num(v) => Some(Value::Int(*v)),
+        E::App { name, args, r, .. } if args.is_empty() && matches!(r.get(), Res::Local) && depth < 8 => match lookup(sc, *name) {
+            Found::Const(v) => Some(v),
+            Found::Arg(a) => match &a.k {
+                ScK::Arg { bd: ArgBd::Const(v), .. } => Some(v.clone()),
+                ScK::Arg { node, sc: asc, .. } => qconst(node, asc, depth + 1),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// `n` as a `QTerm`, when it is one: what a use of the name of a LET definition without parameters or
+/// of a parameter of an inlined definition evaluates is looked through.
+fn qterm(n: N, sc: &Rc<Sc>, depth: u32) -> Option<QTerm> {
+    if depth > 8 {
+        return None;
+    }
+    match &n.e {
+        E::App { name, args, r, .. } => match r.get() {
+            // (not a variable with a substitution, which the tree-walker reads)
+            Res::Decl(d) if d.is_var && d.idx.get() >= 0 && args.is_empty() && d.subst.get().is_none() => Some(QTerm { var: d.idx.get() as usize, path: vec![] }),
+            Res::Def(d) => {
+                let d = d.over.get().unwrap_or(d);
+                let bi = d.builtin.get()?;
+                if bi.lazy || bi.ops != 0 || args.len() != 1 || name_str(d.module).as_ref() != "Sequences" || name_str(d.name).as_ref() != "Head" {
+                    return None;
+                }
+                let mut t = qterm(&args[0], sc, depth + 1)?;
+                t.path.push(QPath::Head);
+                Some(t)
+            }
+            Res::Local if args.is_empty() => match lookup(sc, *name) {
+                Found::Let(def_sc, head) => match &def_sc.k {
+                    ScK::Let { d, .. } if d.params.is_empty() => qterm(&d.body, &head, depth + 1),
+                    _ => None,
+                },
+                Found::Arg(a) => match &a.k {
+                    ScK::Arg { node, sc: asc, bd: ArgBd::ByName { .. }, .. } => qterm(node, asc, depth + 1),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        },
+        E::FnApp { f, args } if args.len() == 1 => {
+            let mut t = qterm(f, sc, depth + 1)?;
+            // (a tuple is looked for another way: `elem_of`)
+            let x = qconst(&args[0], sc, 0).filter(|x| !matches!(x, Value::Tuple(_)))?;
+            t.path.push(QPath::Elem(x));
+            Some(t)
+        }
+        E::Dot { e, field } => {
+            let mut t = qterm(e, sc, depth + 1)?;
+            t.path.push(QPath::Field(*field, Cell::new(0)));
+            Some(t)
+        }
+        _ => None,
+    }
+}
+/// The conjunct `n` of an action as a `QTest`: `t = c` and `t # c` with `c` a literal or a constant,
+/// `c \in t` and `c \notin t` with a constant of the action, `t` and `~t`, for the forms that
+/// `act_inner1` compiles as a plain condition (`guard`) and `Comp::expr` evaluates as `QTest::holds` does.
+fn qtest(n: N, sc: &Rc<Sc>) -> Option<QTest> {
+    let k = match &n.e {
+        // (a Boolean in the state: `active[i]` with `active` a variable, `v`, `t.f`, as `act_inner1`
+        // takes them for conditions)
+        E::FnApp { f, .. } if var_of(f).is_some() => return Some(QTest { t: qterm(n, sc, 0)?, k: QKind::Bool(true), want: true }),
+        E::App { args, r, .. } if args.is_empty() && matches!(r.get(), Res::Decl(_)) => return Some(QTest { t: qterm(n, sc, 0)?, k: QKind::Bool(true), want: true }),
+        E::Dot { .. } => return Some(QTest { t: qterm(n, sc, 0)?, k: QKind::Bool(true), want: true }),
+        E::Op(K::Not, a) => return Some(QTest { t: qterm(&a[0], sc, 0)?, k: QKind::Bool(true), want: false }),
+        E::Op(k, _) => k,
+        _ => return None,
+    };
+    let E::Op(_, a) = &n.e else { return None };
+    match k {
+        K::Eq | K::Ne => {
+            let eq = *k == K::Eq;
+            // (the name of a LET definition or of a parameter alone is the enumerator's to enter)
+            let named = matches!(&a[0].e, E::App { args, r, .. } if args.is_empty() && !matches!(r.get(), Res::Decl(_)));
+            let k = match &a[1].e {
+                E::Str(s, id) => QKind::Str(s, id),
+                E::Num(v) => QKind::Int(*v),
+                E::Bool(b) => QKind::Bool(*b),
+                E::Op(K::Tuple, e) if e.is_empty() => QKind::NoItems,
+                E::Op(K::SetEnum, e) if e.is_empty() => QKind::NoElems,
+                E::App { args, r, .. } if args.is_empty() => match r.get() {
+                    Res::Local => QKind::Val(qconst(&a[1], sc, 0)?),
+                    Res::Decl(d) if !d.is_var && d.subst.get().is_none() => QKind::Val(d.value.borrow().clone().filter(plain)?),
+                    Res::Def(d) => {
+                        // (as `Comp::def_app` takes a constant definition)
+                        let d = d.over.get().unwrap_or(d);
+                        if d.builtin.get().is_some() || d.body.get().is_none() || d.inst.is_some() || !d.params.is_empty() || crate::modules::def_level(d) != 0 {
+                            return None;
+                        }
+                        QKind::Def(d)
+                    }
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            Some(QTest { t: qterm(&a[0], sc, 0).filter(|_| !named)?, k, want: eq })
+        }
+        K::In | K::NotIn => {
+            let x = match &a[0].e {
+                E::Num(v) => Value::Int(*v),
+                E::App { name, args, r, .. } if args.is_empty() && matches!(r.get(), Res::Local) => match lookup(sc, *name) {
+                    Found::Const(v) => v,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            Some(QTest { t: qterm(&a[1], sc, 0)?, k: QKind::Has(x), want: *k == K::In })
+        }
         _ => None,
     }
 }
@@ -1833,7 +2071,7 @@ fn var_of(n: N) -> Option<usize> {
 
 impl Comp {
     fn new(cache: bool, plan_id: u32) -> Comp {
-        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![] }
+        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![] }
     }
     /// The compiled bounds of a quantifier and the scope of its body. None when a bound has no set.
     fn bounds(&mut self, bounds: &'static [Bound], sc: &Rc<Sc>) -> Option<(Bnds, Rc<Sc>)> {
@@ -3738,13 +3976,22 @@ impl Comp {
     }
     fn act_inner1(&mut self, n: N, sc: &Rc<Sc>) -> AE {
         let desc = std::mem::replace(&mut self.descend, false);
+        // (`quick`: whether what is compiled after `n` still follows the conditions noted depends on `n`)
+        let quick = std::mem::replace(&mut self.quick_open, false);
         self.budget -= 1;
         if self.budget < 0 {
             return fb_act(n, sc);
         }
+        if quick {
+            if let Some(t) = qtest(n, sc) {
+                self.quick.push(t);
+                self.quick_open = true;
+            }
+        }
         match &n.e {
             E::Op(k, a) => match k {
                 K::And => {
+                    self.quick_open = quick;
                     // (the first conjunct starts with the same assignments as the conjunction itself)
                     let items: Vec<AE> = a.iter().enumerate().map(|(i, x)| if i == 0 { self.act_inner(x, sc) } else { self.act(x, sc) }).collect();
                     if items.is_empty() {
@@ -4083,6 +4330,7 @@ impl Comp {
             E::Let { defs, body } => match self.let_scope(defs, sc) {
                 Some((inner, clear)) => {
                     self.top = desc;
+                    self.quick_open = quick;
                     let body = self.act_inner(body, &inner);
                     if let (true, Some(b)) = (desc, self.skel.take()) {
                         self.skel_out = Some(Skel::Pre { ops: clear.clone(), body: Box::new(b) });
@@ -4114,6 +4362,8 @@ impl Comp {
                             Some((inner, clear)) => {
                                 self.stack.push(id);
                                 self.top = desc;
+                                // (binding the arguments evaluates nothing: the conditions of the body follow)
+                                self.quick_open = quick;
                                 let b = self.act_inner(body, &inner);
                                 self.stack.pop();
                                 if let (true, Some(s)) = (desc, self.skel.take()) {
@@ -4150,6 +4400,7 @@ impl Comp {
                             match self.bind_args(&d.params, args, head.clone(), sc) {
                                 Some((inner, clear)) => {
                                     self.stack.push(id);
+                                    self.quick_open = quick;
                                     let b = self.act_inner(&d.body, &inner);
                                     self.stack.pop();
                                     Box::new(move |cx, k| {
@@ -4918,6 +5169,38 @@ pub struct ActPlan {
     use_: Usage,
     /// the top of the action on ids, when it has one (`Plans::run_skel`)
     skel: Option<Skel>,
+    /// the conditions it starts with, when they can be tested without running it (`Plans::disabled`)
+    quick: Option<Quick>,
+    quick_use: QuickUse,
+}
+/// How often the conditions an action starts with were false of late. Where they mostly hold (an
+/// action that is enabled in most states) the test is paid on top of the plan, so it is left out for
+/// a while: counted in evaluations, not in time, and the successors are the same either way.
+#[derive(Default)]
+struct QuickUse {
+    tried: Cell<u32>,
+    disabled: Cell<u32>,
+    /// evaluations still to go without the test
+    skip: Cell<u32>,
+}
+const QUICK_WINDOW: u32 = 1024;
+impl QuickUse {
+    #[inline]
+    fn note(&self, disabled: bool) {
+        let t = self.tried.get() + 1;
+        let d = self.disabled.get() + disabled as u32;
+        if t < QUICK_WINDOW {
+            self.tried.set(t);
+            self.disabled.set(d);
+        } else {
+            // (a test costs about a tenth of a plan that stops at its first conjunct)
+            if d * 4 < QUICK_WINDOW {
+                self.skip.set(16 * QUICK_WINDOW);
+            }
+            self.tried.set(0);
+            self.disabled.set(0);
+        }
+    }
 }
 pub struct PredPlan {
     run: CE,
@@ -5068,11 +5351,15 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
             }
         };
         c.top = true;
+        // (with no variable the tree-walker takes the whole action as a predicate: `Comp::act`)
+        c.quick_open = !model.vars.is_empty();
         let body = c.act(a.e, &root);
+        let steps = std::mem::take(&mut c.quick);
+        let quick = (!steps.is_empty()).then_some(Quick { steps });
         units.append(&mut c.unit_stats);
         let skel = c.skel.take().filter(|_| model.vars.len() > 0).map(|sk| if clear.is_empty() { sk } else { Skel::Pre { ops: clear.clone(), body: Box::new(sk) } }).filter(|sk| sk.depth() <= PATH_MAX);
         if eval_debug() {
-            eprintln!("action {}: {}", a.name, if skel.is_some() { "runs on ids" } else { "runs on values" });
+            eprintln!("action {}: {}{}", a.name, if skel.is_some() { "runs on ids" } else { "runs on values" }, quick.as_ref().map(|q| format!(", {} conditions tested first", q.steps.len())).unwrap_or_default());
         }
         let run: AE = if clear.is_empty() {
             body
@@ -5082,7 +5369,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
                 body(cx, k)
             })
         };
-        actions.push(Some(ActPlan { run, frame: StateData::blank(c.nslots.max(1)), use_: Usage::default(), skel }));
+        actions.push(Some(ActPlan { run, frame: StateData::blank(c.nslots.max(1)), use_: Usage::default(), skel, quick, quick_use: QuickUse::default() }));
     }
     let with_cache = cache_on;
     // (invariants and constraints are not cached)
@@ -5229,6 +5516,25 @@ impl Plans {
         row.clear();
         row.extend_from_slice(&cur[..nv]);
         build_puts(&t, &cx, cur, r.puts(), r.n, row).is_some()
+    }
+    /// Action `ai` gives no successor in the state `cur`, which has its values: one of the conditions
+    /// it starts with (`Quick`) is false there. It then counts as evaluated by its plan, which would
+    /// have found the same and nothing else. False: the plan is to be run.
+    #[inline]
+    pub fn disabled(&self, ev: &Evaluator, ai: usize, cur: &StateData) -> bool {
+        let Some(p) = &self.actions[ai] else { return false };
+        let Some(q) = p.quick.as_ref().filter(|_| !p.use_.off.get()) else { return false };
+        let skip = p.quick_use.skip.get();
+        if skip > 0 {
+            p.quick_use.skip.set(skip - 1);
+            return false;
+        }
+        let off = cur.with(|vs| q.disabled(ev, vs));
+        p.quick_use.note(off);
+        if off {
+            self.n.compiled.set(self.n.compiled.get() + 1);
+        }
+        off
     }
     /// Whether action `ai` can run on ids (`run_skel`).
     pub fn has_skel(&self, ai: usize) -> bool {

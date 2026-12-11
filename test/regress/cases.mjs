@@ -1125,4 +1125,27 @@ Inv == x = 2`) },
   // action runs, and in a definition)
   ...['seq', 'set', 'str', 'rec', 'fcn', 'num'].map(k => ({ name: 'empty-seq-eq-' + k, file: 'EmptySeqEq.tla',
     cfg: `SPECIFICATION Spec\nCONSTANT Kind = "${k}"\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n` })),
+  // the conditions an action starts with, tested before its plan runs (`Quick` of `compile.rs`): Odd is
+  // one test of `o`, a value of the kind named: TLC answers, or refuses to compare, or `o` has no such part
+  ...Object.entries({
+    Str: ['num', 'str', 'model', 'seq'], NotStr: ['str', 'set', 'true'], Num: ['num', 'str', 'seq1'], True: ['true', 'false', 'num'],
+    Bool: ['true', 'false', 'num', 'str'], Not: ['true', 'false', 'set'], In: ['set', 'both', 'none', 'num', 'seq1'], NotIn: ['set', 'both', 'rec'],
+    Field: ['rec', 'rec2', 'num', 'fcn'], Head: ['seq1', 'seq', 'fcn', 'num'], Elem: ['fcn', 'seq1', 'seq', 'rec'], Model: ['model', 'num', 'str'],
+    Const: ['str', 'num', 'model'], Def: ['both', 'set', 'num', 'seq1'], NoElems: ['set', 'none', 'num', 'seq'], NoItems: ['seq', 'seq1', 'set'],
+    After: ['num', 'str'], Later: ['false', 'true', 'num'],
+  }).flatMap(([odd, kinds]) => kinds.map(k => ({ name: `quick-test-${odd}-${k}`, file: 'QuickTests.tla',
+    cfg: `SPECIFICATION Spec\nCONSTANTS Kind = "${k}" a = a\nCONSTANT Odd <- Odd${odd}\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n` }))),
+  // a string compared in the first condition of an action, directly, through a definition or a LET,
+  // or after a condition that holds or does not (CHOOSE takes the string TLC read first)
+  ...Object.entries({
+    argument: 'Is(s, "zz")', condition: 's = "zz"', 'let': 'LET t == s IN t = "zz"', later: 'x < 9 /\\ Is(s, "zz")', unmet: 'x = 9 /\\ Is(s, "zz")',
+    'not-argument': '~Is(s, "zz")',
+  }).map(([n, c]) => ({ name: 'quick-test-string-' + n, cfg: INV,
+    tla: m('QuickStr', 'Naturals', `VARIABLES x, s\nIs(v, t) == v = t\nInit == x = 0 /\\ s = "mm"\nNext == \\/ ${c} /\\ x' = 5 /\\ s' = s\n        \\/ x < 2 /\\ x' = x + 1 /\\ s' = CHOOSE t \\in {"zz", "yy", "aa", "mm"} : t # s\n        \\/ s = "yy" /\\ x < 4 /\\ x' = x + 2 /\\ s' = "aa"\nInv == x <= 5`) })),
+  // conditions on a variable of an instantiated module, which stands for an expression of this one
+  ...Object.entries({
+    variable: ['y', "\\/ I!Step /\\ z' = z\n        \\/ z < 2 /\\ I!Back /\\ z' = z + 1"],
+    expression: ['y + z', "\\/ I!Zero /\\ y' = 1 /\\ z' = z\n        \\/ ~I!Zero /\\ z < 2 /\\ z' = z + 1 /\\ y' = y\n        \\/ I!Zero"],
+  }).map(([n, [e, next]]) => ({ name: 'quick-test-substituted-' + n, cfg: INV, also: ['QuickInner.tla'],
+    tla: m('QuickOuter', 'Naturals', `VARIABLES y, z\nI == INSTANCE QuickInner WITH v <- ${e}\nInit == y = 0 /\\ z = 0\nNext == ${next}\nInv == z <= 2`) })),
 ];
