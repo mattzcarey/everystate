@@ -3,7 +3,7 @@
 //! back one JSON result. Imports: `env.es_print(ptr, len)`, `env.es_now() -> f64` and, for a check with
 //! a state store, `env.es_sql(query, query_len, args, args_len)`.
 use crate::checker::{CheckOptions, NoEvents};
-use crate::cli::{result_json, setup_error_json};
+use crate::cli::{exit_of, result_json, setup_error_json};
 use crate::host::Host;
 use crate::intern::*;
 use std::cell::RefCell;
@@ -236,27 +236,38 @@ fn setup(root: &str, cfg_text: &str) -> R<crate::model::Model> {
     crate::model::build_model(root, resolve, &cfg, Rc::new(WasmHost))
 }
 
+/// The exit status of the native command for a setup error or a result, as the field `exit` of its JSON
+/// object: the command of the wrapper (`wasm/cli.mjs`) ends with it and keeps no table of its own.
+fn setup_error(e: &Fail) -> String {
+    let (json, code) = setup_error_json(e);
+    with_exit(json, code)
+}
+fn with_exit(json: String, code: i32) -> String {
+    format!("{},\"exit\":{}}}", &json[..json.len() - 1], code)
+}
+
 fn run(root: &str, cfg_text: &str, deadlock: bool, sim: Option<crate::simulate::SimOptions>, stored: bool, graph: Option<&str>) -> String {
     let model = match setup(root, cfg_text) {
         Ok(m) => m,
-        Err(e) => return setup_error_json(&e).0,
+        Err(e) => return setup_error(&e),
     };
     let graph = match graph.map(|g| crate::cli::projected_var(&model, g)) {
         None => None,
         Some(Ok(v)) => Some(v),
-        Some(Err(e)) => return setup_error_json(&Fail::Tla(TlaError { msg: format!("graph: {}.", e), loc: None, module: None, kind: "config", in_fcn: false })).0,
+        // (1: the native command's status for a `-dump projected:VAR` that names no variable)
+        Some(Err(e)) => return with_exit(setup_error_json(&Fail::Tla(TlaError { msg: format!("graph: {}.", e), loc: None, module: None, kind: "config", in_fcn: false })).0, 1),
     };
     if let Some(mut opts) = sim {
         opts.check_deadlock = deadlock && model.check_deadlock;
         let out = crate::simulate::simulate(&model, &opts, &mut crate::simulate::NoSimEvents);
         out.postconditions(&model);
-        return crate::simulate::sim_json(&model, &out, &opts, true);
+        return with_exit(crate::simulate::sim_json(&model, &out, &opts, true), exit_of(&out.result));
     }
     let store: Option<Box<dyn crate::store::StateStore>> = if stored { crate::store::sql::SqlStore::new(JsSql).ok().map(|s| Box::new(s) as _) } else { None };
     let (res, checker) = crate::liveness::model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: graph.is_some(), lncheck: Default::default(), par: None, store, coverage: false }, &mut NoEvents);
     // (a postcondition after a violation is evaluated for what it does; the result is the violation)
     crate::liveness::postconditions_after(&model, &res);
-    let json = result_json(&model, &res, true);
+    let json = with_exit(result_json(&model, &res, true), exit_of(&res));
     match graph {
         // (the result is an object: the graph goes in before its closing brace)
         Some(v) => format!("{},\"graph\":{}}}", &json[..json.len() - 1], crate::cli::projected_graph(&model, &checker, v).trim_end()),
@@ -277,8 +288,11 @@ pub unsafe extern "C" fn es_conform(root: *mut u8, root_len: usize, cfg: *mut u8
         opts.limit = limit as usize;
     }
     let json = match setup(&root, &cfg_text) {
-        Ok(model) => crate::conform::report_json(&model, &crate::conform::check_trace(&model, &trace, &opts)),
-        Err(e) => setup_error_json(&e).0,
+        Ok(model) => {
+            let rep = crate::conform::check_trace(&model, &trace, &opts);
+            with_exit(crate::conform::report_json(&model, &rep), rep.exit_code())
+        }
+        Err(e) => setup_error(&e),
     };
     RESULT.with(|r| {
         *r.borrow_mut() = json.into_bytes();

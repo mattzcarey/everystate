@@ -64,6 +64,8 @@ export interface CheckResult {
   name?: string;
   message?: string;
   code?: number;
+  /** The exit status of the `everystate` command for this result (TLC's: 0, 10 to 14, 75 to 77, 255). */
+  exit: number;
   /** States generated. In a simulation: the initial states plus every successor computed. */
   generated: number;
   /** Distinct states found (-1 in a simulation, which does not count them). */
@@ -84,7 +86,8 @@ export interface CheckResult {
   loopAction?: { name: string } | null;
   trace?: TraceStep[];
 }
-export class TlaError extends Error { kind: string }
+/** `exit`: the exit status of the `everystate` command for this error (150 the specification, 151 the configuration). */
+export class TlaError extends Error { kind: string; exit: number }
 export function init(source?: WebAssembly.Module | BufferSource | Response | Promise<Response>): Promise<WebAssembly.Module>;
 export function check(input: CheckInput): { result: CheckResult; model: { vars: { name: string }[] }; graph?: ProjectedGraph };
 export function fmt(value: unknown): string;
@@ -126,6 +129,8 @@ export interface ConformResult {
    *  verdict; `trace-error`: the trace is malformed. */
   status: 'conforms' | 'mismatch' | 'invariant' | 'property' | 'limit' | 'trace-error' | 'assumption' | 'error';
   message?: string;
+  /** The exit status of `everystate conform` for this result (0 conforms, 20 mismatch, 21 trace-error, 22 limit). */
+  exit: number;
   /** invariant, property: its name */
   name?: string;
   /** Trace line (for an array of objects: 1-based element position) of the failing observation; invariant: of

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Launcher: runs the prebuilt native binary for this platform (shipped in ../native/<platform>-<arch>/),
-// or falls back to the WebAssembly build, which only prints a JSON result.
+// or falls back to the WebAssembly build, which only prints a JSON result and refuses the options it
+// does not have (wasm/cli.mjs).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

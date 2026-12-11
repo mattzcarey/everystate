@@ -119,6 +119,7 @@ const { result } = check({
 });
 result.status;   // 'invariant'
 result.name;     // 'NeverFour'
+result.exit;     // 12: the exit status of the command for this result
 ```
 
 `checkAsync` runs the same check in a worker with a large stack, for deeply recursive specs.

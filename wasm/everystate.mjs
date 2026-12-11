@@ -39,7 +39,7 @@ function load() {
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 export class TlaError extends Error {
-  constructor(message, kind) { super(message); this.kind = kind; }
+  constructor(message, kind, exit) { super(message); this.kind = kind; this.exit = exit; }
 }
 
 /** Formats a value of a trace state (they are already strings in TLC syntax). */
@@ -74,7 +74,7 @@ function instantiate(input) {
   };
   const instance = new WebAssembly.Instance(module, {
     env: {
-      es_print: (ptr, len) => print(dec.decode(new Uint8Array(memory.buffer, ptr, len))),
+      es_print: (ptr, len) => print(dec.decode(new Uint8Array(memory.buffer, ptr >>> 0, len))),
       es_now: () => Date.now(),
       es_sql: sql,
     },
@@ -83,18 +83,33 @@ function instantiate(input) {
   memory = ex.memory;
   const put = s => {
     const b = enc.encode(s);
-    const p = ex.es_alloc(b.length);
+    const p = ex.es_alloc(b.length) >>> 0;
     new Uint8Array(memory.buffer, p, b.length).set(b);
     return [p, b.length];
   };
   for (const [name, src] of Object.entries(input.modules)) ex.es_add_module(...put(name), ...put(src));
-  const result = p => JSON.parse(dec.decode(new Uint8Array(memory.buffer, p, ex.es_result_len())));
+  const result = p => JSON.parse(dec.decode(new Uint8Array(memory.buffer, p >>> 0, ex.es_result_len())));
   return { ex, put, result };
 }
 
-// The engine's call stack (RangeError) or the 64 MiB linear-memory stack (RuntimeError) ran out.
-const isStackOverflow = e => e instanceof RangeError || (typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError);
+// The JavaScript engine's call stack ran out, by its message ("Maximum call stack size exceeded" in V8
+// and JavaScriptCore, "too much recursion" in SpiderMonkey): no other RangeError is a stack overflow.
+const isStackOverflow = e => (e instanceof RangeError || e?.name === 'InternalError') && /call stack|too much recursion/i.test(e.message);
+// The module stopped itself (`unreachable`: an allocation failed, or a panic) or was stopped by the
+// engine. The instance is lost.
+const isTrap = e => typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError;
+// An address outside the memory is the module's own stack running out: it is the first 64 MiB of the
+// memory and grows down, past address 0 ("memory access out of bounds" in V8, "index out of bounds" in
+// SpiderMonkey, "Out of bounds memory access" in JavaScriptCore). checkAsync gets there, with its large
+// JavaScript stack; a larger one does not help.
+const trapMessage = e => /out of bounds/i.test(e.message)
+  ? 'Stack overflow while evaluating the specification (recursion too deep): the 64 MiB stack of the WebAssembly module ran out.'
+  : `The check was stopped by a WebAssembly trap (${e.message}): it ran out of memory, or this is an internal error of everystate.`;
 const STACK_MESSAGE = 'Stack overflow while evaluating the specification (recursion too deep). Re-run with a larger stack.';
+// (The engine never returned, so the result is made here. TLC ends with 75 for a StackOverflowError
+// while it computes the initial states and with 255 after that; which it was is not known here.
+// A trap has the same status: the native binary's for an internal error.)
+const STACK_EXIT = 255;
 
 /**
  * Model-check a specification held in memory. With `simulate` (true, or `{ traces?, depth?, seed?, aril? }`)
@@ -124,19 +139,17 @@ export function check(input) {
         ? ex.es_check_graph(...put(input.root), ...put(input.config), deadlock, input.store ? 1 : 0, ...put(input.graph))
         : (input.store ? ex.es_check_stored : ex.es_check)(...put(input.root), ...put(input.config), deadlock));
   } catch (e) {
-    if (isStackOverflow(e)) {
-      return {
-        result: { status: 'error', message: STACK_MESSAGE, generated: 0, distinct: 0, queue: 0, depth: 0 },
-        model: { vars: [] },
-      };
-    }
-    throw e;
+    if (!isStackOverflow(e) && !isTrap(e)) throw e;
+    return {
+      result: { status: 'error', message: isTrap(e) ? trapMessage(e) : STACK_MESSAGE, exit: STACK_EXIT, generated: 0, distinct: 0, queue: 0, depth: 0 },
+      model: { vars: [] },
+    };
   }
-  if (json.status === 'setup-error') throw new TlaError(json.message, json.kind);
+  if (json.status === 'setup-error') throw new TlaError(json.message, json.kind, json.exit);
   const vars = json.vars ?? [];
   const act = name => (name === null || name === undefined ? null : { name });
   const result = {
-    status: json.status, name: json.name, message: json.message, code: json.code,
+    status: json.status, name: json.name, message: json.message, code: json.code, exit: json.exit,
     generated: json.generated, distinct: json.distinct, queue: json.queue, depth: json.depth,
     loopTo: json.loopTo, loopAction: json.status === 'liveness' ? act(json.loopAction) : undefined,
     ...(json.mode === 'simulate' ? { mode: json.mode, traces: json.traces, seed: json.seed, aril: json.aril } : {}),
@@ -172,12 +185,12 @@ export function translatePlusCal(source, options = []) {
   memory = ex.memory;
   const put = s => {
     const b = enc.encode(s);
-    const p = ex.es_alloc(b.length);
+    const p = ex.es_alloc(b.length) >>> 0;
     new Uint8Array(memory.buffer, p, b.length).set(b);
     return [p, b.length];
   };
   const p = ex.es_pcal(...put(String(source)), ...put(opts.join('\n')));
-  const json = JSON.parse(dec.decode(new Uint8Array(memory.buffer, p, ex.es_result_len())));
+  const json = JSON.parse(dec.decode(new Uint8Array(memory.buffer, p >>> 0, ex.es_result_len())));
   const errors = [];
   for (const m of json.messages) {
     const e = /^\nUnrecoverable error:\n -- ([^]*)\.\n$/.exec(m);
@@ -201,10 +214,10 @@ export function conform(input) {
   try {
     json = read(ex.es_conform(...put(input.root), ...put(input.config), ...put(trace), input.hidden ?? 0, input.limit ?? 0, flags));
   } catch (e) {
-    if (isStackOverflow(e)) return { status: 'error', message: STACK_MESSAGE, observations: 0, ignored: 0, matched: 0, candidates: 0 };
-    throw e;
+    if (!isStackOverflow(e) && !isTrap(e)) throw e;
+    return { status: 'error', message: isTrap(e) ? trapMessage(e) : STACK_MESSAGE, exit: STACK_EXIT, observations: 0, ignored: 0, matched: 0, candidates: 0 };
   }
-  if (json.status === 'setup-error') throw new TlaError(json.message, json.kind);
+  if (json.status === 'setup-error') throw new TlaError(json.message, json.kind, json.exit);
   return json;
 }
 

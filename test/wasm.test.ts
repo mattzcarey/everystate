@@ -2,7 +2,8 @@
 // produced by the reference Java TLC (tla2tools 1.8.0).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { check, checkAsync, fmt, init, TlaError } from '../wasm/everystate.mjs';
+import { readFileSync } from 'node:fs';
+import { check, checkAsync, conform, fmt, init, TlaError, translatePlusCal } from '../wasm/everystate.mjs';
 
 const DIEHARD = `---- MODULE DieHard ----
 EXTENDS Naturals
@@ -136,7 +137,13 @@ test('simulate: random behaviours instead of the whole state space', () => {
   assert.equal(check(input).result.mode, undefined);
 });
 
-test('the WebAssembly command exits 151 for a configuration error and 150 for a parse error, as the native binary does', async () => {
+// The exit status comes from the engine (the field `exit` of what it returns); a module built before
+// that has none, and the command says so.
+// (Asked of the file and not of check(): a wrapper that loses the field must fail these tests.)
+const wasmExit = readFileSync(new URL('../wasm/everystate.wasm', import.meta.url)).includes('"exit":');
+const skipExit = wasmExit ? false : 'wasm/everystate.wasm was built before the exit status (sh wasm/build.sh)';
+
+test('the WebAssembly command exits 151 for a configuration error and 150 for a parse error, as the native binary does', { skip: skipExit }, async () => {
   const { spawnSync } = await import('node:child_process');
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-wasm-cli-'));
@@ -148,6 +155,142 @@ test('the WebAssembly command exits 151 for a configuration error and 150 for a 
   assert.equal(spawnSync(process.execPath, [cli, 'Ok.tla'], { cwd: dir }).status, 151);
   assert.equal(spawnSync(process.execPath, [cli, 'Bad.tla'], { cwd: dir }).status, 150);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// TLC: 14 for a false Assert (2 states generated, 2 distinct), 12 for the invariant (41 and 41). The
+// command had a table of its own that knew the status by its name only, and ended with 255 for the first.
+test('the WebAssembly command ends with the exit status of the engine, which is TLC\'s', { skip: skipExit }, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-wasm-exit-'));
+  const assertSpec = '---- MODULE A ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x\' = (x + 1) % 3 /\\ Assert(x < 1, "boom")\n====\n';
+  const inv = '---- MODULE Inv ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x\' = (x + 1) % 50\nSmall == x < 40\n====\n';
+  fs.writeFileSync(path.join(dir, 'A.tla'), assertSpec);
+  fs.writeFileSync(path.join(dir, 'A.cfg'), 'INIT Init\nNEXT Next\n');
+  fs.writeFileSync(path.join(dir, 'Inv.tla'), inv);
+  fs.writeFileSync(path.join(dir, 'Inv.cfg'), 'INIT Init\nNEXT Next\nINVARIANT Small\n');
+  const cli = path.resolve(import.meta.dirname, '../wasm/cli.mjs');
+  const run = (spec: string) => {
+    const r = spawnSync(process.execPath, [cli, spec], { cwd: dir, encoding: 'utf8' });
+    const o = JSON.parse(r.stdout);
+    return [r.status, o.status, o.generated, o.distinct];
+  };
+  try {
+    assert.deepEqual(run('A.tla'), [14, 'error', 2, 2]);
+    assert.deepEqual(run('Inv.tla'), [12, 'invariant', 41, 41]);
+    // the same from the API, and on the error that is thrown for a specification that cannot be checked
+    assert.equal(check({ root: 'A', modules: { A: assertSpec }, config: 'INIT Init\nNEXT Next' }).result.exit, 14);
+    assert.equal(check({ root: 'Inv', modules: { Inv: inv }, config: 'INIT Init\nNEXT Next\nINVARIANT Small' }).result.exit, 12);
+    assert.throws(() => check({ root: 'Inv', modules: { Inv: inv }, config: 'INIT Missing\nNEXT Next' }), (e: any) => e instanceof TlaError && e.exit === 151);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The command went on without the options it does not have: `-simulate num=3 -depth 5` ran the whole
+// check and reported the invariant (exit status 12) where the native binary simulates three behaviours
+// and finds nothing (0). The native binary and TLC end with 1 for an option they do not know.
+test('the WebAssembly command refuses the options it does not have', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-wasm-options-'));
+  fs.writeFileSync(path.join(dir, 'Inv.tla'), '---- MODULE Inv ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x\' = (x + 1) % 50\nSmall == x < 40\n====\n');
+  fs.writeFileSync(path.join(dir, 'Inv.cfg'), 'INIT Init\nNEXT Next\nINVARIANT Small\n');
+  fs.writeFileSync(path.join(dir, 'Other.cfg'), 'INIT Init\nNEXT Next\n');
+  fs.writeFileSync(path.join(dir, 't.jsonl'), '{"state":{"x":0}}\n{"state":{"x":1}}\n');
+  const cli = path.resolve(import.meta.dirname, '../wasm/cli.mjs');
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: 'utf8' });
+  try {
+    for (const args of [['-simulate', 'num=3', '-depth', '5', 'Inv.tla'], ['Inv.tla', '-workers', '4'], ['-bogus', 'Inv.tla'], ['conform', '-deadlock', '-trace', 't.jsonl', 'Inv.tla']]) {
+      const r = run(...args);
+      const option = args.find(a => a.startsWith('-'))!;
+      assert.deepEqual([r.status, r.stdout], [1, ''], args.join(' '));
+      assert.ok(r.stderr.includes(`does not have the option ${option};`), r.stderr);
+    }
+    // the options it has, and -json, which is what it prints anyway
+    const plain = run('Inv.tla').stdout;
+    assert.deepEqual([JSON.parse(plain).status, JSON.parse(plain).generated], ['invariant', 41]);
+    assert.equal(run('-json', 'Inv.tla').stdout, plain);
+    assert.equal(run('Inv.tla', '-json', '-deadlock').stdout, plain);
+    assert.equal(JSON.parse(run('-config', 'Other.cfg', 'Inv.tla').stdout).status, 'ok');
+    const conforms = run('conform', '-json', '-config', 'Other.cfg', '-hidden', '1', '-stutter', '-trace', 't.jsonl', 'Inv.tla');
+    assert.equal(JSON.parse(conforms.stdout).status, 'conforms');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The wrapper said "Stack overflow ... Re-run with a larger stack" for every trap and for every RangeError.
+// A trap is the module giving up (an allocation that fails ends in `unreachable`), and a larger stack
+// does not help. (Seen with `Init == x = [i \\in 1..145000000 |-> i]`, one allocation of 2.3 GB.)
+test('a trap is reported as a trap, and only a stack overflow as a stack overflow', () => {
+  const input = { root: 'DieHard', modules: { DieHard: DIEHARD }, config: 'SPECIFICATION Spec\nINVARIANT TypeOK' };
+  const Real = WebAssembly.Instance;
+  const failing = (error: () => Error) => {
+    (WebAssembly as any).Instance = function (module: WebAssembly.Module, imports: WebAssembly.Imports) {
+      const inst = new Real(module, imports);
+      const stop = () => { throw error(); };
+      return { exports: { ...inst.exports, es_check: stop, es_conform: stop } };
+    };
+  };
+  try {
+    failing(() => new WebAssembly.RuntimeError('unreachable'));
+    const { result } = check(input);
+    assert.deepEqual([result.status, result.generated], ['error', 0]);
+    assert.match(result.message!, /WebAssembly trap \(unreachable\): it ran out of memory, or this is an internal error/);
+    assert.doesNotMatch(result.message!, /stack/i);
+    assert.match(conform({ ...input, trace: [] }).message!, /WebAssembly trap \(unreachable\)/);
+    // an error that is neither is not the wrapper's to explain
+    failing(() => new RangeError('Start offset -2132279288 is outside the bounds of the buffer'));
+    assert.throws(() => check(input), /outside the bounds/);
+    failing(() => new RangeError('Maximum call stack size exceeded'));
+    assert.match(check(input).result.message!, /^Stack overflow/);
+    // an address outside the memory is the module's own stack running out (the real thing: checkAsync, below)
+    failing(() => new WebAssembly.RuntimeError('memory access out of bounds'));
+    assert.match(check(input).result.message!, /^Stack overflow .* the 64 MiB stack of the WebAssembly module ran out\.$/);
+  } finally {
+    WebAssembly.Instance = Real;
+  }
+  // the real thing: 100000 nested applications on the stack of the main thread
+  const deep = `---- MODULE Deep ----\nEXTENDS Naturals\nVARIABLE x\nRECURSIVE Sum(_)\nSum(n) == IF n = 0 THEN 0 ELSE n + Sum(n - 1)\nInit == x = Sum(100000)\nNext == x' = x\n====`;
+  assert.match(check({ root: 'Deep', modules: { Deep: deep }, config: 'INIT Init\nNEXT Next' }).result.message!, /^Stack overflow/);
+});
+
+// An address in the upper half of the 4 GiB a module can have arrives in JavaScript as a negative
+// number. Here the memory of every instance is grown past 2 GiB before the engine allocates in it
+// (the pages are not touched), so that the module sources, the printed lines and the result are up there.
+test('addresses above 2 GiB: the module sources, Print and the result', t => {
+  const printing = `---- MODULE P ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == PrintT(<<"at", x>>) /\\ x' = (x + 1) % 3\n====`;
+  const input = { root: 'P', modules: { P: printing }, config: 'INIT Init\nNEXT Next' };
+  const lines: string[] = [], high: string[] = [];
+  const low = check({ ...input, print: l => lines.push(l) });
+  const algorithm = '---- MODULE A ----\nEXTENDS Naturals\n(* --algorithm a\nvariable n = 0;\nbegin\n  l: n := n + 1;\nend algorithm; *)\n====\n';
+  const translated = translatePlusCal(algorithm);
+  const observed = { root: 'P', modules: { P: printing }, config: 'INIT Init\nNEXT Next', trace: [{ state: { x: 0 } }, { state: { x: 1 } }] };
+  const conforms = conform(observed);
+  const Real = WebAssembly.Instance;
+  let grown = true, top = 0;
+  (WebAssembly as any).Instance = function (module: WebAssembly.Module, imports: WebAssembly.Imports) {
+    const inst = new Real(module, imports), memory = inst.exports.memory as WebAssembly.Memory;
+    try { memory.grow(33000 - memory.buffer.byteLength / 65536); } catch { grown = false; }
+    const alloc = inst.exports.es_alloc as (n: number) => number;
+    return { exports: { ...inst.exports, es_alloc: (n: number) => { const p = alloc(n); top = Math.max(top, p >>> 0); return p; } } };
+  };
+  try {
+    const out = check({ ...input, print: l => high.push(l) });
+    if (!grown) return t.skip('the memory of an instance cannot be grown to 2 GiB here');
+    assert.ok(top > 2 ** 31, `the highest address handed out was ${top}`);
+    assert.deepEqual(out, low);
+    assert.deepEqual([out.result.status, out.result.generated, out.result.distinct], ['ok', 4, 3]);
+    assert.deepEqual(high, lines);
+    assert.equal(high.length, 3);
+    assert.deepEqual(translatePlusCal(algorithm), translated);
+    assert.ok(translated.output);
+    assert.deepEqual(conform(observed), conforms);
+    assert.equal(conforms.status, 'conforms');
+  } finally {
+    WebAssembly.Instance = Real;
+  }
 });
 
 // A process that lives long (a server, a Worker) calls check() any number of times. The engine frees
@@ -204,6 +347,12 @@ test('checkAsync gives the result of check, on a large stack, with the module gi
   const deep = `---- MODULE Deep ----\nEXTENDS Naturals\nVARIABLE x\nRECURSIVE Sum(_)\nSum(n) == IF n = 0 THEN 0 ELSE n + Sum(n - 1)\nInit == x = Sum(3000)\nNext == x' = x\n====`;
   const d = await checkAsync({ root: 'Deep', modules: { Deep: deep }, config: 'INIT Init\nNEXT Next' });
   assert.deepEqual([d.result.status, d.result.distinct], ['ok', 1]);
+  // 200000 nested parentheses: the JavaScript stack of the worker holds them and the 64 MiB stack inside
+  // the module does not. (TLC: "This was a Java StackOverflowError", exit status 255.)
+  const nested = `---- MODULE N ----\nVARIABLE x\nInit == x = ${'('.repeat(200000)}0${')'.repeat(200000)}\nNext == x' = x\n====`;
+  const n = await checkAsync({ root: 'N', modules: { N: nested }, config: 'INIT Init\nNEXT Next' });
+  assert.deepEqual([n.result.status, n.result.exit ?? 255], ['error', 255]);
+  assert.match(n.result.message!, /^Stack overflow .* the 64 MiB stack of the WebAssembly module ran out\.$/);
   // A copy of the wrapper without the .wasm file next to it: the module comes from init(), and the
   // worker thread of checkAsync is handed it (a worker that compiled its own would look for the file).
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path'), url = await import('node:url');
