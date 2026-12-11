@@ -59,6 +59,7 @@ pub struct Def {
     pub inst: Option<Inst>,
     pub cache: RefCell<Option<Value>>,
     pub level: Cell<i8>,
+    pub constant: Cell<i8>, // cache of def_constant (-1 unknown)
     pub over: Cell<Option<&'static Def>>, // config replacement (Op <- Other)
     pub refs: RefCell<Option<Rc<RefCell<HashSet<Name>>>>>,
     pub enabled_only: RefCell<Vec<Option<bool>>>,
@@ -77,6 +78,7 @@ impl Def {
             inst: None,
             cache: RefCell::new(None),
             level: Cell::new(-1),
+            constant: Cell::new(-1),
             over: Cell::new(None),
             refs: RefCell::new(None),
             enabled_only: RefCell::new(Vec::new()),
@@ -1281,6 +1283,22 @@ pub fn level_of(n: N) -> i8 {
     l
 }
 
+/// Is `d` a constant as TLC takes one, which it evaluates once: of constant level and reaching no
+/// operator that TLC gives the level of a state (TLCGet, Trace, ...: `compile::reads_tlc_state`)? What
+/// such an operator reads changes during the search, and the value of a definition that reaches one
+/// may hold the part that reads it, to be evaluated later (a lazy filter): kept, it would answer in
+/// every state with what it read in the first. This is the one test of every value kept as a constant:
+/// that of a definition (`Def::cache`) and, through `closed` and `let_closed`, that of a LET
+/// definition and the set on the right of `\in`.
+pub fn def_constant(d: &'static Def) -> bool {
+    let d = d.resolved();
+    if d.constant.get() < 0 {
+        let c = def_level(d) == 0 && !d.body.get().is_some_and(|b| crate::compile::reads_tlc_state(b, &None));
+        d.constant.set(c as i8);
+    }
+    d.constant.get() == 1
+}
+
 thread_local! {
     /// The definitions whose level is being computed, with the level found for each so far: those
     /// still open, and above each of them those that are done but belong to its cycle.
@@ -1536,7 +1554,7 @@ fn free_ok(n: N, bound: &mut Vec<Name>, free: &mut Option<Vec<Name>>) -> bool {
                         matches!(&*x.module.to_string(), "Naturals" | "Integers" | "Reals" | "Sequences" | "FiniteSets" | "Bags")
                     } else {
                         // a user constant: evaluated once anyway
-                        x.params.is_empty() && def_level(x) == 0
+                        x.params.is_empty() && def_constant(x)
                     }
                 }
                 Res::None => false,

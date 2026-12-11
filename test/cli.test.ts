@@ -1885,3 +1885,20 @@ test('a set with PrintT on the right of \\in is evaluated in every state', async
   }
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// A definition of constant level is evaluated once, as TLC does before the search, unless it reaches an
+// operator TLC gives the level of a state (`modules::def_constant`). One that reaches TLCGet without
+// reading the register is evaluated at each use: TLC prints in each of the 4 states.
+test('a definition that reaches TLCGet is evaluated at each use', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const { cases } = await import('./regress/cases.mjs');
+  const c = (cases as { name: string; tla: string; cfg: string }[]).find(c => c.name === 'kept-delayed-printt')!;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-keptdelayed-'));
+  fs.writeFileSync(path.join(dir, 'KeptDelayed.tla'), c.tla);
+  fs.writeFileSync(path.join(dir, 'KeptDelayed.cfg'), c.cfg);
+  for (const env of [{}, { EVERYSTATE_EVAL: 'tree' }] as Record<string, string>[]) {
+    const r = spawnSync(bin, ['-workers', '1', 'KeptDelayed.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+    assert.equal((r.stdout.match(/^"evaluated"$/gm) ?? []).length, 4, r.stdout);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -1022,4 +1022,61 @@ Inv == x = 2`) },
     'lazy-filter-in-records': ['[a : {{s \\in SUBSET (0..2) : s = {T}}}]', 'x = [a |-> {{y}}]'],
   }).map(([n, [set, inv]]) => ({ name: 'init-set-register-' + n, cfg: INV,
     tla: m('InitSet', 'Naturals, TLC', `VARIABLES x, y\nT == TLCGet(1)\nU == {T}\nInit == y \\in 0..2 /\\ TLCSet(1, y) /\\ x \\in ${set}\nNext == UNCHANGED <<x, y>>\nInv == ${inv}`) })),
+  // the same where the value is kept by a definition (`def.cache`) or by a LET definition that is a closed
+  // constant (`cval`): making it reads nothing, what is left in it to evaluate later reads the register
+  // (a lazy filter keeps its elements once they are asked for, as by `=`; `\in` alone evaluates its test)
+  ...Object.entries({
+    'in-set': ['G == {F}', '{{x}} \\in G'],
+    'filter': ['G == F', 'G = {{x}}'],
+    'filter-member': ['G == F', '{x} \\in G'],
+    'in-tuple': ['G == <<F, 1>>', 'G = <<{{x}}, 1>>'],
+    'in-record': ['G == [a |-> F]', 'G.a = {{x}}'],
+    'in-function': ['G == [i \\in {0} |-> F]', 'G[0] = {{x}}'],
+    'in-set-of-sets': ['G == {{F}, {}}', '{{{x}}} \\in G'],
+    'union': ['G == {F} \\cup {}', '{{x}} \\in G'],
+    'function': ['G == [n \\in Nat |-> n + T]', 'G[1] = x + 1'],
+    'function-in-set': ['G == {[n \\in Nat |-> n + T]}', '\\A f \\in G : f[1] = x + 1'],
+    'recursive-function': ['G[n \\in Nat] == IF n = 0 THEN T ELSE G[n - 1]', 'G[2] = x'],
+    'level': ['G == {{s \\in SUBSET (0..6) : s = {TLCGet("level")}}}', '{{x + 1}} \\in G'],
+  }).flatMap(([n, [g, inv]]) => [
+    { name: 'kept-delayed-definition-' + n, cfg: INV,
+      tla: m('KeptDelayed', 'Naturals, TLC', `VARIABLE x\nT == TLCGet(1)\nF == {s \\in SUBSET (0..5) : s = {T}}\n${g}\nInit == x = 0 /\\ TLCSet(1, 0)\nNext == x < 5 /\\ x' = x + 1 /\\ TLCSet(1, x + 1)\nInv == ${inv}`) },
+    { name: 'kept-delayed-let-' + n, cfg: INV,
+      tla: m('KeptDelayed', 'Naturals, TLC', `VARIABLE x\nT == TLCGet(1)\nInit == x = 0 /\\ TLCSet(1, 0)\nNext == x < 5 /\\ x' = x + 1 /\\ TLCSet(1, x + 1)\nInv == LET F == {s \\in SUBSET (0..5) : s = {T}}\n           ${g}\n       IN ${inv}`) },
+  ]),
+  // TLC evaluates a definition that reaches TLCGet at each use, whether or not it reads the register:
+  // it prints in each of the 4 states (test/cli.test.ts counts the lines)
+  { name: 'kept-delayed-printt', cfg: INV,
+    tla: m('KeptDelayed', 'Naturals, TLC', `VARIABLE x\nT == TLCGet(1)\nD == PrintT("evaluated") /\\ (FALSE => T = 0)\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\nInv == D`) },
+  // the ways a definition reaches the operator (`compile::reads_tlc_state`): through a parameter, an
+  // operator argument, a definition the configuration puts in place of another, Trace, a recursive
+  // operator; and such a definition used by an action or by a constraint
+  ...Object.entries({
+    'parameter': ['Tp(i) == TLCGet(i)', 'Tp(1)'],
+    'argument': ['Ap(H(_)) == H(1)', 'Ap(TLCGet)'],
+    'lambda': ['Ap(H(_)) == H(1)', 'Ap(LAMBDA i : TLCGet(i))'],
+    'replaced': ['T0 == 0', 'T0', 'CONSTANT T0 <- T\n'],
+    'trace': ['', 'Len(Trace) - 1'],
+    'recursive-operator': ['RECURSIVE Rr(_)\nRr(n) == IF n = 0 THEN TLCGet(1) ELSE Rr(n - 1)', 'Rr(2)'],
+    'action': ['', 'T', '', "x < 5 /\\ {{x}} \\in G /\\ x' = x + 1 /\\ TLCSet(1, x + 1)", 'x <= 5'],
+    'constraint': ['', 'T', 'CONSTRAINT Con\n', undefined, 'x <= 5\nCon == {{x}} \\in G'],
+  }).map(([n, [d, e, cfg = '', next = "x < 5 /\\ x' = x + 1 /\\ TLCSet(1, x + 1)", inv = '{{x}} \\in G']]) => ({ name: 'kept-delayed-reach-' + n, cfg: INV + cfg,
+    tla: m('KeptDelayed', 'Naturals, Sequences, TLC, TLCExt', `VARIABLE x\nT == TLCGet(1)\n${d}\nG == {{s \\in SUBSET (0..5) : s = {${e}}}}\nInit == x = 0 /\\ TLCSet(1, 0)\nNext == ${next}\nInv == ${inv}`) })),
+  // A compiled plan takes the set the tree-walker keeps (the `\in` of `compile.rs`): the forms a plan
+  // treats on its own (a record looked for without being made, a guard of an action), a set that is
+  // not kept and one whose evaluation or whose search fails
+  ...Object.entries({
+    'record': 'Inv == [a |-> x, b |-> x] \\in [a : 0..5, b : 0..3 \\cup {4, 5}]',
+    'record-violated': 'Inv == [a |-> x] \\in [a : 0..3]',
+    'record-notin': 'Inv == [a |-> x + 6] \\notin [a : 0..5]',
+    'function-set': 'Inv == [i \\in 0..1 |-> x] \\in [0..1 -> 0..5]',
+    'definition': 'K == [a : 0..5]\nInv == [a |-> x] \\in K /\\ x \\in UNION {0..2, 3..5}',
+    'if': 'Inv == x \\in IF 1 = 1 THEN 0..5 ELSE {}',
+    'guard': ['Inv == x <= 3', "x \\in 0..2 \\cup {} /\\ x' = x + 1"],
+    'guard-quantified': ['Inv == x <= 6', "\\E i \\in 1..2 : x \\in 0..4 \\cup {} /\\ i \\in 1..2 \\cup {} /\\ x' = x + i"],
+    'not-kept': 'Inv == {x} \\in {s \\in SUBSET (0..5) : s # {}} /\\ {x} \\in {{s \\in SUBSET (0..5) : s # {}}} \\cup SUBSET (0..5)',
+    'fails': 'Inv == x < 3 \\/ x \\in {5 - (CHOOSE j \\in {} : TRUE) : k \\in 0..1}',
+    'search-fails': 'Inv == x < 3 \\/ x \\in {"a", "b"} \\cup {}',
+  }).map(([n, b]) => [n, typeof b === 'string' ? [b] : b]).map(([n, [inv, next = "x < 5 /\\ x' = x + 1"]]) => ({ name: 'member-set-plan-' + n, cfg: INV,
+    tla: m('MemberSet', 'Naturals', `VARIABLE x\nInit == x = 0\nNext == ${next}\n${inv}`) })),
 ];

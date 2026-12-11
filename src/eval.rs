@@ -1736,9 +1736,9 @@ impl Evaluator {
                 // (the strings a constant definition makes have their place in TLC's order: `intern::arm_late`)
                 let _in_const = (late_waits() && crate::modules::def_level(def) == 0).then(InConst::enter);
                 let v = self.eval(body, &None)?;
-                // (only a definition of constant level is a constant, as in TLC: reads that a delayed
+                // (only a definition TLC takes for a constant is one, `def_constant`: reads that a delayed
                 // value will make later are not counted yet)
-                if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_level(def) == 0 && self.kl.get() == 0 {
+                if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_constant(def) && self.kl.get() == 0 {
                     *def.cache.borrow_mut() = Some(v.clone());
                 }
                 return Ok(v);
@@ -1937,7 +1937,7 @@ impl Evaluator {
     /// after all (a definition of constant level may read a register), and not a set with something
     /// in it that is evaluated later (`delayed`: its reads are still to come) nor one of the
     /// keep-lazy evaluation. An error is not kept: it is raised again where it is met.
-    fn member_set(&self, n: N, ctx: &C) -> R<Rc<SetV>> {
+    pub(crate) fn member_set(&self, n: N, ctx: &C) -> R<Rc<SetV>> {
         if !crate::modules::closed(n) || base_of(ctx).is_some() {
             return self.eval_set(n, ctx);
         }
@@ -2792,7 +2792,7 @@ impl Evaluator {
                                 let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
                                 let _in_const = (top && late_waits() && crate::modules::def_level(def) == 0).then(InConst::enter);
                                 let v = self.eval_lazy(b, &c)?;
-                                if top && crate::modules::def_level(def) == 0 && self.st_touch.get() == s0 && self.pr_touch.get() == p0 && self.kl.get() == 0 {
+                                if top && self.st_touch.get() == s0 && self.pr_touch.get() == p0 && self.kl.get() == 0 && crate::modules::def_constant(def) {
                                     // a constant: evaluate it completely once (TLC precomputes constant definitions),
                                     // unless that fails
                                     let mut w = v.clone();

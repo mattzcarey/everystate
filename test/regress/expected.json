@@ -4508,5 +4508,225 @@
   "exit": 0,
   "generated": 6,
   "distinct": 3
+ },
+ "kept-delayed-definition-in-set": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-in-set": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-filter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-filter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-filter-member": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-filter-member": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-in-tuple": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-in-tuple": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-in-record": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-in-record": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-in-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-in-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-in-set-of-sets": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-in-set-of-sets": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-union": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-union": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-function-in-set": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-function-in-set": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-recursive-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-recursive-function": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-definition-level": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-let-level": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-printt": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "member-set-plan-record": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-plan-record-violated": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "member-set-plan-record-notin": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-plan-function-set": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-plan-definition": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-plan-if": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-plan-guard": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "member-set-plan-guard-quantified": {
+  "exit": 0,
+  "generated": 11,
+  "distinct": 7
+ },
+ "member-set-plan-not-kept": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-set-plan-fails": {
+  "exit": 76,
+  "generated": 4,
+  "distinct": 4
+ },
+ "member-set-plan-search-fails": {
+  "exit": 76,
+  "generated": 4,
+  "distinct": 4
+ },
+ "kept-delayed-reach-parameter": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-reach-argument": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-reach-lambda": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-reach-replaced": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-reach-trace": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-reach-recursive-operator": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-reach-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "kept-delayed-reach-constraint": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
  }
 }

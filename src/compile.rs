@@ -3274,6 +3274,17 @@ impl Comp {
                     });
                 }
                 let s = self.expr(&a[1], sc);
+                // A closed constant: the set the tree-walker keeps on the node (`Evaluator::member_set`,
+                // which makes it the first time), not built again at every evaluation. One it does not
+                // keep is built by the plan as before. (A plan is never inside an instance: `root_scope`.)
+                let s: CE = match crate::modules::closed(&a[1]).then_some(&a[1]) {
+                    Some(n) => Box::new(move |cx| match n.kept.get() {
+                        Some(k) => Ok(Value::Set(k.clone())),
+                        None if n.closed.get() == 1 => Ok(Value::Set(cx.ev.member_set(n, &None)?)),
+                        None => s(cx),
+                    }),
+                    None => s,
+                };
                 // [f |-> e, ...] \in S: the record is looked for without being made (`RecIn`). (Boxed:
                 // held inline it made every \in closure larger, and Queue, which has none, ran 0.45% more
                 // instructions in the allocator.)

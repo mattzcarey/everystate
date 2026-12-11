@@ -352,14 +352,17 @@ The set on the right of `\in` is evaluated once when it is a closed constant (`E
 `modules::closed`, the test `let_closed` makes for a LET definition: no variable, primed or not, no name
 bound around it, and of operators only those of Naturals, Integers, Reals, Sequences, FiniteSets and
 Bags, so none with an effect such as `PrintT`, `TLCGet` or `RandomElement`; a definition without
-parameters of constant level is evaluated once anyway). The value is kept on the node for the whole
+parameters that is a constant, `modules::def_constant`, is evaluated once anyway). The value is kept on the node for the whole
 check, and only one that evaluating again would give: not inside an instance, not when the evaluation
 read the state after all (a definition of constant level may read a register: `T == TLCGet(1)`), not
 one with something in it, at any depth, that is evaluated later (`delayed`: a lazy filter, a function
 that is not built; what it reads is not counted when the set is made, and it keeps what it finds), not
 an error. `x \in {e1, ..., en}` is not concerned: that set is never built. A type invariant evaluated by the tree-walker, as in
 simulation, does not build its sets in every state: kvstore with `-simulate num=2000 -depth 50`, 3.99 G
-instructions before and 1.65 G after. Compiled plans do not use it.
+instructions before and 1.65 G after. A compiled plan takes the same set from the node (the `\in` of
+`compile.rs`; the tree-walker makes it the first time, and a set it does not keep is built by the plan
+at every evaluation, as before): a chain of 2001 states whose invariant is `x \in {2 * i : i \in 0..1000}
+\cup {2 * i + 1 : i \in 0..1000}`, 1.75 G instructions before and 22 M after.
 
 **2. Compiled plans (`compile.rs`, the default).** Before the search `compile` turns each action, each
 invariant and each state constraint (CONSTRAINT; the search and its workers evaluate one through
@@ -1344,7 +1347,19 @@ Where a rule was learned from a bug, the bug is named.
    predicate stand for when that is delayed (an operator argument, a LET definition, the substitution
    of an instance: `delayed_level`; issue #45, where such a name read the state and the set was still
    taken for a constant). A zero-argument definition is also cached only when its level is constant, as
-   TLC does. Second, assigned to a variable, the set kept a reference to
+   TLC does. The level does not count a register: `T == TLCGet(1)` is of constant level, and making
+   `G == {{s \in SUBSET (0..5) : s = {T}}}` reads nothing, so `G` was kept with a filter in it that
+   answered in every state with the register of the first. A definition is a constant only when it
+   also reaches no operator that TLC gives the level of a state (`modules::def_constant`, which asks
+   `compile::reads_tlc_state`: TLCGet, Trace, CounterExample, ...), which is TLC's rule: it evaluates
+   such a definition at each use. `closed` and `let_closed` ask the same of the definitions they
+   meet, so the one test covers the three values kept as constants: of a definition (`Def::cache`), of
+   a LET definition (`cval`) and of the set on the right of `\in` (`kept`). `TLCGetOrDefault` is not
+   such an operator: TLC takes it for a constant too and keeps such a definition, lazy parts included. What
+   a lazy part has found stays here; in TLC it stays or not by how the value was asked (`G = e` keeps
+   it, `e \in G` alone does not), so of 17 forms tried with the register in a lazy part 4 differ
+   (`{{x}} \in G` for `G == {{s \in SUBSET (0..5) : s = {TLCGetOrDefault(1, 0)}}}` is violated here
+   and holds in TLC). Not keeping such a definition would mend those and break more. Second, assigned to a variable, the set kept a reference to
    the next-state buffer, which is blank again by the time the state is fingerprinted. Now every
    assignment to a variable goes through `Evaluator::settle`, which enumerates such sets; the compiled
    assignment paths call it too. If you add a way to assign a variable, call `settle`.
