@@ -484,6 +484,10 @@ Prop == ${p}`) })),
   { name: 'constraint-flat-outside-met-twice-violated', file: 'ConDup.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   { name: 'constraint-flat-outside-met-twice', file: 'ConDup.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Bounded\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
   { name: 'constraint-flat-outside-met-twice-error', file: 'ConDup.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Fails\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  // a level that one state's successors make, so one worker found all of it and expands it first, the
+  // others taking its chunks from the end (`par::Job::take`); an invariant that fails four levels on
+  { name: 'uneven-level', file: 'Uneven.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },
+  { name: 'uneven-level-violated', file: 'Uneven.tla', cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n' },
   // constraints known to hold or not by the ids of the values they read: an error in the constraint before
   // one known false is reported, an invariant is evaluated in a state outside a constraint known false there
   { name: 'constraint-memo-error-before-known-false', file: 'ConMemo.tla', cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Fails Low\nINVARIANT Inv2\nCHECK_DEADLOCK FALSE\n' },

@@ -5383,5 +5383,15 @@
   "exit": 0,
   "generated": 26,
   "distinct": 18
+ },
+ "uneven-level": {
+  "exit": 0,
+  "generated": 1801,
+  "distinct": 1801
+ },
+ "uneven-level-violated": {
+  "exit": 12,
+  "generated": 1451,
+  "distinct": 1451
  }
 }

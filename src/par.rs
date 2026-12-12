@@ -56,13 +56,16 @@ pub struct Batch {
     offs: Vec<usize>,
     bytes: Vec<u8>,
     nums: Option<(usize, Vec<u32>)>,
+    /// numbered form: the worker that found the states, by runs (first state of the run, worker); it
+    /// has their values (see `Job::mine`)
+    found_by: Vec<(usize, u32)>,
 }
 impl Batch {
     fn new(base: usize) -> Batch {
-        Batch { base, offs: vec![0], bytes: Vec::new(), nums: None }
+        Batch { base, offs: vec![0], bytes: Vec::new(), nums: None, found_by: vec![] }
     }
     fn numbered(base: usize, nv: usize) -> Batch {
-        Batch { base, offs: vec![], bytes: Vec::new(), nums: Some((nv, Vec::new())) }
+        Batch { base, offs: vec![], bytes: Vec::new(), nums: Some((nv, Vec::new())), found_by: vec![] }
     }
     fn len(&self) -> usize {
         match &self.nums {
@@ -382,6 +385,7 @@ struct Ent {
     /// length of its serialized state in `ChunkOut::bytes` (0 = not sent)
     len: u32,
 }
+#[derive(Clone)]
 enum Event {
     /// a violation, an error or a deadlock: the sequential search reports it
     Check,
@@ -392,6 +396,8 @@ enum Event {
 struct ChunkOut {
     start: usize,
     done: usize,
+    /// the worker
+    by: u32,
     /// what stopped the worker at state `start + done`
     event: Option<Event>,
     /// per state: generated successors, number of entries in `ent`
@@ -418,6 +424,25 @@ struct ChunkOut {
     cands: Vec<u32>,
 }
 impl ChunkOut {
+    /// How many states of each of `chunks` (by position, the first at state `pos` of the level) come
+    /// before `p`, the first state a worker stopped at, and what stopped it there.
+    fn upto<'a>(chunks: impl Iterator<Item = &'a ChunkOut>, mut pos: usize, p: usize) -> (Vec<usize>, Option<Event>) {
+        let mut event = None;
+        let mut upto = vec![];
+        for c in chunks {
+            if c.start + c.done == p && c.event.is_some() {
+                event = c.event.clone();
+            }
+            let u = if c.start >= p { 0 } else { c.done.min(p - c.start) };
+            if u > 0 {
+                assert_eq!(c.start, pos, "parallel search: a part of the level is missing");
+                pos += u;
+            }
+            upto.push(u);
+        }
+        assert_eq!(pos, p, "parallel search: a part of the level is missing");
+        (upto, event)
+    }
     /// `-coverage`: notes the actions of the successors of the state that has just been expanded.
     fn cover(&mut self, acts: impl Iterator<Item = u32>) {
         self.acts.extend(acts);
@@ -485,12 +510,67 @@ struct Job {
     lvl: u32,
     chunk: usize,
     next: AtomicUsize,
+    /// id mode: per worker, the chunks it takes first, in order: those of the states it found in the
+    /// level before, whose values it has (any other worker decodes and interns them again). `taken`
+    /// says which chunks a worker has; one with none of its own left takes the others' from the end of
+    /// the level (`steal`: how many are left to look at from there). The order in which chunks are
+    /// expanded decides nothing in id mode: `Firsts` and `Claim` go by position. Empty: in order.
+    mine: Vec<Vec<u32>>,
+    taken: Box<[std::sync::atomic::AtomicBool]>,
+    steal: AtomicUsize,
     /// smallest position at which a worker stopped; states behind it are not expanded
     stop: AtomicUsize,
     fps: Arc<FpSet>,
     /// the enumeration of the initial states, shared out among this many workers (`enumerate_init`);
     /// 0 for a level
     parts: usize,
+}
+impl Job {
+    fn new(init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize, firsts: Option<Firsts>, dict: Option<Arc<Dict>>, eng: &Engine) -> Job {
+        // (id mode: a worker starts with the chunks of the states it found)
+        let mine = if firsts.is_some() { Job::share(&frontier, chunk, eng.txs.len()) } else { vec![] };
+        let chunks = mine.iter().map(|m| m.len()).sum();
+        let taken = (0..chunks).map(|_| Default::default()).collect();
+        Job { init, firsts, dict, verdicts: eng.verdicts.clone(), frontier, lvl, chunk, next: AtomicUsize::new(0), mine, taken, steal: AtomicUsize::new(chunks), stop: AtomicUsize::new(usize::MAX), fps: eng.fps.clone(), parts: 0 }
+    }
+    /// Who takes which chunks first (see `mine`): the worker that found the chunk's first state, or for
+    /// states nobody found (a level the main thread searched), a stretch of the level.
+    fn share(frontier: &Batch, chunk: usize, workers: usize) -> Vec<Vec<u32>> {
+        let chunks = frontier.len().div_ceil(chunk);
+        let mut mine = vec![vec![]; workers];
+        let mut run = 0;
+        for k in 0..chunks {
+            while frontier.found_by.get(run + 1).is_some_and(|r| r.0 <= k * chunk) {
+                run += 1;
+            }
+            let w = match frontier.found_by.get(run) {
+                Some(r) => r.1 as usize,
+                None => k * workers / chunks,
+            };
+            mine[w.min(workers - 1)].push(k as u32);
+        }
+        mine
+    }
+    /// The next chunk for worker `me` (`own`: how far it is in its own chunks); None when there is none
+    /// left.
+    fn take(&self, me: usize, own: &mut usize) -> Option<usize> {
+        if self.mine.is_empty() {
+            let k = self.next.fetch_add(1, Ordering::Relaxed);
+            return (k.saturating_mul(self.chunk) < self.frontier.len()).then_some(k);
+        }
+        while let Some(&k) = self.mine[me].get(*own) {
+            *own += 1;
+            if !self.taken[k as usize].swap(true, Ordering::Relaxed) {
+                return Some(k as usize);
+            }
+        }
+        while let Ok(k) = self.steal.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |k| k.checked_sub(1)) {
+            if !self.taken[k - 1].swap(true, Ordering::Relaxed) {
+                return Some(k - 1);
+            }
+        }
+        None
+    }
 }
 enum ToWorker {
     Level(Arc<Job>),
@@ -663,7 +743,7 @@ fn prefer_fast_cores() {
 #[cfg(not(target_os = "macos"))]
 fn prefer_fast_cores() {}
 
-fn worker_main(factory: Arc<dyn Fn() -> R<Model> + Send + Sync>, flags: Flags, rx: Receiver<ToWorker>, tx: Sender<FromWorker>, busy: Arc<Busy>) {
+fn worker_main(me: usize, factory: Arc<dyn Fn() -> R<Model> + Send + Sync>, flags: Flags, rx: Receiver<ToWorker>, tx: Sender<FromWorker>, busy: Arc<Busy>) {
     set_stack_limit(STACK - (64 << 20));
     set_worker(true);
     prefer_fast_cores();
@@ -736,13 +816,15 @@ fn worker_main(factory: Arc<dyn Fn() -> R<Model> + Send + Sync>, flags: Flags, r
         {
             let fps = &*job.fps;
             let n = job.frontier.len();
-            loop {
-                let start = job.next.fetch_add(1, Ordering::Relaxed).saturating_mul(job.chunk);
-                if start >= n || start > job.stop.load(Ordering::Relaxed) {
-                    break;
+            let mut own = 0;
+            while let Some(k) = job.take(me, &mut own) {
+                let start = k * job.chunk;
+                if start > job.stop.load(Ordering::Relaxed) {
+                    // (behind a state a worker stopped at: nothing to do; the chunks are not all in order)
+                    continue;
                 }
                 let end = (start + job.chunk).min(n);
-                let mut out = ChunkOut { start, done: 0, event: None, src: Vec::with_capacity(end - start), ent: vec![], bytes: vec![], by_group: if idmode { vec![vec![]; CLAIM_GROUPS] } else { vec![] }, nums: vec![], live: vec![], aux: vec![], slive: vec![], acts: vec![], acts_end: vec![], cands: vec![] };
+                let mut out = ChunkOut { start, done: 0, by: me as u32, event: None, src: Vec::with_capacity(end - start), ent: vec![], bytes: vec![], by_group: if idmode { vec![vec![]; CLAIM_GROUPS] } else { vec![] }, nums: vec![], live: vec![], aux: vec![], slive: vec![], acts: vec![], acts_end: vec![], cands: vec![] };
                 for i in start..end {
                     if i > job.stop.load(Ordering::Relaxed) {
                         break;
@@ -1076,16 +1158,7 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
     level.set(lvl as i64 + 1);
     for i in 0..n {
         if props {
-            let row: &[crate::hashcons::Id] = match rows.row(i, nv) {
-                Some(row) => row,
-                None => {
-                    let rc = rows.meta.recipe_of(i).expect("a successor without a row is a recipe");
-                    if !ck.build_recipe(rc, cur, &mut scratch.recipe_row) {
-                        return Some(Event::Check);
-                    }
-                    &scratch.recipe_row
-                }
-            };
+            let Some(row) = row_of(ck, &rows, i, nv, cur, &mut scratch.recipe_row) else { return Some(Event::Check) };
             let buf = scratch.step.get_or_insert_with(|| StateData::blank(nv));
             level.set(lvl as i64);
             let bad = ck.step_holds_ids(s, &fill, None, buf, (cur, row, &rows), |p, t| (!matches!(ck.eval_pred(p, s, Some(t)), Ok(true))).then_some(()));
@@ -1119,16 +1192,7 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         // (whether the values of the successor were interned to ask the memos by ids: `Keying`)
         let mut keyed = None;
         if !m.constraints.is_empty() {
-            let row: &[crate::hashcons::Id] = match rows.row(i, nv) {
-                Some(row) => row,
-                None => {
-                    let rc = rows.meta.recipe_of(i).expect("a successor without a row is a recipe");
-                    if !ck.build_recipe(rc, cur, &mut scratch.recipe_row) {
-                        return Some(Event::Check);
-                    }
-                    &scratch.recipe_row
-                }
-            };
+            let Some(row) = row_of(ck, &rows, i, nv, cur, &mut scratch.recipe_row) else { return Some(Event::Check) };
             // (known by the values the constraints read, as in the sequential search; with debug
             // assertions evaluated all the same)
             let k = (!m.invariants.is_empty() || !ck.constraints_paused()) && scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row);
@@ -1157,17 +1221,7 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
             }
             built = t;
         }
-        let row: &[crate::hashcons::Id] = match rows.row(i, nv) {
-            Some(row) => row,
-            None => {
-                let rc = rows.meta.recipe_of(i).expect("a successor without a row is a recipe");
-                if !ck.build_recipe(rc, cur, &mut scratch.recipe_row) {
-                    // (its changes do not apply after all: the sequential search finds out why)
-                    return Some(Event::Check);
-                }
-                &scratch.recipe_row
-            }
-        };
+        let Some(row) = row_of(ck, &rows, i, nv, cur, &mut scratch.recipe_row) else { return Some(Event::Check) };
         // (whether the values of the candidate are interned to ask the memos by ids: `Keying`)
         let have = keyed.unwrap_or_else(|| !m.invariants.is_empty() && scratch.keying.on() && rows.interned(i, nv, &mut scratch.key_row));
         let mark = out.bytes.len();
@@ -1236,6 +1290,18 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
     None
 }
 
+/// The row of successor `i`: its own, or built from its recipe in `buf`; None when the recipe's changes
+/// do not apply after all (the sequential search finds out why).
+fn row_of<'a>(ck: &Checker, rows: &'a crate::stepcache::Rows, i: usize, nv: usize, cur: &[crate::hashcons::Id], buf: &'a mut Vec<crate::hashcons::Id>) -> Option<&'a [crate::hashcons::Id]> {
+    match rows.row(i, nv) {
+        Some(row) => Some(row),
+        None => {
+            let rc = rows.meta.recipe_of(i).expect("a successor without a row is a recipe");
+            ck.build_recipe(rc, cur, buf).then_some(&buf[..])
+        }
+    }
+}
+
 /// Whether a successor that may be new satisfies the constraints (which give the same every time in
 /// the same state, see `Checker::is_flat`); None when one cannot be evaluated, which the sequential
 /// search reports.
@@ -1301,7 +1367,7 @@ const INIT_BLOCK: usize = 1024;
 fn enumerate_init(ck: &Checker, job: &Job, tx: &Sender<FromWorker>) -> bool {
     let w = job.next.fetch_add(1, Ordering::Relaxed) as u64;
     let (parts, block, nvars) = (job.parts as u64, job.chunk as u64, ck.model.vars.len());
-    let blank = |b: usize| ChunkOut { start: b, done: 0, event: None, src: vec![], ent: vec![], bytes: vec![], by_group: vec![], nums: vec![], live: vec![], aux: vec![], slive: vec![], acts: vec![], acts_end: vec![], cands: vec![] };
+    let blank = |b: usize| ChunkOut { start: b, done: 0, by: 0, event: None, src: vec![], ent: vec![], bytes: vec![], by_group: vec![], nums: vec![], live: vec![], aux: vec![], slive: vec![], acts: vec![], acts_end: vec![], cands: vec![] };
     let out: RefCell<Option<ChunkOut>> = RefCell::new(None);
     let gone = Cell::new(false);
     let take = |i: u64| -> R<bool> {
@@ -1568,7 +1634,7 @@ impl Engine {
         for i in 0..cfg.workers {
             let (wtx, wrx) = channel::<ToWorker>();
             let (factory, tx, busy) = (cfg.factory.clone(), tx.clone(), busy[i].clone());
-            let spawned = std::thread::Builder::new().name(format!("worker-{}", i + 1)).stack_size(STACK).spawn(move || worker_main(factory, flags, wrx, tx, busy));
+            let spawned = std::thread::Builder::new().name(format!("worker-{}", i + 1)).stack_size(STACK).spawn(move || worker_main(i, factory, flags, wrx, tx, busy));
             if spawned.is_err() {
                 return Err("a worker thread could not be started".into());
             }
@@ -1593,12 +1659,8 @@ impl Engine {
         }
     }
     /// Hands the workers a level (or the initial states); they report chunks, then `Done` each.
-    fn start_job(&mut self, init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize) -> Arc<Job> {
-        self.start_job_with(init, frontier, lvl, chunk, None, None)
-    }
-    fn start_job_with(&mut self, init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize, firsts: Option<Firsts>, dict: Option<Arc<Dict>>) -> Arc<Job> {
-        let verdicts = self.verdicts.clone();
-        let job = Arc::new(Job { init, firsts, dict, verdicts, frontier, lvl, chunk, next: AtomicUsize::new(0), stop: AtomicUsize::new(usize::MAX), fps: self.fps.clone(), parts: 0 });
+    fn start_job(&mut self, init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize, firsts: Option<Firsts>, dict: Option<Arc<Dict>>) -> Arc<Job> {
+        let job = Arc::new(Job::new(init, frontier, lvl, chunk, firsts, dict, self));
         for tx in &self.txs {
             tx.send(ToWorker::Level(job.clone())).expect("a worker thread stopped unexpectedly");
         }
@@ -1619,6 +1681,11 @@ impl Engine {
                 done += 1;
             }
         }
+    }
+    /// Swaps the main thread's fingerprint set with the workers' (it is lent to them for a level, and
+    /// taken back after it).
+    fn swap_fps(&mut self, fps: &mut FpSet) {
+        std::mem::swap(fps, Arc::get_mut(&mut self.fps).expect("parallel search: the fingerprint set is still shared"));
     }
     /// Makes room in the fingerprint set for `more` fingerprints; the workers move a segmented set.
     fn make_room(&mut self, more: usize) {
@@ -1644,11 +1711,12 @@ impl Engine {
         *Arc::get_mut(&mut self.fps).expect("parallel search: the fingerprint set is still shared") = g.new;
     }
     /// Has the workers expand a level; the reports sorted by position, and where they stopped.
-    fn run(&mut self, init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize) -> (Vec<ChunkOut>, usize) {
-        self.run_with(init, frontier, lvl, chunk, None, None)
+    fn run(&mut self, init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize, firsts: Option<Firsts>, dict: Option<Arc<Dict>>) -> (Vec<ChunkOut>, usize) {
+        let job = self.start_job(init, frontier, lvl, chunk, firsts, dict);
+        (self.collect(), job.stop.load(Ordering::Relaxed))
     }
-    fn run_with(&mut self, init: bool, frontier: Arc<Batch>, lvl: u32, chunk: usize, firsts: Option<Firsts>, dict: Option<Arc<Dict>>) -> (Vec<ChunkOut>, usize) {
-        let job = self.start_job_with(init, frontier, lvl, chunk, firsts, dict);
+    /// The reports of a job, sorted by position, once every worker is done with it.
+    fn collect(&mut self) -> Vec<ChunkOut> {
         let mut chunks = vec![];
         let mut done = 0;
         while done < self.txs.len() {
@@ -1659,26 +1727,16 @@ impl Engine {
             }
         }
         chunks.sort_by_key(|c| c.start);
-        (chunks, job.stop.load(Ordering::Relaxed))
+        chunks
     }
     /// Has the workers enumerate the initial states (`enumerate_init`); their blocks in order.
     fn run_enum(&mut self, block: usize) -> Vec<ChunkOut> {
         let parts = self.txs.len();
-        let job = Arc::new(Job { init: true, firsts: None, dict: None, verdicts: self.verdicts.clone(), frontier: Arc::new(Batch::new(0)), lvl: 0, chunk: block, next: AtomicUsize::new(0), stop: AtomicUsize::new(usize::MAX), fps: self.fps.clone(), parts });
+        let job = Arc::new(Job { parts, ..Job::new(true, Arc::new(Batch::new(0)), 0, block, None, None, self) });
         for tx in &self.txs {
             tx.send(ToWorker::Level(job.clone())).expect("a worker thread stopped unexpectedly");
         }
-        let mut chunks = vec![];
-        let mut done = 0;
-        while done < parts {
-            match self.rx.recv().expect("a worker thread stopped unexpectedly") {
-                FromWorker::Chunk(c) => chunks.push(c),
-                FromWorker::Done => done += 1,
-                FromWorker::Ready(_) | FromWorker::Finished => {}
-            }
-        }
-        chunks.sort_by_key(|c| c.start);
-        chunks
+        self.collect()
     }
 }
 impl Drop for Engine {
@@ -1873,13 +1931,18 @@ pub fn prepare(ck: &mut Checker) {
 /// Called with the candidates for initial states, before any of them is looked at. Returns how many of
 /// them (from the first) the workers have dealt with; the sequential code goes on with the rest.
 pub fn init(ck: &mut Checker, found: &[StateRef], events: &mut dyn Events) -> usize {
+    with_par(ck, 0, |par, ck| par.init(ck, found, events))
+}
+
+/// `f` of the parallel search, taken out of the checker meanwhile; `none` without one.
+fn with_par<T>(ck: &mut Checker, none: T, f: impl FnOnce(&mut Par, &mut Checker) -> T) -> T {
     match ck.par.take() {
         Some(mut par) => {
-            let done = par.init(ck, found, events);
+            let r = f(&mut par, ck);
             ck.par = Some(par);
-            done
+            r
         }
-        None => 0,
+        None => none,
     }
 }
 
@@ -1893,46 +1956,28 @@ pub fn may_enumerate(ck: &Checker) -> Option<bool> {
 /// main thread found. True when they have, for every state; false when nothing was done and the
 /// sequential code has to enumerate them (something stopped a worker, or there are no workers).
 pub fn init_enum(ck: &mut Checker, events: &mut dyn Events) -> bool {
-    match ck.par.take() {
-        Some(mut par) => {
-            let done = par.init_enum(ck, events);
-            ck.par = Some(par);
-            done
-        }
-        None => false,
-    }
+    with_par(ck, false, |par, ck| par.init_enum(ck, events))
 }
 
 /// Called at the first state of every level. True when the level (or its beginning, up to a state the
 /// sequential search has to look at) was searched by the workers; `ck.head` has moved accordingly.
 pub fn level(ck: &mut Checker, events: &mut dyn Events) -> bool {
-    let mut par = match ck.par.take() {
-        Some(p) => p,
-        None => {
-            ck.level_end = usize::MAX;
-            return false;
-        }
-    };
-    let r = par.level(ck, events);
-    if par.off {
+    let r = with_par(ck, None, |par, ck| Some(par.level(ck, events)));
+    if ck.par.as_ref().is_none_or(|p| p.off) {
         ck.level_end = usize::MAX;
     }
-    ck.par = Some(par);
-    r
+    r.unwrap_or(false)
 }
 
 /// Rebuilds the states before `upto` that exist in serialized form only (for a periodic liveness check).
 pub fn materialize_upto(ck: &mut Checker, upto: usize) {
-    if let Some(mut par) = ck.par.take() {
-        par.materialize_upto(ck, upto);
-        ck.par = Some(par);
-    }
+    with_par(ck, (), |par, ck| par.materialize_upto(ck, upto))
 }
 
 /// Called when the search is over: the workers leave, and the states are rebuilt when the caller will
 /// read them all (`-dump`, liveness).
 pub fn finish(ck: &mut Checker) {
-    if let Some(mut par) = ck.par.take() {
+    with_par(ck, (), |par, ck| {
         if std::env::var_os("EVERYSTATE_PAR_DEBUG").is_some() {
             // Linux: CPU time of this thread and of all threads, in ms (the workers are still alive)
             let cpu = |path: &std::path::Path| std::fs::read_to_string(path).ok().and_then(|t| t.split_whitespace().next().and_then(|x| x.parse::<f64>().ok())).unwrap_or(0.0) / 1e6;
@@ -1955,8 +2000,7 @@ pub fn finish(ck: &mut Checker) {
             par.store = vec![];
             par.rows = RowMemo::default();
         }
-        ck.par = Some(par);
-    }
+    })
 }
 
 impl Par {
@@ -2217,10 +2261,9 @@ impl Par {
         }
         let chunk = self.chunk(n);
         let eng = self.engine.as_mut().unwrap();
-        std::mem::swap(&mut ck.fps, Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared"));
-        let (chunks, stop) = eng.run(true, frontier.clone(), 1, chunk);
-        let eng = self.engine.as_mut().unwrap();
-        std::mem::swap(&mut ck.fps, Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared"));
+        eng.swap_fps(&mut ck.fps);
+        let (chunks, stop) = eng.run(true, frontier.clone(), 1, chunk, None, None);
+        eng.swap_fps(&mut ck.fps);
         let t2 = ck.ev.host.borrow().now_ms();
         self.times.1 += t2 - t1;
         self.init_merge(ck, events, &frontier, chunks, stop, t2)
@@ -2277,17 +2320,8 @@ impl Par {
         let n = frontier.len();
         let p = stop.min(n);
         let mut found = Batch::new(ck.states.len());
-        let mut pos = 0;
-        let mut event: Option<Event> = None;
-        for c in chunks {
-            if c.start + c.done == p && c.event.is_some() {
-                event = c.event;
-            }
-            if c.start >= p {
-                continue;
-            }
-            assert_eq!(c.start, pos, "parallel search: a part of the initial states is missing");
-            let upto = c.done.min(p - c.start);
+        let (upto, event) = ChunkOut::upto(chunks.iter(), 0, p);
+        for (c, upto) in chunks.iter().zip(upto) {
             let mut ei = 0;
             for k in 0..upto {
                 ck.generated += 1;
@@ -2310,9 +2344,7 @@ impl Par {
                     found.offs.push(found.bytes.len());
                 }
             }
-            pos += upto;
         }
-        assert_eq!(pos, p, "parallel search: a part of the initial states is missing");
         self.stats.1 += p as u64;
         self.times.2 += ck.ev.host.borrow().now_ms() - t2;
         if found.len() > 0 {
@@ -2348,38 +2380,19 @@ impl Par {
     fn level_ids(&mut self, ck: &mut Checker, events: &mut dyn Events, frontier: Arc<Batch>, lvl: u32, chunk: usize, t1: f64) -> bool {
         let (a, n) = (frontier.base, frontier.len());
         let eng = self.engine.as_mut().unwrap();
-        std::mem::swap(&mut ck.fps, Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared"));
+        eng.swap_fps(&mut ck.fps);
         // (room for a few new fingerprints per state, those of states outside the constraints among
         // them; more than that only makes candidates)
         let firsts = Firsts::new((4 * n).next_power_of_two().max(1 << 12));
-        let (chunks, stop) = eng.run_with(false, frontier, lvl, chunk, Some(firsts), Some(self.dict.clone()));
+        let (chunks, stop) = eng.run(false, frontier, lvl, chunk, Some(firsts), Some(self.dict.clone()));
         let t2 = ck.ev.host.borrow().now_ms();
         self.times.1 += t2 - t1;
         // the level ends at the first state a worker stopped at
         let p = stop.min(n);
-        let mut event: Option<Event> = None;
-        let mut upto = Vec::with_capacity(chunks.len());
-        let mut states = Vec::with_capacity(chunks.len());
-        let mut cands = 0;
-        let mut pos = 0;
-        for c in &chunks {
-            if c.start + c.done == p && c.event.is_some() {
-                event = c.event.as_ref().map(|e| match e {
-                    Event::Check => Event::Check,
-                    Event::Fallback(w) => Event::Fallback(w.clone()),
-                });
-            }
-            let u = if c.start >= p { 0 } else { c.done.min(p - c.start) };
-            if u > 0 {
-                assert_eq!(c.start, pos, "parallel search: a part of the level is missing");
-                pos += u;
-            }
-            let e = c.src[..u].iter().map(|x| x.1 as usize).sum::<usize>();
-            cands += e;
-            states.push(u);
-            upto.push(e);
-        }
-        assert_eq!(pos, p, "parallel search: a part of the level is missing");
+        let (states, event) = ChunkOut::upto(chunks.iter(), 0, p);
+        // (per chunk, its entries that count)
+        let upto: Vec<usize> = chunks.iter().zip(&states).map(|(c, &u)| c.src[..u].iter().map(|x| x.1 as usize).sum()).collect();
+        let cands = upto.iter().sum();
         eng.make_room(cands);
         let wins = (0..CLAIM_GROUPS).map(|_| Default::default()).collect();
         let claim = Arc::new(Claim { chunks, upto, fps: eng.fps.clone(), next: AtomicUsize::new(0), wins });
@@ -2398,7 +2411,7 @@ impl Par {
             }
         }
         drop(shared);
-        std::mem::swap(&mut ck.fps, Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared"));
+        eng.swap_fps(&mut ck.fps);
         // the new states, numbered in the order of the level
         let nv = ck.model.vars.len();
         let mut found = Batch::numbered(ck.states.len(), nv);
@@ -2409,6 +2422,9 @@ impl Par {
         nums.reserve(news * nv);
         for (ci, c) in chunks.iter().enumerate() {
             debug_assert!(c.bytes.is_empty(), "a numbered level has no encodings");
+            if found.found_by.last().is_none_or(|r| r.1 != c.by) {
+                found.found_by.push((nums.len() / nv.max(1), c.by));
+            }
             let mut ei = 0;
             for k in 0..states[ci] {
                 let sid = a + c.start + k;
@@ -2487,9 +2503,8 @@ impl Par {
         // is merged early only when it and every chunk before it are whole; the rest waits for the end
         // of the level, when it is known where the workers stopped. So does the rest of the level once
         // the set has no room left without growing, which it can do only when nobody reads it.
-        let fps_now = Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared");
-        std::mem::swap(&mut ck.fps, fps_now);
-        let job = eng.start_job(false, frontier, lvl, chunk);
+        eng.swap_fps(&mut ck.fps);
+        let job = eng.start_job(false, frontier, lvl, chunk, None, None);
         let record = ck.opts.record_graph;
         if ck.rows {
             // the states of the levels before this one are all expanded: they become rows while the
@@ -2534,33 +2549,24 @@ impl Par {
         }
         let stop = job.stop.load(Ordering::Relaxed);
         drop(job);
-        let eng = self.engine.as_mut().unwrap();
-        let fps_now = Arc::get_mut(&mut eng.fps).expect("parallel search: the fingerprint set is still shared");
-        std::mem::swap(&mut ck.fps, fps_now);
+        self.engine.as_mut().unwrap().swap_fps(&mut ck.fps);
 
         let t2 = ck.ev.host.borrow().now_ms();
         self.times.1 += t2 - t1;
         self.times.2 += merge_ms;
         // merge, in state order, everything before the first state a worker stopped at
         let p = stop.min(n);
-        let mut event: Option<Event> = None;
-        for (_, mut c) in pending {
-            if c.start + c.done == p && c.event.is_some() {
-                event = c.event.take();
-            }
-            if c.start >= p {
+        let (upto, event) = ChunkOut::upto(pending.values(), pos, p);
+        for (c, upto) in pending.values().zip(upto) {
+            if upto == 0 {
                 continue;
             }
-            assert_eq!(c.start, pos, "parallel search: a part of the level is missing");
-            let upto = c.done.min(p - c.start);
             if !checked {
-                merge_chunk_seq(ck, &self.de, &c, upto, a, lvl, record, &mut found);
-            } else if self.merge_checked(ck, events, &c, upto, a, lvl, record, &mut found) {
+                merge_chunk_seq(ck, &self.de, c, upto, a, lvl, record, &mut found);
+            } else if self.merge_checked(ck, events, c, upto, a, lvl, record, &mut found) {
                 return true;
             }
-            pos += upto;
         }
-        assert_eq!(pos, p, "parallel search: a part of the level is missing");
         debug_assert!(NO_PARENT as usize > ck.states.len());
         ck.head = a + p;
         ck.cur_level = lvl;

@@ -1924,3 +1924,28 @@ test('a state outside the constraints that a level meets twice is reported where
   }
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// A level that one state's successors make is found by one worker, which takes its chunks first in the
+// next level while the others take them from the end (`par::Job::take`): chunks are expanded out of order.
+// The violation four levels on is reported with one worker's counts (TLC's, in test/regress/expected.json)
+// and trace, however small the units of work.
+test('a level found by one worker: the counts and trace of one worker', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const { cases } = await import('./regress/cases.mjs');
+  const expected = JSON.parse(fs.readFileSync(path.join(here, 'regress/expected.json'), 'utf8'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-uneven-'));
+  fs.copyFileSync(path.join(here, 'regress/Uneven.tla'), path.join(dir, 'Uneven.tla'));
+  const trace = (out: string) => out.slice(out.indexOf('Error:'), out.indexOf(' states generated'));
+  for (const c of (cases as { name: string; file?: string; cfg: string }[]).filter(c => c.file === 'Uneven.tla')) {
+    fs.writeFileSync(path.join(dir, 'Uneven.cfg'), c.cfg);
+    const one = spawnSync(bin, ['-workers', '1', 'Uneven.tla'], { cwd: dir, encoding: 'utf8' });
+    for (const chunk of ['1', '1', '3', '3', '0']) {
+      const env = chunk === '0' ? { EVERYSTATE_PAR_MIN: '1' } : { EVERYSTATE_PAR_MIN: '1', EVERYSTATE_PAR_CHUNK: chunk };
+      const r = spawnSync(bin, ['-workers', '4', 'Uneven.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+      const g = /^(\d+) states generated, (\d+) distinct/m.exec(r.stdout);
+      assert.deepEqual({ exit: r.status, generated: g ? +g[1] : null, distinct: g ? +g[2] : null }, expected[c.name], `${c.name}, units of ${chunk}`);
+      assert.equal(trace(r.stdout), trace(one.stdout), `${c.name}, units of ${chunk}`);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

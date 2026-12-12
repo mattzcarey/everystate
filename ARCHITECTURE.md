@@ -824,6 +824,18 @@ before is not encoded again (MCLamportMutex with `maxClock = 4`: 52K encodings w
 number and neither decodes nor interns them (39K decodings where there were 61K). Four workers,
 every level parallel: 9% fewer instructions on that model, 3% on Queue.
 
+So a worker takes first the chunks of a numbered level whose states it found (`Job::mine`, from the
+runs of `Batch::found_by`; a level the main thread found is cut into one stretch per worker), and
+one that has none of its own left takes the others' from the end of the level (`Job::take`). Taken in
+turn, a chunk came back to the worker that found its states about one time in four with four
+workers, and any other worker decodes and interns its values again. Which worker expands a chunk decides
+nothing: `Firsts`, `Claim` and the merge go by position, and every chunk before the first state a
+worker stopped at is expanded by someone. PaxosCommit (1,321,761 states) with four
+workers: 11% less CPU time (34.4 s to 30.6 s) and 6% to 7% less memory (843 MB to 778-789 MB); 10.6% fewer
+instructions with four resource managers and one ballot. A level that one state's successors make
+(found by one worker) is shared as evenly as before: each worker spent the same time on levels
+within 4%.
+
 What a worker on ids keeps (`Nums::end_level`). Every worker interns the values of the states it
 expands and of the successors it finds in its own table, and `Dict` has the encoding of each for the
 threads to exchange. Most of the large values are those of a variable that changes with every level
