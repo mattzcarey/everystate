@@ -5218,5 +5218,100 @@
   "exit": 75,
   "generated": 3,
   "distinct": 2
+ },
+ "member-read-set-then-tuple": {
+  "exit": 75,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-read-set-then-record": {
+  "exit": 75,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-read-set-then-function": {
+  "exit": 75,
+  "generated": 15,
+  "distinct": 11
+ },
+ "member-read-bag-then-set": {
+  "exit": 255,
+  "generated": 13,
+  "distinct": 10
+ },
+ "member-read-bag-then-set-without": {
+  "exit": 255,
+  "generated": 6,
+  "distinct": 6
+ },
+ "member-read-bag-then-tuple": {
+  "exit": 0,
+  "generated": 8,
+  "distinct": 7
+ },
+ "member-record-same-kinds": {
+  "exit": 0,
+  "generated": 12,
+  "distinct": 9
+ },
+ "member-record-element-of-another-kind": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "member-record-element-of-another-kind-later": {
+  "exit": 75,
+  "generated": 4,
+  "distinct": 4
+ },
+ "member-record-key-of-another-kind": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "member-record-key-of-another-kind-first": {
+  "exit": 75,
+  "generated": 5,
+  "distinct": 5
+ },
+ "member-record-typed-elements": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "member-record-typed-elements-later": {
+  "exit": 75,
+  "generated": 4,
+  "distinct": 4
+ },
+ "member-record-typed-key": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "member-record-tuple-element": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "member-record-number-element": {
+  "exit": 75,
+  "generated": 3,
+  "distinct": 3
+ },
+ "member-record-field-not-scalar": {
+  "exit": 75,
+  "generated": 5,
+  "distinct": 5
+ },
+ "member-record-field-tuples": {
+  "exit": 75,
+  "generated": 5,
+  "distinct": 5
+ },
+ "member-record-model-value-or-number": {
+  "exit": 0,
+  "generated": 17,
+  "distinct": 9
  }
 }

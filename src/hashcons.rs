@@ -28,6 +28,7 @@
 //! id, its word and its shape stay, and the node is built again from the value the worker can get
 //! elsewhere (`set_source`) when someone asks for the value or interns an equal one.
 use crate::codec::FxBuild;
+use crate::intern::{model_type, StrId};
 use crate::value::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -89,13 +90,21 @@ struct Table {
     source: Option<Box<dyn FnMut(u32) -> Value>>,
     /// how many nodes were built again (`revive`)
     revived: u64,
+    /// the kinds of the values of the first record of scalars interned with given field names, two
+    /// bits a field (`regular`)
+    kinds: HashMap<Box<[StrId]>, u64, FxBuild>,
 }
+/// The bit of a packed `Shape` that marks a regular node (`Table::regular`).
+const REGULAR: u32 = 8;
+/// The most elements a regular set has: scanning 128 costs less than a binary search comparing
+/// records, scanning 400 about as much.
+const REGULAR_SET: usize = 128;
 
 impl Table {
     fn new() -> Table {
         let epoch = (NEXT_EPOCH.fetch_add(1, Ordering::Relaxed) as u64) << 32;
         EPOCH.with(|e| e.set(epoch));
-        Table { epoch, vals: vec![Value::Undef], words: vec![0], shapes: vec![0], slots: vec![0; 1 << 12], mask: (1 << 12) - 1, kept: 0, gone: Default::default(), source: None, revived: 0 }
+        Table { epoch, vals: vec![Value::Undef], words: vec![0], shapes: vec![0], slots: vec![0; 1 << 12], mask: (1 << 12) - 1, kept: 0, gone: Default::default(), source: None, revived: 0, kinds: Default::default() }
     }
 
     #[inline]
@@ -185,13 +194,52 @@ impl Table {
         let id = self.vals.len();
         assert!(id < IMMEDIATE as usize, "more than 2^30 distinct values");
         self.slots[slot] = id as u32;
-        self.shapes.push(Shape::of(&node).pack());
+        let regular = self.regular(&node);
+        self.shapes.push(Shape::of(&node).pack() | if regular { REGULAR } else { 0 });
         self.vals.push(node);
         self.words.push(w);
         if self.vals.len() * 2 > self.slots.len() {
             self.grow();
         }
         id
+    }
+
+    /// Whether a new node is *regular*: a record whose values are numbers, strings, Booleans or untyped
+    /// model values, of the kinds the first such record with its field names had, or an explicit set
+    /// of at most `REGULAR_SET` regular records. Two regular records are compared without an error
+    /// (`record_cmp`: by their names, and under the same names value by value, each pair of one kind),
+    /// so the search of a regular set for a regular record (`bsearch`) answers, and finds it exactly
+    /// when the set has its node (`in_regular`).
+    fn regular(&mut self, node: &Value) -> bool {
+        match node {
+            Value::Record(r) if r.vals.len() <= 32 => {
+                let mut kinds = 0u64;
+                for x in &r.vals {
+                    kinds = kinds << 2
+                        | match x {
+                            Value::Int(_) => 0,
+                            Value::Str(_) => 1,
+                            Value::Bool(_) => 2,
+                            Value::Model(m) if model_type(*m).is_none() => 3,
+                            _ => return false,
+                        };
+                }
+                match self.kinds.get(&r.names[..]) {
+                    Some(k) => *k == kinds,
+                    None => {
+                        self.kinds.insert(r.names[..].into(), kinds);
+                        true
+                    }
+                }
+            }
+            Value::Set(s) => match &s.k {
+                // (a longer one is not: `in_regular` scans every element, where the binary search
+                // compares a few, and this pass over them would cost every set that is built)
+                SetK::Enum(es) if es.len() <= REGULAR_SET => es.iter().all(|x| matches!(x, Value::Record(r) if self.shapes[r.canon.get() as u32 as usize] & REGULAR != 0)),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// A node equal to `v` whose children are canonical (`v` itself when they already are).
@@ -490,6 +538,32 @@ pub fn word(id: Id) -> u64 {
         return value_word(&immediate_value(id)).expect("a scalar has a word");
     }
     TABLE.with(|t| t.borrow().words[id as usize])
+}
+
+/// Whether the record with id `e` is an element of the set with id `set`, where both are regular
+/// (`Table::regular`): the answer of `SetV::contains`, which cannot fail there, by looking for the
+/// record's node among the set's elements. None for any other pair, and for a node that was let go.
+pub fn in_regular(set: Id, e: Id) -> Option<bool> {
+    if set >= IMMEDIATE || e >= IMMEDIATE {
+        return None;
+    }
+    TABLE.with(|t| {
+        let t = t.borrow();
+        if t.shapes[set as usize] & t.shapes[e as usize] & REGULAR == 0 {
+            return None;
+        }
+        match (&t.vals[set as usize], &t.vals[e as usize]) {
+            (Value::Set(s), Value::Record(r)) => match &s.k {
+                SetK::Enum(es) => {
+                    let found = es.iter().any(|x| matches!(x, Value::Record(y) if Rc::ptr_eq(y, r)));
+                    debug_assert_eq!(s.contains(&t.vals[e as usize]).ok(), Some(found));
+                    Some(found)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    })
 }
 
 /// What kind of value a node is, as the word deltas of `stepcache::delta_word` need to know it.

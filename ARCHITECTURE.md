@@ -242,6 +242,14 @@ parts are interned costs one hash of their words (the fingerprint's, computed on
   (`par::Dict`, see "Parallel search").
 - A node lives as long as the check, so one that interning builds (around the canonical forms of its
   parts) is allocated at its length, with no room to grow.
+- A node is marked *regular* when it is interned (a bit beside its shape; `Table::regular`): a record
+  whose values are numbers, strings, Booleans or untyped model values, of the kinds the first such
+  record with its field names had (`Table::kinds`), or an explicit set of at most 128 regular records
+  (`REGULAR_SET`: a longer one is searched faster by comparing records than by its scan). Two regular
+  records compare without an error (by their names, and under the same names value by value, each
+  pair of one kind), so a regular set has a regular record exactly when it has its node
+  (`in_regular`, for the step cache). A record that differs in kind from the first with its names is
+  not regular, nor is a set that has one: there the search is TLC's, which may refuse.
 - The exception is a worker of the parallel search on ids, which keeps no states: it lets go of the
   node of a value of a variable that it has not met for a level, when nothing but the table holds it
   (`hashcons::release`, `par::Nums::end_level`; see "Parallel search"). The id stays what it was, with
@@ -567,6 +575,16 @@ with their words precomputed (`Put::Delta`, `IdOp`). A hit compares ids. Applyin
 parent's value is remembered per (parent id, list of changes) (`Applied`), as are the word of the result
 (`Words`) and what a location holds in a value (`Located`). `B (+) C` with `C` a bag of at most 64
 copies is recorded as one change per copy, so the bag variable is not read whole.
+
+A unit that asks whether messages are in the set of those sent (`[type |-> "Commit"] \in msgs`,
+PaxosCommit's `Decide` with two dozen of them) has a location per message, and the set is another
+value in nearly every state, so `Located` knows few of the answers and the rest are computed: in a
+PaxosCommit with one resource manager and three ballots, 1.4 million searches of a sorted set by
+comparing records, 16% of the instructions. Where the set and the record are *regular*
+(`hashcons::Table::regular`: records of scalars, of the same kinds under the same field names, so that
+no comparison among them can fail) the answer is whether the set has the record's node, found by
+comparing pointers (`hashcons::in_regular`, 150 instructions instead of 690); any other pair is
+searched as before, so that a search TLC refuses is refused.
 
 The table is 4-way set-associative (64-byte buckets with the hashes inline; a full bucket gives up its
 oldest leaf, never a template, whose leaves depend on it) with a fixed budget (`EVERYSTATE_STEP_CACHE_MB`,
@@ -1343,6 +1361,8 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
 - **What the Bags operators say** (`stdlib.rs`) and what the step cache makes of them: `BagIn(x, var)` is
   recorded as a read of whether `x` is in the bag, which `stepcache::member_of` answers for a later state
   (a count above 0; a count that is not a number cannot be told, so the operator runs and refuses), and
+  with another id than a set gives for `x \in var` (`IN_BAG` / `OUT_BAG`, `IN` / `OUT`): each of the two
+  is an error on the other's kind of value, so an entry made on one never matches a state with the other;
   `B (+) SetToBag({e})` / `B (-) SetToBag({e})` as a change that `stdlib::bag_one` and `IdOp::Bag` apply
   to proper bags only.
 - **A new operator with an effect or an order-dependent result**: it must call `worker_impure` (and
@@ -1365,6 +1385,9 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   (`fn_tag`, `set_tag`, `entry_term`, `elem_term`) and what the step cache derives from them (`IdOp`,
   `key_shift`, `stepcache::delta_word`, `compile::delta_fingerprint`) must give the same word as the
   value computed whole; `EVERYSTATE_VERIFY_DELTAS=1` checks it during a run.
+- **How two records compare** (`value::record_cmp`, `scalar_cmp`, `model_cmp`) and which nodes are
+  regular (`hashcons::Table::regular`): a regular set is searched by identity, which is right only
+  while no comparison between two regular records can fail (`test/regress`, `member-record-...`).
 - **The value representation**: `codec.rs` serialises every variant (`T_*` tags); `stepcache::vsize` sizes
   them; `checker::permute` maps model values through them.
 - **The order of a set's elements**: `SetV::walk` must give what `SetV::elems` gives, in the same

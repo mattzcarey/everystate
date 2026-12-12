@@ -1153,4 +1153,42 @@ Inv == x = 2`) },
     expression: ['y + z', "\\/ I!Zero /\\ y' = 1 /\\ z' = z\n        \\/ ~I!Zero /\\ z < 2 /\\ z' = z + 1 /\\ y' = y\n        \\/ I!Zero"],
   }).map(([n, [e, next]]) => ({ name: 'quick-test-substituted-' + n, cfg: INV, also: ['QuickInner.tla'],
     tla: m('QuickOuter', 'Naturals', `VARIABLES y, z\nI == INSTANCE QuickInner WITH v <- ${e}\nInit == y = 0 /\\ z = 0\nNext == ${next}\nInv == z <= 2`) })),
+  // The step cache keys a unit on whether a value is in a variable (`c \in var`, `BagIn(c, var)`): what
+  // was noted while the variable held a set says nothing once it holds a tuple, a record or a function,
+  // where `\in` is an error, nor does what was noted of a bag once it holds a set, which BagIn refuses
+  // (a tuple of counts is a bag)
+  ...Object.entries({
+    'set-then-tuple': ['Naturals', '<< {}, {1}, {3}, {}, {1}, <<1>> >>', '2 \\in o'],
+    'set-then-record': ['Naturals', '<< {}, {1}, {3}, {}, {1}, [a |-> 1] >>', '2 \\in o'],
+    'set-then-function': ['Naturals', '<< {2}, {1}, {2}, {}, {2}, [i \\in {2, 3} |-> 1] >>', '2 \\in o'],
+    'bag-then-set': ['Naturals, Bags', '<< SetToBag({1}), SetToBag({2}), SetToBag({1}), SetToBag({2}), SetToBag({1}), {2} >>', 'BagIn(2, o)'],
+    'bag-then-set-without': ['Naturals, Bags', '<< SetToBag({1}), SetToBag({3}), SetToBag({1}), SetToBag({3}), SetToBag({1}), {3} >>', 'BagIn(2, o)'],
+    'bag-then-tuple': ['Naturals, Bags', '<< SetToBag({1}), SetToBag({3}), SetToBag({1}), SetToBag({3}), SetToBag({1}), <<1, 1>> >>', 'BagIn(2, o)'],
+  }).map(([n, [ext, vals, guard]]) => ({ name: 'member-read-' + n, cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n',
+    tla: m('MemberRead', ext, `VARIABLES o, x, h\nVals == ${vals}\nInit == o = Vals[1] /\\ x = 1 /\\ h = 0
+Next == \\/ x < 6 /\\ x' = x + 1 /\\ o' = Vals[x + 1] /\\ h' = h\n        \\/ ${guard} /\\ h' = 1 /\\ UNCHANGED <<o, x>>`) })),
+  // A record looked for in a set of records by the step cache (`hashcons::in_regular`: by its node,
+  // where no comparison of the record with an element can fail): sets and records for which TLC's
+  // search fails, by a field of another kind under the same names (in an element, in the record
+  // looked for), typed model values of two types, an element that is no record, a field that is no
+  // scalar (two tuples of which only the record looked for has a string where the other has a number);
+  // and records with a model value where another has a number, which TLC compares
+  ...Object.entries({
+    'same-kinds': ['[t |-> "p", n |-> 1], [t |-> "q"], [t |-> "p", n |-> 3], [t |-> "q", m |-> a], [t |-> "p", n |-> 2], [t |-> "r", m |-> b]', '[t |-> "p", n |-> 2]', '[t |-> "q", m |-> b]'],
+    'element-of-another-kind': ['[k |-> 1, t |-> "a"], [q |-> 1], [k |-> 5, t |-> 7]', '[k |-> 1, t |-> 3]', '[q |-> 2]'],
+    'element-of-another-kind-later': ['[q |-> 1], [k |-> 1, t |-> "a"], [k |-> 5, t |-> 7]', '[k |-> 5, t |-> "b"]', '[q |-> 2]'],
+    'key-of-another-kind': ['[t |-> "p", n |-> 1], [t |-> "q"], [t |-> "p", n |-> 3], [t |-> "p", n |-> 2]', '[t |-> "q"]', '[t |-> 1, n |-> 2]'],
+    'key-of-another-kind-first': ['[t |-> "q"], [t |-> "p", n |-> 1], [t |-> "p", n |-> 3], [t |-> "p", n |-> 2]', '[t |-> 1, n |-> 2]', '[t |-> "q"]'],
+    'typed-elements': ['[k |-> 1, m |-> a_1], [q |-> 1], [k |-> 2, m |-> b_1]', '[k |-> 1, m |-> b_1]', '[q |-> 2]'],
+    'typed-elements-later': ['[q |-> 1], [k |-> 2, m |-> b_1], [k |-> 1, m |-> a_1]', '[k |-> 2, m |-> a_1]', '[q |-> 2]'],
+    'typed-key': ['[t |-> "p", m |-> a_1], [t |-> "q"], [t |-> "r"], [t |-> "s", m |-> a]', '[t |-> "q"]', '[t |-> "p", m |-> b_1]'],
+    'tuple-element': ['[t |-> "p", n |-> 1], [t |-> "q"], <<1, 2>>, [t |-> "p", n |-> 2]', '[t |-> "p", n |-> 2]', '[t |-> "q"]'],
+    'number-element': ['[t |-> "p", n |-> 1], [t |-> "q"], 7, [t |-> "p", n |-> 2]', '[t |-> "p", n |-> 2]', '[t |-> "q"]'],
+    'field-not-scalar': ['[t |-> "p", n |-> <<1>>], [t |-> "q"], [t |-> "p", n |-> <<2>>], [t |-> "p", n |-> 2]', '[t |-> "p", n |-> <<2>>]', '[t |-> "q"]'],
+    'field-tuples': ['[t |-> "q"], [t |-> "p", n |-> <<1, 1>>], [t |-> "p", n |-> <<2, "a">>]', '[t |-> "p", n |-> <<1, "b">>]', '[t |-> "q"]'],
+    'model-value-or-number': ['[t |-> "p", m |-> a], [t |-> "q"], [t |-> "p", m |-> 1], [t |-> "p", m |-> b]', '[t |-> "p", m |-> b]', '[t |-> "q"]'],
+  }).map(([n, [vals, k1, k2]]) => ({ name: 'member-record-' + n, cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nCONSTANTS a = a b = b a_1 = a_1 b_1 = b_1\n',
+    tla: m('MemberRecord', 'Naturals, Sequences', `CONSTANTS a, b, a_1, b_1\nVARIABLES msgs, x, h\nVals == << ${vals} >>\nInit == msgs = {} /\\ x = 0 /\\ h = 0
+Next == \\/ x < Len(Vals) /\\ x' = x + 1 /\\ msgs' = msgs \\cup {Vals[x + 1]} /\\ h' = h
+        \\/ ${k1} \\in msgs /\\ h' = 1 /\\ UNCHANGED <<msgs, x>>\n        \\/ ${k2} \\in msgs /\\ h' = 2 /\\ UNCHANGED <<msgs, x>>`) })),
 ];

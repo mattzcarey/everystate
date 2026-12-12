@@ -76,10 +76,13 @@ pub enum LocKind {
     Member,
 }
 /// What `locate` finds when the key is not in the domain, and whether a value is a member: outside the
-/// range of ids.
+/// range of ids. A set and a bag answer with different ids: `c \in var` is an error where `var` is not a
+/// set and `BagIn(c, var)` where it is one, so what was read of the one says nothing about the other.
 pub const ABSENT: Id = u32::MAX;
 pub const IN: Id = u32::MAX - 1;
 pub const OUT: Id = u32::MAX - 2;
+pub const IN_BAG: Id = u32::MAX - 3;
+pub const OUT_BAG: Id = u32::MAX - 4;
 
 /// The new value of a variable a successor changes.
 pub enum Put {
@@ -279,7 +282,7 @@ pub type Applied = Memo<Id>;
 pub type Words = Memo<u64>;
 
 /// What is at (value id, key id, kind of location): the element of a function (or `ABSENT`), or whether
-/// a value is in a set or bag (`IN` / `OUT`). Finding it again costs a binary search with full
+/// a value is in a set (`IN` / `OUT`) or a bag (`IN_BAG` / `OUT_BAG`). Finding it again costs a binary search with full
 /// comparisons of the keys (records, for a bag of messages), while the same value and key recur in many
 /// states. With identities for keys (see `Applied`): ((value id << 32 | key id) + 1, kind) -> what is there.
 pub type Located = Memo<Id>;
@@ -453,7 +456,8 @@ impl Table {
         }
         self.locate_in(c, loc.kind, loc.key)
     }
-    /// What is at `key` (`Elem`: the element, or `ABSENT`; `Member`: `IN` or `OUT`) in the value `c`.
+    /// What is at `key` (`Elem`: the element, or `ABSENT`; `Member`: `IN` or `OUT` of a set, `IN_BAG` or
+    /// `OUT_BAG` of a bag) in the value `c`.
     #[inline(always)]
     pub fn locate_in(&self, c: Id, kind: LocKind, key: Id) -> Option<Id> {
         let k = (((c as u64) << 32) | key as u64) + 1;
@@ -659,6 +663,12 @@ fn exc_word(t: &Table, ids: hc::Local, f: Id, w: u64, path: &[(Id, u64)], wv: u6
 
 #[cold]
 fn locate_slow(c: Id, loc: LocId) -> Option<Id> {
+    // (a record in a set of records, the messages sent so far: found by its node, without a comparison)
+    if loc.kind == LocKind::Member {
+        if let Some(b) = hc::in_regular(c, loc.key) {
+            return Some(if b { IN } else { OUT });
+        }
+    }
     let (v, k) = (hc::value(c), hc::value(loc.key));
     match loc.kind {
         // (a key that cannot be compared with the domain's: not something an entry can say)
@@ -666,7 +676,12 @@ fn locate_slow(c: Id, loc: LocId) -> Option<Id> {
             Some(x) => hc::id(&x),
             None => Some(ABSENT),
         },
-        LocKind::Member => member_of(&v, &k).map(|b| if b { IN } else { OUT }),
+        LocKind::Member => member_of(&v, &k).map(|b| match (&v, b) {
+            (Value::Set(_), true) => IN,
+            (Value::Set(_), false) => OUT,
+            (_, true) => IN_BAG,
+            (_, false) => OUT_BAG,
+        }),
         LocKind::Whole => unreachable!(),
     }
 }
@@ -740,7 +755,8 @@ pub fn elem_at(f: &Value, k: &Value) -> Option<Value> {
 }
 /// Whether `e` is in the set `v`, or in the bag `v` as BagIn says it: a function in which `e` has a
 /// count above 0 (the read of `BagIn(e, var)` is of this kind, so the two must agree). None when that
-/// cannot be told, as for a count that is not a number, which BagIn refuses.
+/// cannot be told, as for a count that is not a number, which BagIn refuses. (Which of the two kinds
+/// `v` is belongs to the answer: `locate_slow`.)
 pub fn member_of(v: &Value, e: &Value) -> Option<bool> {
     match v {
         Value::Set(s) => s.contains(e).ok(),
