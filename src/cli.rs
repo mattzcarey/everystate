@@ -1249,6 +1249,10 @@ pub(crate) fn report(rep: &Reporter, model: &Model, res: &CheckResult, t0: f64) 
         "incomplete" => rep.msg(2109, 1, &format!("{}\n", res.message.as_deref().unwrap_or(""))),
         _ => {
             let m = res.message.as_deref().unwrap_or("unknown error");
+            if let (Some(cs), true) = (&res.call_stack, res.stack_first) {
+                // (CallStackTool.toString ends with an empty line of its own here)
+                rep.msg(2103, 1, &format!("The error occurred when TLC was evaluating the nested\nexpressions at the following positions:\n{}\n", cs));
+            }
             if let Some(code) = res.code {
                 rep.msg(code, 1, &rep.inner_message(m));
             } else {
@@ -1285,7 +1289,7 @@ pub(crate) fn report(rep: &Reporter, model: &Model, res: &CheckResult, t0: f64) 
         print_trace(rep, model, a);
         post(a);
     }
-    if let Some(cs) = &res.call_stack {
+    if let (Some(cs), false) = (&res.call_stack, res.stack_first) {
         rep.msg(2103, 1, &format!("The error occurred when TLC was evaluating the nested\nexpressions at the following positions:\n{}", cs));
     }
     unfingerprinted(rep, res);

@@ -41,6 +41,9 @@ pub struct CheckResult {
     pub also: Option<Box<CheckResult>>,
     /// TLC-style list of nested expression positions for evaluation errors
     pub call_stack: Option<String>,
+    /// `call_stack` comes before the error, as TLC prints it for a predicate of a temporal formula
+    /// (Worker.doNextCheckLiveness), and not after the behaviour
+    pub stack_first: bool,
     /// the reason TLC gives after "TLC was unable to fingerprint": its second pass met the error in a
     /// function value (`TlaError::in_fcn`)
     pub unfingerprinted: Option<String>,
@@ -683,6 +686,53 @@ impl IdStore {
     pub(crate) fn state(&self, i: usize) -> StateRef {
         StateData::new(self.values(self.row(i)))
     }
+    /// The values variable `k` has in the states before `n`, each once, but of the integers and
+    /// Booleans held in their ids (`hashcons::IMMEDIATE`) only one of each: enough for a `Shape`.
+    fn column(&self, k: usize, n: usize) -> Vec<Value> {
+        use crate::hashcons::NOT_INTERNED;
+        // (a bit by id: the ids of the values of the table are numbers from 0; an immediate id is
+        // 2^30 or more, which would make the bits 128 MB)
+        let (mut bits, mut other, mut imm) = (Vec::<u64>::new(), vec![], [None; 2]);
+        for &x in self.ids[..(n - self.base) * self.nv].iter().skip(k).step_by(self.nv) {
+            if x >= NOT_INTERNED {
+                other.push(self.opaque[(x - NOT_INTERNED) as usize].clone());
+                continue;
+            }
+            if crate::hashcons::is_immediate(x) {
+                imm[crate::hashcons::int_of(x).is_some() as usize].get_or_insert(x);
+                continue;
+            }
+            let w = x as usize / 64;
+            if w >= bits.len() {
+                bits.resize(w + 1, 0);
+            }
+            bits[w] |= 1 << (x % 64);
+        }
+        crate::hashcons::with_ids(|ids| {
+            other.extend(imm.iter().flatten().map(|&x| ids.value(x)));
+            for (w, &b) in bits.iter().enumerate() {
+                let mut b = b;
+                while b != 0 {
+                    other.push(ids.value((w * 64) as crate::hashcons::Id + b.trailing_zeros()));
+                    b &= b - 1;
+                }
+            }
+        });
+        other
+    }
+    /// Does comparing the values of `vars` in states `i` and `j` fail, in their order up to the first
+    /// that differs (as v' # v compares them)?
+    fn compare_fails(&self, i: usize, j: usize, vars: &[usize]) -> bool {
+        use crate::hashcons::NOT_INTERNED;
+        let (a, b) = (self.row(i), self.row(j));
+        for &k in vars {
+            if a[k] != b[k] {
+                let value = |x: crate::hashcons::Id| if x >= NOT_INTERNED { self.opaque[(x - NOT_INTERNED) as usize].clone() } else { crate::hashcons::with_ids(|ids| ids.value(x)) };
+                return crate::value::val_eq(&value(b[k]), &value(a[k])).is_err();
+            }
+        }
+        false
+    }
     /// Makes `st` state `i` (`StateData::refill_with`: for a state nothing else holds on to).
     fn refill(&self, i: usize, st: &StateData) {
         use crate::hashcons::NOT_INTERNED;
@@ -708,6 +758,10 @@ pub struct Steps {
     real: Option<IdStore>,
 }
 impl Steps {
+    /// How many states have begun their steps.
+    pub(crate) fn begun(&self) -> usize {
+        self.start.len()
+    }
     /// State `sid` is about to be expanded: the steps pushed from here on are its steps.
     #[inline]
     pub(crate) fn begin(&mut self, sid: usize) {
@@ -865,6 +919,10 @@ pub struct Checker<'a> {
     /// `LiveBits`): the graph is recorded there with their values, not in `steps`, and the states are
     /// released as in `lean`.
     pub(crate) bits: Option<Box<crate::liveness::LiveBits>>,
+    /// A check of temporal properties ended the search: how many states TLC had evaluated the
+    /// formulas in by then (all those expanded, `liveness::expanded`), or usize::MAX after a periodic
+    /// check, which has looked at all of them (`liveness::model_check` looks again otherwise).
+    pub(crate) live_ended: Option<usize>,
     /// what a periodic check found while the parallel search was merging a level
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) live_hit: Option<CheckResult>,
@@ -1058,6 +1116,7 @@ impl<'a> Checker<'a> {
             live_levels: false,
             bits: None,
             live_hit: None,
+            live_ended: None,
             #[cfg(not(target_arch = "wasm32"))]
             par: None,
         }
@@ -1085,10 +1144,28 @@ impl<'a> Checker<'a> {
         s.clone()
     }
 
+    /// `IdStore::column` for the recorded graph; None when its rows are not all kept.
+    pub(crate) fn column(&self, k: usize, n: usize) -> Option<Vec<Value>> {
+        if self.idmode || self.ext.is_some() || n > self.store.count() || self.store.base > 0 || self.store.nv == 0 {
+            return None;
+        }
+        Some(self.store.column(k, n))
+    }
+    /// `IdStore::compare_fails` for two states of the recorded graph; None when their rows are not kept.
+    pub(crate) fn compare_fails(&self, i: usize, j: usize, vars: &[usize]) -> Option<bool> {
+        if self.idmode || self.ext.is_some() || i.max(j) >= self.store.count() || i.min(j) < self.store.base {
+            return None;
+        }
+        Some(self.store.compare_fails(i, j, vars))
+    }
+    /// State `i` is a row of the recorded graph: `state_at` builds a new state for it.
+    pub(crate) fn is_row(&self, i: usize) -> bool {
+        !self.idmode && self.ext.is_none() && i < self.store.count()
+    }
     /// `state_at(i)` in `st`, a state that nothing but the evaluator still holds, when state `i` is kept as
     /// a row of the recorded graph: no state is allocated. False when it is not (`st` is as it was).
     pub(crate) fn state_into(&self, i: usize, st: &StateData) -> bool {
-        if self.idmode || self.ext.is_some() || i >= self.store.count() {
+        if !self.is_row(i) {
             return false;
         }
         self.store.refill(i, st);
@@ -1398,6 +1475,7 @@ impl<'a> Checker<'a> {
             finite: false,
             also: None,
             call_stack: None,
+            stack_first: false,
             unfingerprinted: None,
             code: None,
             exit: None,
@@ -1469,8 +1547,9 @@ impl<'a> Checker<'a> {
     /// it has expanded state `s` (Worker.doNextCheckLiveness) or found the initial state `s` (`init`),
     /// and stops there, with the states it has by then. Without `s` it is not known where.
     /// `again`: the states were not kept (`bits`). The states found again so far, and how many states
-    /// the steps of the states up to `s` lead to.
-    pub(crate) fn live_failed(&self, e: &Fail, init: bool, s: Option<usize>, mut again: Option<(&mut std::collections::HashMap<u32, StateRef>, usize)>) -> CheckResult {
+    /// the steps of the states up to `s` lead to. `stack`: the nested expressions of the evaluation
+    /// that failed, which TLC prints first where it has expanded a state (and only there says where).
+    pub(crate) fn live_failed(&self, e: &Fail, init: bool, s: Option<usize>, mut again: Option<(&mut std::collections::HashMap<u32, StateRef>, usize)>, stack: Option<String>) -> CheckResult {
         let Some(s) = s else {
             let mut r = self.error(self.describe_err(e, true), None);
             r.exit = Some(Self::first_exit(e));
@@ -1491,7 +1570,7 @@ impl<'a> Checker<'a> {
                 Ok(first) => first,
                 Err(e) => return rebuilt(e),
             };
-            let mut r = self.error(self.describe_err(e, true), Some(vec![TraceStep { state: first, action: None, id: -1 }]));
+            let mut r = self.error(self.describe_err(e, false), Some(vec![TraceStep { state: first, action: None, id: -1 }]));
             r.exit = Some(255);
             r.generated = self.init_generated;
             r.distinct = self.init_distinct;
@@ -1506,7 +1585,9 @@ impl<'a> Checker<'a> {
                 Err(e) => return rebuilt(e),
             }
         }
-        let mut r = self.error(self.describe_err(e, true), Some(trace));
+        let mut r = self.error(self.describe_err(e, false), Some(trace));
+        r.stack_first = stack.is_some();
+        r.call_stack = stack;
         if matches!(e, Fail::Tla(t) if t.kind == "module" || t.kind == "assert") {
             r.code = Some(if Self::first_exit(e) == 14 { 2132 } else { 1000 });
         }
@@ -2010,16 +2091,21 @@ impl<'a> Checker<'a> {
 
     /// Re-run a failing evaluation while recording the chain of nested expressions being evaluated.
     pub fn nested_expressions(&self, p: &Pred, s: &StateRef, t: Option<&StateRef>) -> String {
+        self.nested_at(p.e, &p.ctx, s, t, false)
+    }
+    /// `nested_expressions` of expression `e`, with `e` itself as the first position (`own`: TLC lists
+    /// the predicate of a temporal formula, not the invariant).
+    pub(crate) fn nested_at(&self, e: N, ctx: &C, s: &StateRef, t: Option<&StateRef>, own: bool) -> String {
         let ev = self.ev;
         ev.trace_stack.borrow_mut().clear();
         ev.set_tracing(true);
-        let _ = self.eval_pred(p, s, t);
+        let _ = self.eval_pred_at(e, ctx, s, t);
         ev.set_tracing(false);
         let stack = std::mem::take(&mut *ev.trace_stack.borrow_mut());
         let mut lines: Vec<String> = vec![];
         let mut last: Option<N> = None;
         for n in stack {
-            if std::ptr::eq(n, p.e) || last.map_or(false, |l| std::ptr::eq(l, n)) || n.loc[0] == 0 || matches!(n.e, E::Num(_) | E::Str(..)) {
+            if (!own && std::ptr::eq(n, e)) || last.map_or(false, |l| std::ptr::eq(l, n)) || n.loc[0] == 0 || matches!(n.e, E::Num(_) | E::Str(..)) {
                 continue;
             }
             last = Some(n);

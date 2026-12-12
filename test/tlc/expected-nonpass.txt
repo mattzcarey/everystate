@@ -10,7 +10,6 @@
 #
 KIND    EmptySetEqAssume.cfg
 COUNT   Github648.cfg
-KIND    InitialLivenessEvaluationError.cfg
 KIND    KSubsetAssume.cfg
 KIND    NormalizationAssume.cfg
 COUNT   RandomElement.cfg

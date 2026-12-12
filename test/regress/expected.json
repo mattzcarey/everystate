@@ -5403,5 +5403,30 @@
   "exit": 11,
   "generated": 3,
   "distinct": 3
+ },
+ "temporal-error-not-asked": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 4
+ },
+ "temporal-error-before-violation": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "temporal-error-before-deadlock": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 4
+ },
+ "temporal-error-before-safety-part": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 4
+ },
+ "temporal-error-initial-state": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
  }
 }

@@ -2132,7 +2132,7 @@ impl Par {
                 if ck.bits.is_none() {
                     self.materialize_upto(ck, sid);
                     // (the check also reads the states their steps lead to, as the one-thread search
-                    // has them: found by earlier merges or by this one; `Liveness::angle_steps`)
+                    // has them: found by earlier merges or by this one; `Liveness::as_searched`)
                     for i in sid..ck.states.len() {
                         if Rc::ptr_eq(&ck.states[i], &ck.empty) {
                             if let Some(s) = self.load(i, nvars).or_else(|| self.load_in(found, i, nvars)) {
