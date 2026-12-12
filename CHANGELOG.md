@@ -1,5 +1,13 @@
 # everystate
 
+## 0.4.11
+
+### Patch Changes
+
+- 95e5922: A predicate of a temporal property that cannot be evaluated in some state now stops the check as it stops TLC: with exit status 255, the behaviour up to the state TLC's search had reached, TLC's counts, and the nested expressions before the error where TLC prints them, also when the property would hold or be violated elsewhere, before a deadlock or an invariant found later, and when the check itself would never ask for that value (a condition of fairness, WF or SF, is still evaluated only where the check asks for it). Before, such a check could end with 0, 11, 12 or 13 instead.
+- 21261e7: Fairness over a next-state relation with many actions no longer takes quadratic time to set up when the actions differ by numbers, strings, Booleans or model values (such as `\E p \in Procs`): a spec whose `Next` splits into 20,000 actions with `WF_x(Next)` now starts its search after 0.08 s instead of 6 s, and one with 70,000 actions after 0.3 s instead of more than a minute. Actions told apart only by tuples, records, sets or functions are still compared one by one. Results are unchanged.
+- 6f392cd: The formal-verification skill now says that one client calling a workflow with guarded statuses is enough reason to model-check, and suggests the liveness property that every record reaches a final status.
+
 ## 0.4.10
 
 ### Patch Changes
