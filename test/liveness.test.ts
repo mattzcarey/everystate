@@ -464,3 +464,44 @@ test('Loaded: a periodic check during a parallel search does not change the stat
     assert.match(r.stdout, /^2497 states generated, 576 distinct states found, 0 states left on queue\.$/m);
   }
 });
+
+// Fairness of a next-state relation of 70,000 actions (Wide.tla, K = 17,500): the actions of WF and
+// SF are found among those of Next by their expression and the values bound (`ctx_key`), not by
+// comparing each with every action, which took 6 s with 20,000 actions and more than 200 s with
+// 70,000 before the initial states. The actions of the graph's edges take four bytes each there.
+// Java TLC 2026.11.06 gives the same exit statuses, counts and counterexamples.
+const WIDE: [string, string, number, string[]][] = [
+  ['Spec', 'Third', 13, ['A(17498)', 'A(17499)', 'Back to state 1: <A(17500)']],
+  ['Spec', 'Cycles', 13, ['A(17498)', 'A(17499)', 'A(17497)', 'Stuttering']],
+  ['Strong', 'Third', 0, []],
+  ['Strong', 'Never', 13, ['A(17498)', 'A(17499)', 'A(17497)', 'Stuttering']],
+];
+for (const [spec, prop, status, steps] of WIDE) {
+  test(`Wide ${spec} ${prop}: fairness over 70,000 actions`, () => {
+    const t = Date.now();
+    const r = check('Wide', `SPECIFICATION ${spec}\nCONSTANT K = 17500\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n`);
+    assert.ok(Date.now() - t < 30000, `took ${Date.now() - t} ms`);
+    assert.equal(r.status, status, r.stdout);
+    assert.match(r.stdout, /^5 states generated, 4 distinct states found, 0 states left on queue\.$/m);
+    let at = 0;
+    for (const s of steps) {
+      at = r.stdout.indexOf(s, at);
+      assert.ok(at >= 0, `${s} not in order in\n${r.stdout}`);
+    }
+  });
+}
+
+// The same with the actions told apart by a model value (WideProcs.tla, 17,500 processes): the key of
+// a context has the model value, so this does not compare every action with every other either (70 s
+// when it did). Java TLC 2026.11.06 gives the same counterexample.
+const PROCS = `{${Array.from({ length: 17500 }, (_, i) => `p${i + 1}`).join(', ')}}`;
+for (const prop of ['Never', 'Cycles']) {
+  test(`WideProcs ${prop}: fairness over 70,000 actions of model values`, () => {
+    const t = Date.now();
+    const r = check('WideProcs', `SPECIFICATION Spec\nCONSTANT Procs = ${PROCS}\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n`);
+    assert.ok(Date.now() - t < 30000, `took ${Date.now() - t} ms`);
+    assert.equal(r.status, 13, r.stdout);
+    assert.match(r.stdout, /^70001 states generated, 4 distinct states found, 0 states left on queue\.$/m);
+    assert.match(r.stdout, /State 4: <B\(p1\) line 8, col 12 to line 8, col 26 of module WideProcs>\nx = 3\n\nState 5: Stuttering/);
+  });
+}

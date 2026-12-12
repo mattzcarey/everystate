@@ -1274,10 +1274,12 @@ Where the values of the predicates come from is one of two things, decided befor
   with six conditions that is 13 times as many evaluations and more time than the search takes. But
   when `A` is a disjunction of actions of the next-state relation (`disjuncts` splits it as
   `Model::split` splits `Next`; an action is known again by its expression and the values its context
-  binds) and `v` is a tuple of variables, the search has computed both: `<<A>>_v` holds on a step
-  from `s` to `t` iff one of those actions gave `t` as a successor of `s` and a variable of `v`
-  differs, and its `ENABLED` in `s` iff there is such a step (`LiveBits::state_done`; only a step by
-  such an action is asked whether it changes `v`, `LivePlan::step_word`). The graph is
+  binds, looked up by a hash of both, `ctx_key`, so that a model of 70,000 actions takes 0.3 s and not
+  minutes before its initial states; numbers, strings, Booleans and model values go into the hash,
+  any other value does not) and `v` is a tuple of variables, the search has computed both: `<<A>>_v`
+  holds on a step from `s` to `t` iff one of those actions gave `t` as a successor of `s` and a
+  variable of `v` differs, and its `ENABLED` in `s` iff there is such a step (`LiveBits::state_done`;
+  only a step by such an action is asked whether it changes `v`, `LivePlan::step_word`). The graph is
   recorded there too, with these values, in the arrays the check works on, and not in
   `Checker::steps`; the states are released once expanded (`lean`). A value that does not fit in a
   truth value is left open: a predicate whose evaluation failed, a comparison of `v` with `v'` that
