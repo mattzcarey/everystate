@@ -1328,7 +1328,7 @@ fn write_dump(model: &Model, checker: &Checker, dump: &Dump, host: &HostRef) -> 
     let mut lines: Vec<String> = vec!["strict digraph DiskGraph {".into(), "nodesep=0.35;".into(), "subgraph cluster_graph {".into(), "color=\"white\";".into()];
     // ranks: level -> state ids in insertion order
     let mut ranks: Vec<(u32, Vec<usize>)> = vec![];
-    let mut rank = |i: usize, ranks: &mut Vec<(u32, Vec<usize>)>| {
+    let rank = |i: usize, ranks: &mut Vec<(u32, Vec<usize>)>| {
         let l = checker.level_of(i);
         match ranks.iter_mut().find(|r| r.0 == l) {
             Some(r) => {

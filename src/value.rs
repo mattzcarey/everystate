@@ -277,14 +277,6 @@ impl SetV {
             _ => None,
         }
     }
-    /// Is the set finite? An enumerable set is, and so is the set of k-subsets of a finite set, which
-    /// is kept as it is and never enumerated.
-    pub fn finite(&self) -> bool {
-        match &self.k {
-            SetK::KSubset(_, b) => self.enumerable() || b.finite(),
-            _ => self.enumerable(),
-        }
-    }
     pub fn enumerable(&self) -> bool {
         match &self.k {
             SetK::Enum(_) | SetK::Raw(_) | SetK::Interval(..) => true,

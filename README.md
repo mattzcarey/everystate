@@ -132,7 +132,8 @@ collected its instance, and the result does not depend on the calls before it. 2
 29-state specification in one process stay under 105 MB of resident memory in Node 22 (around 85 MB
 most of the time) and 71 MB in Bun (not measured in a Worker); the new instance costs about 10 ms
 per call in Node and 2 ms in Bun. The
-Rust crate is made for one check per process, as the command is: a check does not free what it
+Rust crate is the command: its library exports only what the binary calls (`run_cli`,
+`run_java_shim` and three helpers), and it is made for one check per process: a check does not free what it
 parsed, and the next check in the same process would inherit its string table, whose order decides
 what `CHOOSE` picks (ARCHITECTURE.md, "One check per process").
 

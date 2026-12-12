@@ -319,6 +319,7 @@ impl Table {
 
     /// Lets go of the node of `id` when the table is the only one to hold it; `name` is what `source`
     /// knows the value by. Whoever has the id still gets the value (`revive`).
+    #[cfg(not(target_arch = "wasm32"))]
     fn release(&mut self, id: Id, name: u32) -> bool {
         let alone = self.source.is_some() && self.alone(id);
         if alone {
@@ -329,6 +330,7 @@ impl Table {
     }
 
     /// Whether `id` has a composite node that only the table holds.
+    #[cfg(not(target_arch = "wasm32"))]
     fn alone(&self, id: Id) -> bool {
         match self.vals.get(id as usize) {
             Some(Value::Tuple(t)) => Rc::strong_count(t) == 1,
@@ -511,22 +513,26 @@ pub fn value(id: Id) -> Value {
 /// Lets go of the node of the value with id `id` if nothing but the table holds it: the id stays, and
 /// the node is built again from `source(name)` when it is asked for (`set_source`). For a thread
 /// that may not meet the value again and can get it elsewhere (a worker of the parallel search).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn release(id: Id, name: u32) -> bool {
     id < IMMEDIATE && TABLE.with(|t| t.borrow_mut().release(id, name))
 }
 
 /// How many nodes this thread's table has built again after it let them go (`release`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn revived() -> u64 {
     TABLE.with(|t| t.borrow().revived)
 }
 
 /// Whether the value with id `id` has a node that nothing but the table holds (see `release`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn alone(id: Id) -> bool {
     id < IMMEDIATE && TABLE.with(|t| t.borrow().alone(id))
 }
 
 /// Where this thread's table gets the values it let go of (`release`): `source(name)` is a value
 /// equal to the one released under `name`, and must not use the table.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_source(source: Box<dyn FnMut(u32) -> Value>) {
     TABLE.with(|t| t.borrow_mut().source = Some(source));
 }
@@ -613,14 +619,6 @@ impl Shape {
         Shape { kind, len: x >> 4, bag: x & 4 != 0 }
     }
 }
-/// The shape of the value with id `id` (an immediate one is a scalar).
-#[inline]
-pub fn shape(id: Id) -> Shape {
-    if id >= IMMEDIATE {
-        return Shape { kind: ShapeKind::Other, len: 0, bag: false };
-    }
-    TABLE.with(|t| Shape::unpack(t.borrow().shapes[id as usize]))
-}
 
 /// This thread's table, reached without a thread-local lookup per access: for loops that ask for many
 /// words and shapes (a thread-local access is a call on macOS). Valid on the thread that made it.
@@ -673,19 +671,14 @@ pub fn is_immediate(id: Id) -> bool {
     (IMMEDIATE..NOT_INTERNED).contains(&id)
 }
 
-/// Read access to the values and words by id, for loops over many ids (`with_ids`).
+/// Read access to the values by id, for loops over many ids (`with_ids`).
 pub struct Ids<'a> {
     vals: &'a [Value],
-    words: &'a [u64],
 }
 impl Ids<'_> {
     #[inline]
     pub fn value(&self, id: Id) -> Value {
         if id >= IMMEDIATE { immediate_value(id) } else { self.vals[id as usize].clone() }
-    }
-    #[inline]
-    pub fn word(&self, id: Id) -> u64 {
-        if id >= IMMEDIATE { value_word(&immediate_value(id)).expect("a scalar has a word") } else { self.words[id as usize] }
     }
 }
 
@@ -715,7 +708,7 @@ pub fn with_ids<T>(f: impl FnOnce(&Ids) -> T) -> T {
             t.borrow_mut().revive_all();
         }
         let t = t.borrow();
-        f(&Ids { vals: &t.vals, words: &t.words })
+        f(&Ids { vals: &t.vals })
     })
 }
 
@@ -747,29 +740,13 @@ pub fn tag(v: &Value) -> u64 {
     }
 }
 
-/// Some(whether a and b are equal) when identity decides it: two equal scalars, one shared node, or two
-/// canonical values of the same table and epoch. None when only a full comparison can tell.
-#[inline]
-pub fn ident(a: &Value, b: &Value) -> Option<bool> {
-    if ident_child(a, b) {
-        return Some(true);
-    }
-    let (ta, tb) = (tag(a), tag(b));
-    if ta != 0 && tb != 0 && ta >> 32 == tb >> 32 {
-        return Some(false);
-    }
-    match (a, b) {
-        (Value::Int(_), Value::Int(_)) | (Value::Bool(_), Value::Bool(_)) | (Value::Str(_), Value::Str(_)) => Some(false),
-        _ => None,
-    }
-}
-
 /// Empties this thread's table and moves to a new epoch.
 pub fn reset() {
     TABLE.with(|t| *t.borrow_mut() = Table::new());
 }
 
 /// Number of values interned on this thread since the last `reset` (scalars included).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn len() -> usize {
     TABLE.with(|t| t.borrow().vals.len() - 1)
 }
@@ -785,6 +762,22 @@ pub fn kept() -> usize {
 mod tests {
     use super::*;
     use crate::intern::str_id;
+
+    /// Some(whether a and b are equal) when identity decides it: two equal scalars, one shared node, or two
+    /// canonical values of the same table and epoch. None when only a full comparison can tell.
+    fn ident(a: &Value, b: &Value) -> Option<bool> {
+        if ident_child(a, b) {
+            return Some(true);
+        }
+        let (ta, tb) = (tag(a), tag(b));
+        if ta != 0 && tb != 0 && ta >> 32 == tb >> 32 {
+            return Some(false);
+        }
+        match (a, b) {
+            (Value::Int(_), Value::Int(_)) | (Value::Bool(_), Value::Bool(_)) | (Value::Str(_), Value::Str(_)) => Some(false),
+            _ => None,
+        }
+    }
 
     fn tup(e: Vec<Value>) -> Value {
         Value::Tuple(TupleV::rc(e))

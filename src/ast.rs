@@ -111,7 +111,6 @@ pub struct DefNode {
 pub struct InstSubst {
     pub name: Name,
     pub e: N,
-    pub arity: usize,
 }
 
 pub struct InstNode {

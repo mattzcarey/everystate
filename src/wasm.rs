@@ -2,13 +2,19 @@
 //! instantiates the module once per check, hands over the module sources and the config, and reads
 //! back one JSON result. Imports: `env.es_print(ptr, len)`, `env.es_now() -> f64` and, for a check with
 //! a state store, `env.es_sql(query, query_len, args, args_len)`.
-use crate::checker::{CheckOptions, NoEvents};
+use crate::checker::{CheckOptions, Events};
 use crate::cli::{exit_of, result_json, setup_error_json};
 use crate::host::Host;
 use crate::intern::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+// A check here reports only its result.
+struct NoEvents;
+impl Events for NoEvents {}
+struct NoSimEvents;
+impl crate::simulate::SimEvents for NoSimEvents {}
 
 #[link(wasm_import_module = "env")]
 extern "C" {
@@ -190,7 +196,7 @@ pub unsafe extern "C" fn es_pcal(src: *mut u8, src_len: usize, opts: *mut u8, op
     let (output, messages) = crate::pcal::trans::translate_text(&source, &options);
     let mut json = String::from("{\"output\":");
     match &output {
-        Some(t) => json_string(t, &mut json),
+        Some(t) => crate::conform::json_str(t, &mut json),
         None => json.push_str("null"),
     }
     json.push_str(",\"messages\":[");
@@ -198,29 +204,13 @@ pub unsafe extern "C" fn es_pcal(src: *mut u8, src_len: usize, opts: *mut u8, op
         if i > 0 {
             json.push(',');
         }
-        json_string(m, &mut json);
+        crate::conform::json_str(m, &mut json);
     }
     json.push_str("]}");
     RESULT.with(|r| {
         *r.borrow_mut() = json.into_bytes();
         r.borrow().as_ptr()
     })
-}
-
-fn json_string(s: &str, o: &mut String) {
-    o.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            '\n' => o.push_str("\\n"),
-            '\r' => o.push_str("\\r"),
-            '\t' => o.push_str("\\t"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
-            c => o.push(c),
-        }
-    }
-    o.push('"');
 }
 
 #[no_mangle]
@@ -259,7 +249,7 @@ fn run(root: &str, cfg_text: &str, deadlock: bool, sim: Option<crate::simulate::
     };
     if let Some(mut opts) = sim {
         opts.check_deadlock = deadlock && model.check_deadlock;
-        let out = crate::simulate::simulate(&model, &opts, &mut crate::simulate::NoSimEvents);
+        let out = crate::simulate::simulate(&model, &opts, &mut NoSimEvents);
         out.postconditions(&model);
         return with_exit(crate::simulate::sim_json(&model, &out, &opts, true), exit_of(&out.result));
     }

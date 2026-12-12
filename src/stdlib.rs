@@ -94,7 +94,7 @@ impl MB {
             };
         }
         let params: Vec<Param> = (0..arity).map(|i| Param { name: name(&format!("p{}", i)), arity: if bi.ops & (1 << i) != 0 { 1 } else { 0 } }).collect();
-        let def = Def::new(name(n), params, None, self.name, false, [0; 4]);
+        let def = Def::new(name(n), params, None, self.name, [0; 4]);
         def.builtin.set(Some(leak(bi)));
         let def = leak(def);
         self.info.syms.set(def.name, Sym::Def(def));

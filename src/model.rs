@@ -769,7 +769,7 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
                 }
                 None => {
                     let params = (0..args.len()).map(|i| Param { name: name(&format!("p{}", i)), arity: 0 }).collect();
-                    let def = Def::new(d.name, params, None, d.module, false, [0; 4]);
+                    let def = Def::new(d.name, params, None, d.module, [0; 4]);
                     let bi: &'static Builtin = leak(Builtin { f: BFn::Table(RefCell::new(vec![]), d.name), ops: 0, lazy: false, raw: false, arith: 0 });
                     def.builtin.set(Some(bi));
                     d.subst.set(Some(leak(def)));
@@ -801,7 +801,7 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
                     *d.value.borrow_mut() = c.value.clone();
                 }
                 Sym::Def(d) => {
-                    let o = Def::new(d.name, vec![], None, d.module, false, d.loc);
+                    let o = Def::new(d.name, vec![], None, d.module, d.loc);
                     o.builtin.set(Some(leak(Builtin { f: BFn::Const(c.value.clone().unwrap()), ops: 0, lazy: false, raw: false, arith: 0 })));
                     d.over.set(Some(leak(o)));
                 }

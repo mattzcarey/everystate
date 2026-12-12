@@ -98,7 +98,8 @@ impl Json {
     }
 }
 
-fn json_str(s: &str, o: &mut String) {
+/// `s` as a JSON string (the WebAssembly results write theirs with it too).
+pub(crate) fn json_str(s: &str, o: &mut String) {
     o.push('"');
     for c in s.chars() {
         match c {
@@ -311,17 +312,6 @@ impl<'a> JsonParser<'a> {
         }
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
-}
-
-/// Parses one complete JSON document.
-pub fn parse_json(text: &str) -> Result<Json, JsonError> {
-    let mut p = JsonParser::new(text, 1);
-    let v = p.value(0)?;
-    p.ws();
-    if p.pos < p.b.len() {
-        return p.fail("unexpected text after the JSON value");
-    }
-    Ok(v)
 }
 
 /// Splits a trace into its entries with the line each starts on. A document whose first character is

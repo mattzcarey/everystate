@@ -1908,7 +1908,6 @@ fn set_one(s: &Rc<SetV>, e: &Value, add: bool) -> Option<Value> {
 enum Found {
     Slot(usize),
     Const(Value),
-    ByName(Rc<CE>, Option<usize>),
     /// a LET definition: its scope node and the head of its group
     Let(Rc<Sc>, Rc<Sc>),
     Arg(Rc<Sc>),

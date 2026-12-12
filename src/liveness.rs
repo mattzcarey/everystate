@@ -81,10 +81,7 @@ fn eval_atom(c: &Checker, a: &Atom, s: &StateRef, t: Option<&StateRef>) -> R<boo
     let prime = || {
         let ev = c.ev;
         ev.set_state(s, t);
-        ev.init_mode.set(false);
-        ev.prime_depth.set(0);
-        ev.call_depth.set(0);
-        ev.n_assigned.set(0);
+        ev.reset_top();
     };
     match &a.kind {
         AtomKind::Expr(e) => c.eval_pred_at(e, &a.ctx, s, t),
@@ -3607,10 +3604,7 @@ pub(crate) fn eval_alias(model: &Model, res: &CheckResult, recs: &Rc<Vec<Value>>
     let level = ev.stats.level.replace(i as i64 + 1);
     let at = ev.trace_at.replace(TraceAt::Upto(recs.clone(), upto));
     ev.set_state(&t.state, Some(nxt));
-    ev.init_mode.set(false);
-    ev.prime_depth.set(0);
-    ev.call_depth.set(0);
-    ev.n_assigned.set(0);
+    ev.reset_top();
     let r = ev.eval(p.e, &p.ctx);
     ev.trace_at.replace(at);
     ev.stats.level.set(level);

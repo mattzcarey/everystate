@@ -3,35 +3,43 @@
 //!
 //! One check per process: a check frees neither what it parsed nor the string table, whose order the
 //! next check in the same process would inherit (ARCHITECTURE.md, "One check per process").
-pub mod ast;
-pub mod bundled;
-pub mod cfg;
-pub mod checker;
-pub mod codec;
-pub mod cli;
-pub mod community;
-pub mod compile;
-pub mod conform;
-pub mod eval;
-pub mod hashcons;
-pub mod host;
-pub mod intern;
-pub mod lexer;
-pub mod liveness;
-pub mod model;
-pub mod modules;
+mod ast;
+mod bundled;
+mod cfg;
+mod checker;
+mod codec;
+mod cli;
+mod community;
+mod compile;
+mod conform;
+mod eval;
+mod hashcons;
+mod host;
+mod intern;
+mod lexer;
+mod liveness;
+mod model;
+mod modules;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod par;
-pub mod parser;
-pub mod pcal;
-pub mod pprint;
-pub mod simulate;
-pub mod stdlib;
-pub mod stepcache;
+mod par;
+mod parser;
+mod pcal;
+mod pprint;
+mod simulate;
+mod stdlib;
+mod stepcache;
 mod stepmemo;
-pub mod store;
-pub mod tlcstrings;
-pub mod tshash;
-pub mod value;
+mod store;
+mod tlcstrings;
+mod tshash;
+mod value;
 #[cfg(target_arch = "wasm32")]
-pub mod wasm;
+mod wasm;
+
+// The command (main.rs) is the only user of the library; the WebAssembly build exports its own entry
+// points (wasm.rs). Private modules let the compiler report what nothing uses.
+pub use cli::{run_cli, run_java_shim};
+pub use eval::set_stack_limit;
+#[cfg(not(target_arch = "wasm32"))]
+pub use host::NativeHost;
+pub use pprint::ppr_width;

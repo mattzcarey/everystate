@@ -118,8 +118,6 @@ pub trait SimEvents {
     fn init_done(&mut self, _usable: u64) {}
     fn progress(&mut self, _stats: &SimStats) {}
 }
-pub struct NoSimEvents;
-impl SimEvents for NoSimEvents {}
 
 pub struct SimOutcome {
     pub result: CheckResult,
@@ -281,10 +279,7 @@ impl<'a, 'o> Sim<'a, 'o> {
         let nxt = StateData::blank(n);
         let nxt = &nxt;
         ev.set_state(s, Some(nxt));
-        ev.init_mode.set(false);
-        ev.prime_depth.set(0);
-        ev.call_depth.set(0);
-        ev.n_assigned.set(0);
+        ev.reset_top();
         ev.deferred.take();
         ev.enumerate(a.e, &a.ctx, &mut || {
             if (0..n).any(|k| nxt.is_undef(k)) {
@@ -415,10 +410,7 @@ impl<'a, 'o> Sim<'a, 'o> {
         let nxt = StateData::blank(n);
         let nxt = &nxt;
         ev.set_state(s, Some(nxt));
-        ev.init_mode.set(false);
-        ev.prime_depth.set(0);
-        ev.call_depth.set(0);
-        ev.n_assigned.set(0);
+        ev.reset_top();
         ev.deferred.take();
         ev.gen.set(true);
         ev.gen_found.set(false);
@@ -526,10 +518,7 @@ impl<'a, 'o> Sim<'a, 'o> {
                         ev.set_state(&s, Some(&t));
                     }
                     ev.stats.level.set(if on_state { lvl + 1 } else { lvl });
-                    ev.init_mode.set(false);
-                    ev.prime_depth.set(0);
-                    ev.call_depth.set(0);
-                    ev.n_assigned.set(0);
+                    ev.reset_top();
                     if let Err(e) = ev.unthunk(&d) {
                         return Err(self.outcome(self.error(self.ck.describe_err(&e, true), Some(self.compress(trace, Some((&t, index))))), false, true));
                     }

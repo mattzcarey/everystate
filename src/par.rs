@@ -775,7 +775,7 @@ fn worker_main(factory: Arc<dyn Fn() -> R<Model> + Send + Sync>, flags: Flags, r
                     let live_mark = (out.live.len(), out.aux.len(), out.slive.len());
                     let firsts = job.firsts.as_ref().map(|f| (f, i as u64));
                     let numbers = job.dict.as_deref().map(|d| (d, if lazy { xs } else { None }));
-                    let mut event = if job.init { expand_init(&ck, &s, &mut local, &mut out) } else { expand(&ck, &s, sb, job.lvl, fps, &mut local, firsts, numbers, &mut de, &mut out, &mut succs, &mut acts, flags, &mut scratch) };
+                    let mut event = if job.init { expand_init(&ck, &s, &mut local, &mut out) } else { expand(&ck, &s, sb, job.lvl, fps, &mut local, firsts, numbers, &mut out, &mut succs, &mut acts, flags, &mut scratch) };
                     if let (Some(dict), None) = (&job.dict, &event) {
                         // (candidates found as values: their encodings to numbers)
                         number_encodings(dict, &mut out, mark, nvars);
@@ -830,8 +830,7 @@ fn worker_main(factory: Arc<dyn Fn() -> R<Model> + Send + Sync>, flags: Flags, r
 /// Expands one state as the sequential loop does (same evaluations in the same order, same TLCGet("level")),
 /// without its bookkeeping. Some(..) when the state has to go to the sequential search instead.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
-fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &mut FpSet, firsts: Option<(&Firsts, u64)>, numbers: Option<(&Dict, Option<&[u32]>)>, de: &mut De, out: &mut ChunkOut, succs: &mut Vec<StateRef>, acts: &mut Vec<u32>, flags: Flags, scratch: &mut Scratch) -> Option<Event> {
+fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &mut FpSet, firsts: Option<(&Firsts, u64)>, numbers: Option<(&Dict, Option<&[u32]>)>, out: &mut ChunkOut, succs: &mut Vec<StateRef>, acts: &mut Vec<u32>, flags: Flags, scratch: &mut Scratch) -> Option<Event> {
     let m = ck.model;
     let ev = ck.ev;
     let level = &ev.stats.level;
@@ -845,7 +844,7 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
         // constraints is never in the set: `in_model`.)
         let nv = ck.model.vars.len();
         if !scratch.cur.is_empty() {
-            return expand_ids(ck, s, sb, lvl, fps, local, firsts, numbers, de, out, flags, scratch);
+            return expand_ids(ck, s, sb, lvl, fps, local, firsts, numbers, out, flags, scratch);
         }
         scratch.rows.clear();
         if ck.successors_flat(s, &mut scratch.rows, acts).is_err() {
@@ -1015,8 +1014,7 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
 /// rows of ids, and a candidate is encoded from the parent's encoding and the values of the ids that
 /// differ.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
-fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &mut FpSet, firsts: Option<(&Firsts, u64)>, numbers: Option<(&Dict, Option<&[u32]>)>, de: &mut De, out: &mut ChunkOut, flags: Flags, scratch: &mut Scratch) -> Option<Event> {
+fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &mut FpSet, firsts: Option<(&Firsts, u64)>, numbers: Option<(&Dict, Option<&[u32]>)>, out: &mut ChunkOut, flags: Flags, scratch: &mut Scratch) -> Option<Event> {
     use crate::hashcons::NOT_INTERNED;
     let m = ck.model;
     let ev = ck.ev;
@@ -1036,7 +1034,7 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
     let full = Cell::new(!lazy);
     let fill = || {
         if !full.replace(true) {
-            s.refill(|v| v.extend(ids_now.iter().map(|&x| crate::hashcons::value(x))));
+            s.refill_with(|v| v.extend(ids_now.iter().map(|&x| crate::hashcons::value(x))));
         }
     };
     // (an action property looks at every step, also one to a known state: no successor is dropped)
@@ -1227,7 +1225,6 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
             }
         }
     }
-    let _ = de;
     level.set(lvl as i64);
     if n == 0 && flags.check_deadlock {
         return Some(Event::Check);

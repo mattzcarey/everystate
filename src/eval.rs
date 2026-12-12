@@ -23,7 +23,7 @@ const PAIR: u64 = 1 << 63;
 /// Interior mutability is confined to `get`/`set`, which never hand out references.
 pub struct StateData {
     /// a number no other state of this thread has had (what the evaluator keys its per-state caches on);
-    /// `refill` gives the state a new one
+    /// `refill_with` gives the state a new one
     id: Cell<u64>,
     vals: UnsafeCell<Vec<Value>>,
 }
@@ -43,11 +43,13 @@ impl StateData {
     pub fn id(&self) -> u64 {
         self.id.get()
     }
-    /// `refill` with the values of `row`, in the vector the state already has. Under the same condition.
+    /// `refill_with` the values of `row`.
     pub fn refill_from(&self, row: &[Value]) {
         self.refill_with(|v| v.extend_from_slice(row));
     }
-    /// `refill` in the vector the state already has, which `fill` gets empty. Under the same condition.
+    /// Makes this another state: the values `fill` puts in (all of them) in the vector the state already
+    /// has, which `fill` gets empty, under a new number. Only for a state nothing else holds on to but
+    /// the evaluator (whose state it may be).
     pub fn refill_with(&self, fill: impl FnOnce(&mut Vec<Value>)) {
         // SAFETY: single-threaded; the vector is taken out, so nothing is borrowed while its old values
         // are dropped and the new ones put in.
@@ -55,21 +57,6 @@ impl StateData {
         v.clear();
         fill(&mut v);
         unsafe { *self.vals.get() = v };
-        self.id.set(next_state_id());
-    }
-    /// Makes this another state: the values `fill` puts in (all of them), under a new number. Only for a
-    /// state nothing else holds on to but the evaluator (whose state it may be).
-    pub fn refill(&self, fill: impl FnOnce(&mut Vec<Value>)) {
-        let old;
-        {
-            // SAFETY: single-threaded; the vector is not borrowed elsewhere while this runs, and the old
-            // values are dropped after the borrow ends.
-            let v = unsafe { &mut *self.vals.get() };
-            let mut nv = Vec::with_capacity(v.len());
-            fill(&mut nv);
-            old = std::mem::replace(v, nv);
-        }
-        drop(old);
         self.id.set(next_state_id());
     }
     pub fn blank(n: usize) -> StateRef {
@@ -942,6 +929,16 @@ impl Evaluator {
             }
             ok => ok,
         }
+    }
+
+    /// Ready to evaluate from the top in a complete state: not enumerating initial states, under no
+    /// prime, in no call, nothing assigned yet.
+    #[inline]
+    pub fn reset_top(&self) {
+        self.init_mode.set(false);
+        self.prime_depth.set(0);
+        self.call_depth.set(0);
+        self.n_assigned.set(0);
     }
 
     pub fn set_state(&self, cur: &StateRef, nxt: Option<&StateRef>) {

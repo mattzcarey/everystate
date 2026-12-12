@@ -252,6 +252,7 @@ pub(crate) fn fatal(e: &str) -> ! {
     panic!("the state store failed: {}", e)
 }
 
+#[cfg(any(feature = "sqlite", target_arch = "wasm32"))]
 pub mod sql {
     //! The SQL providers: one table and three statements for every SQLite, restricted to what a
     //! Cloudflare Durable Object's SQLite storage accepts (a plain table, `INTEGER PRIMARY KEY`, `BLOB`,

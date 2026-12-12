@@ -31,9 +31,6 @@ impl<T: Clone> V<T> {
     pub fn try_get(&self, i: usize) -> Option<T> {
         self.0.borrow().get(i).cloned()
     }
-    pub fn last(&self) -> Option<T> {
-        self.0.borrow().last().cloned()
-    }
     pub fn push(&self, x: T) {
         self.0.borrow_mut().push(x)
     }
@@ -45,9 +42,6 @@ impl<T: Clone> V<T> {
     }
     pub fn set(&self, i: usize, x: T) {
         self.0.borrow_mut()[i] = x
-    }
-    pub fn clear(&self) {
-        self.0.borrow_mut().clear()
     }
     pub fn to_vec(&self) -> Vec<T> {
         self.0.borrow().clone()
@@ -230,15 +224,6 @@ impl Node {
         } else {
             format!("line {}, column {} of macro called at line {}, column {}", self.line.get(), self.col.get(), self.macro_line.get(), self.macro_col.get())
         }
-    }
-    /// `PVarDecl.toVarDecl()`
-    pub fn to_var_decl(&self) -> Ast {
-        let r = Node::new(K::VarDecl);
-        r.set_name(&self.name());
-        r.set_e(self.e());
-        r.has_origin.set(self.has_origin.get());
-        r.is_eq.set(true);
-        r
     }
 }
 

@@ -1,6 +1,6 @@
 //! everystate command-line binary. `everystate ...` is the model checker; `everystate-java ...` (the
 //! same binary under that name, or `everystate java ...`) stands in for `java -cp tla2tools.jar tlc2.TLC ...`.
-use everystate::host::NativeHost;
+use everystate::NativeHost;
 use std::alloc::{GlobalAlloc, Layout};
 use std::rc::Rc;
 
@@ -62,7 +62,7 @@ fn main() {
         let width: i64 = argv.get(1).and_then(|w| w.parse().ok()).unwrap_or(80);
         let mut input = String::new();
         let _ = std::io::stdin().read_to_string(&mut input);
-        let _ = std::io::stdout().write_all(everystate::pprint::ppr_width(&input, width).as_bytes());
+        let _ = std::io::stdout().write_all(everystate::ppr_width(&input, width).as_bytes());
         return;
     }
     // Evaluating deeply recursive TLA+ definitions needs far more stack than the main thread has.
@@ -70,9 +70,9 @@ fn main() {
     let child = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
-            everystate::eval::set_stack_limit(STACK - (64 << 20));
+            everystate::set_stack_limit(STACK - (64 << 20));
             let host = Rc::new(NativeHost);
-            let code = if java { everystate::cli::run_java_shim(&argv, host) } else { everystate::cli::run_cli(&argv, host, &[]) };
+            let code = if java { everystate::run_java_shim(&argv, host) } else { everystate::run_cli(&argv, host, &[]) };
             use std::io::Write;
             let _ = std::io::stdout().flush();
             // skip destructors: the state store is torn down by the OS

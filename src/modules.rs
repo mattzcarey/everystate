@@ -50,7 +50,6 @@ pub struct Def {
     pub params: Vec<Param>,
     pub body: Cell<Option<N>>,
     pub module: Name,
-    pub local: bool,
     pub loc: Loc,
     /// The left-hand side of the definition: for an operator of an INSTANCE, that of the instance
     /// (the statement, when it has no name). TLC's coverage report names an action by it.
@@ -65,13 +64,12 @@ pub struct Def {
     pub enabled_only: RefCell<Vec<Option<bool>>>,
 }
 impl Def {
-    pub fn new(name: Name, params: Vec<Param>, body: Option<N>, module: Name, local: bool, loc: Loc) -> Def {
+    pub fn new(name: Name, params: Vec<Param>, body: Option<N>, module: Name, loc: Loc) -> Def {
         Def {
             name,
             params,
             body: Cell::new(body),
             module,
-            local,
             loc,
             head: loc,
             builtin: Cell::new(None),
@@ -143,7 +141,6 @@ impl OrdMap {
 
 pub struct Assume {
     pub e: N,
-    pub name: Option<Name>,
     pub module: Name,
     /// AXIOM: parsed and resolved like ASSUME, but TLC does not evaluate it (SpecProcessor.assumptionIsAxiom).
     pub axiom: bool,
@@ -460,7 +457,7 @@ impl Loader {
                     // SANY makes the operator when it reads RECURSIVE, never LOCAL, and the definition
                     // only fills it in: a LOCAL on the definition is ignored
                     let local = dn.local && !recursive.contains(&dn.name);
-                    let mut def = Def::new(dn.name, dn.params.clone(), Some(&dn.body), me, local, dn.loc);
+                    let mut def = Def::new(dn.name, dn.params.clone(), Some(&dn.body), me, dn.loc);
                     def.head = dn.head;
                     let def = leak(def);
                     add(&mut info, outer, me, dn.name, Sym::Def(def), local, dn.loc)?;
@@ -487,7 +484,7 @@ impl Loader {
                             Some(e) => e,
                             None => leak(Node::new(u.loc, E::App { name: d.name, args: vec![], sel: None, r: Cell::new(Res::None) })),
                         };
-                        substs.push(InstSubst { name: d.name, e, arity: d.arity });
+                        substs.push(InstSubst { name: d.name, e });
                     }
                     let substs = Rc::new(substs);
                     let prefix = u.name;
@@ -515,7 +512,7 @@ impl Loader {
                         }
                         let mut params = u.params.clone();
                         params.extend(sd.params.iter().cloned());
-                        let mut def = Def::new(dname, params, None, me, u.local, sd.loc);
+                        let mut def = Def::new(dname, params, None, me, sd.loc);
                         def.head = u.head;
                         def.inst = Some(Inst { orig: sd, loc: u.loc, substs: substs.clone(), nparams: u.params.len(), env_cache: RefCell::new(None) });
                         let def = leak(def);
@@ -524,9 +521,9 @@ impl Loader {
                     resolve_later.push((u, substs));
                 }
                 Unit::Assume { name: nm, e, loc, axiom } => {
-                    info.assumes.push(leak(Assume { e, name: *nm, module: me, axiom: *axiom }));
+                    info.assumes.push(leak(Assume { e, module: me, axiom: *axiom }));
                     if let Some(nm) = nm {
-                        let def = leak(Def::new(*nm, vec![], Some(e), me, false, *loc));
+                        let def = leak(Def::new(*nm, vec![], Some(e), me, *loc));
                         add(&mut info, outer, me, *nm, Sym::Def(def), false, *loc)?;
                         info.usable.entry(*nm).or_insert((loc[2], loc[3]));
                     }
@@ -534,7 +531,7 @@ impl Loader {
                 Unit::Theorem { name: nm, e, loc } => {
                     if let Some(nm) = nm {
                         if !matches!(e.e, E::AssumeProve) {
-                            let def = leak(Def::new(*nm, vec![], Some(e), me, false, *loc));
+                            let def = leak(Def::new(*nm, vec![], Some(e), me, *loc));
                             add(&mut info, outer, me, *nm, Sym::Def(def), false, *loc)?;
                             info.usable.entry(*nm).or_insert((loc[2], loc[3]));
                             info.own_defs.push(def);
@@ -815,7 +812,7 @@ impl Loader {
                                         Some(x) => &x.1,
                                         None => leak(Node::new(d.loc, E::App { name: c.name, args: vec![], sel: None, r: Cell::new(Res::None) })),
                                     };
-                                    substs.push(InstSubst { name: c.name, arity: c.arity, e });
+                                    substs.push(InstSubst { name: c.name, e });
                                 }
                                 let substs = Rc::new(substs);
                                 let mut idefs: Vec<&'static Def> = vec![];
@@ -824,7 +821,7 @@ impl Loader {
                                     if let Sym::Def(sd) = sym {
                                         let mut params = d.params.clone();
                                         params.extend(sd.params.iter().cloned());
-                                        let mut def = Def::new(name(&format!("{}!{}", prefix, nm)), params, None, m.name.unwrap(), true, sd.loc);
+                                        let mut def = Def::new(name(&format!("{}!{}", prefix, nm)), params, None, m.name.unwrap(), sd.loc);
                                         def.head = d.head;
                                         def.inst = Some(Inst { orig: sd, loc: d.loc, substs: substs.clone(), nparams: d.params.len(), env_cache: RefCell::new(None) });
                                         idefs.push(leak(def));
@@ -991,7 +988,7 @@ fn find_label(at: (N, usize), x: Name, lets: &mut Vec<&'static [LetDef]>) -> Opt
 fn sub_def(full: Name, d: &'static Def, parts: &'static [Sel], exact: bool) -> Result<&'static Def, String> {
     if let Some(inst) = &d.inst {
         let o = sub_def(full, inst.orig, parts, exact)?;
-        let mut def = Def::new(full, [&d.params[..inst.nparams], &o.params[..]].concat(), None, d.module, true, d.loc);
+        let mut def = Def::new(full, [&d.params[..inst.nparams], &o.params[..]].concat(), None, d.module, d.loc);
         def.head = d.head;
         def.inst = Some(Inst { orig: o, loc: inst.loc, substs: inst.substs.clone(), nparams: inst.nparams, env_cache: RefCell::new(None) });
         return Ok(leak(def));
@@ -1152,7 +1149,7 @@ fn sub_def(full: Name, d: &'static Def, parts: &'static [Sel], exact: bool) -> R
         e = leak(Node::new(e.loc, E::Let { defs, body: e }));
         e.module.set(module);
     }
-    Ok(leak(Def::new(full, params, Some(e), d.module, true, d.loc)))
+    Ok(leak(Def::new(full, params, Some(e), d.module, d.loc)))
 }
 
 // ---- expression levels: 0 constant, 1 state, 2 action, 3 temporal ----
@@ -1412,7 +1409,7 @@ fn mentions(n: N, names: &HashSet<Name>) -> bool {
 
 /// Calls `f` on every direct child expression of `n` (including LET definitions and instance substitutions).
 pub fn for_children(n: N, f: &mut dyn FnMut(N)) {
-    let mut bounds = |bs: &'static [Bound], f: &mut dyn FnMut(N)| {
+    let bounds = |bs: &'static [Bound], f: &mut dyn FnMut(N)| {
         for b in bs {
             if let Some(s) = &b.set {
                 f(s);

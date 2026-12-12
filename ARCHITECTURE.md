@@ -56,7 +56,7 @@ The engine is written for a process that runs one check and ends. Three things r
   evaluator are leaked (`modules::leak`, `Box::leak`), so that everything can hold `&'static` references
   to them. Values hold them too (a lazy function, an operator passed as an argument and a filtered set
   keep their expression and context), and so do `Model`, `Checker` and the traces of a `CheckResult`,
-  which the public functions return. There is therefore no point at which the engine could free them by
+  which the engine's entry points return. There is therefore no point at which the engine could free them by
   itself: it would need the caller's promise that nothing of an earlier check is used again. A worker
   thread leaves its model and checker behind as well (`par.rs`, `forget`). A check of
   `skills/formal-verification/example/Charge.tla` leaves 60 kB, a check of 340,000 states with four
@@ -82,7 +82,7 @@ the string table and the settings as well as for the memory.
 | file | owns |
 |---|---|
 | `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). |
-| `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. |
+| `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. The modules are private, so the compiler reports code nothing uses; the crate exports only what `main.rs` calls. Code only the parallel search uses is left out of the wasm32 build (`cfg`), and code only `wasm.rs` uses out of the native one, so `cargo check` is clean on both and with `--features sqlite`. |
 | `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. The graph merged on one variable (`projected_graph`), which `-dump projected:VAR` writes and the `graph` option of the JavaScript API returns. Every option has an arm of its own in `run_cli`; one of TLC's that would change the result and is not implemented goes to `ignored`, which is a warning line, or the member `warnings` of the `-json` result (`Reporter::json`, which prints every such result). |
 | `src/host.rs` | The `Host` trait (files, environment, processes, printing, clock), `NullHost` and `NativeHost`. |
 | `src/lexer.rs` | Tokens for one source file, as SANY reads them: after a backslash the longest word SANY knows (`\inS` is `\in` and `S`), else the backslash alone (set difference). |
@@ -219,7 +219,7 @@ constructor not yet enumerated) and `Thunk` (a delayed argument, `eval::Lazy`).
   `(a :> 1) = <<1>>` is FALSE here.
 
 A state (`eval::StateData`) is a vector of values, one per variable, with a process-unique `id` (a
-`Cell`: the search on ids refills one buffer for state after state, with a new id each time, `refill`).
+`Cell`: the search on ids refills one buffer for state after state, with a new id each time, `refill_with`).
 `Undef` marks a variable not assigned yet.
 
 ### Value ids

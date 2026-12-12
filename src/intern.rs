@@ -158,6 +158,7 @@ thread_local! {
 }
 
 /// Marks the current thread as a parallel worker.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_worker(on: bool) {
     WORKER.with(|w| w.set(on));
 }
@@ -182,6 +183,7 @@ pub fn worker_impure(what: &'static str) -> bool {
     true
 }
 /// The first reason recorded by `worker_impure` on this thread since the last call.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn take_impure() -> Option<&'static str> {
     IMPURE.with(|c| c.take())
 }

@@ -187,8 +187,6 @@ fn entry_size(e: &Entry) -> usize {
 
 #[derive(Default, Clone, Copy)]
 pub struct CacheStats {
-    pub lookups: u64,
-    pub hits: u64,
     pub stored: u64,
     pub replaced: u64,
     /// not stored: the entry alone, or the table with it, would exceed the budget
@@ -420,14 +418,6 @@ impl Table {
     pub fn template(&self, h0: u64, unit: u32, bound: &[Id]) -> Option<&Tmpl> {
         match self.get(h0) {
             Some(Entry::Tmpl(t)) if t.unit == unit && same_ids(&t.bound, bound) => Some(t),
-            _ => None,
-        }
-    }
-    /// The leaf of template version `version` whose key is `key`.
-    #[inline]
-    pub fn leaf(&self, version: u64, key: &[Id]) -> Option<&Leaf> {
-        match self.get(leaf_hash(version, key)) {
-            Some(Entry::Leaf(l)) if l.version == version && same_ids(&l.key, key) => Some(l),
             _ => None,
         }
     }

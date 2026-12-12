@@ -70,10 +70,9 @@ pub trait Events {
     /// phase: "branches" | "start" | "end"
     fn liveness(&mut self, _phase: &str, _branches: usize, _depth: u32, _generated: u64, _distinct: u64) {}
     /// A remark about the run itself (the parallel search going back to one worker).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn note(&mut self, _text: &str) {}
 }
-pub struct NoEvents;
-impl Events for NoEvents {}
 
 /// When temporal properties are checked (TLC's `-lncheck`; see "Periodic liveness checking" in liveness.rs).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -155,6 +154,7 @@ pub struct CoverLine {
 /// How to run the search on several threads. Every worker thread builds its own copy of the model
 /// (`factory`), because the evaluator, the syntax tree and all values are single-threaded.
 #[derive(Clone)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct ParConfig {
     pub workers: usize,
     pub factory: std::sync::Arc<dyn Fn() -> R<Model> + Send + Sync>,
@@ -177,7 +177,7 @@ pub struct ParConfig {
 /// A large set is cut in `SEGMENTS` segments of consecutive slots, by the top bits of the fingerprint
 /// (`segment`, the same whatever the size of the set), and a fingerprint is looked for in its segment
 /// only (probing wraps around inside it): threads that insert fingerprints of disjoint sets of segments
-/// do not meet (`put_owned`, the parallel search's merge).
+/// do not meet (`insert_owned`, the parallel search's merge).
 pub struct FpSet {
     keys: Box<[AtomicU64]>, // 0 = empty
     /// The id of each fingerprint's state. An id of 0 is what an untouched slot holds and is never
@@ -241,18 +241,10 @@ impl FpSet {
         (i & !self.seg_mask) | ((i + 1) & self.seg_mask)
     }
     /// The segment of `fp` (below `SEGMENTS`) when the set is `segmented`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub fn segment(fp: u64) -> usize {
         Self::segment_of(Self::key(fp))
-    }
-    /// `put` by one of several threads that insert at once, each into segments no other touches, while
-    /// nobody reads; Err(()) when the set would have to grow first (see `room`).
-    #[inline]
-    pub fn put_owned(&self, fp: u64, id: u32) -> Result<Option<u32>, ()> {
-        if self.size.load(AtOrd::Relaxed) * 2 >= self.keys.len() {
-            return Err(());
-        }
-        Ok(self.insert(fp, id))
     }
     pub fn len(&self) -> usize {
         self.size.load(AtOrd::Relaxed)
@@ -302,6 +294,7 @@ impl FpSet {
         }
     }
     /// `put` while other threads may be reading; Err(()) when the set would have to grow first.
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub fn put_shared(&self, fp: u64, id: u32) -> Result<Option<u32>, ()> {
         if self.size.load(AtOrd::Relaxed) * 2 >= self.keys.len() {
@@ -315,6 +308,7 @@ impl FpSet {
     /// Inserts `fp` (with id 0) unless it is there; whether it was not. For threads that insert at once,
     /// each into segments no other touches, while nobody reads, into a set with room for all they insert
     /// (`room`); the size is theirs to update (`add_len`).
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub fn insert_owned(&self, fp: u64) -> bool {
         let fp = Self::key(fp);
@@ -332,10 +326,12 @@ impl FpSet {
         }
     }
     /// Counts `n` fingerprints that `insert_owned` inserted.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn add_len(&self, n: usize) {
         self.size.fetch_add(n, AtOrd::Relaxed);
     }
     /// (only one thread inserts at a time into a segment)
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     fn insert(&self, fp: u64, id: u32) -> Option<u32> {
         let fp = Self::key(fp);
@@ -372,23 +368,6 @@ impl FpSet {
             i = self.next(i);
         }
     }
-    /// Whether `fp` is in the set, while one thread may be inserting: a key being inserted may not be
-    /// seen yet (no id is read, so no ordering is needed).
-    #[inline]
-    pub fn has(&self, fp: u64) -> bool {
-        let fp = Self::key(fp);
-        let mut i = self.home(fp);
-        loop {
-            let k = self.keys[i].load(AtOrd::Relaxed);
-            if k == 0 {
-                return false;
-            }
-            if k == fp {
-                return true;
-            }
-            i = self.next(i);
-        }
-    }
     /// Starts loading the slot where `fp` would be (a lookup of it soon after then waits less).
     #[inline]
     pub fn prefetch(&self, fp: u64) {
@@ -408,6 +387,7 @@ impl FpSet {
         let _ = p;
     }
     /// Whether `more` insertions fit without growing.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn room(&self, more: usize) -> bool {
         (self.len() + more) * 2 < self.keys.len()
     }
@@ -537,6 +517,17 @@ trait Sink {
     fn mark(&self) -> usize;
     /// Forgets the successors emitted since `mark`.
     fn truncate(&mut self, mark: usize);
+}
+
+/// Gives `sink` the successor a compiled plan made in `nxt` by action `ai`. One that is not complete
+/// is an error without words: the tree-walker, run again on the action, words it.
+#[inline]
+fn emit_planned(nxt: &StateData, n: usize, ai: usize, sink: &mut dyn Sink) -> R<()> {
+    if !nxt.all_defined(n) {
+        return Err(Box::new(Fail::Check { status: "incomplete", message: String::new() }));
+    }
+    nxt.with(|v| sink.emit(&v[..n], ai as u32));
+    Ok(())
 }
 struct StateSink<'a> {
     out: &'a mut Vec<StateRef>,
@@ -1681,10 +1672,7 @@ impl<'a> Checker<'a> {
                 (at, given) = (ai, 0);
                 let nxt = StateData::blank(n);
                 ev.set_state(s, Some(&nxt));
-                ev.init_mode.set(false);
-                ev.prime_depth.set(0);
-                ev.call_depth.set(0);
-                ev.n_assigned.set(0);
+                ev.reset_top();
                 let mut succs: Vec<Vec<Value>> = vec![];
                 ev.enumerate(a.e, &a.ctx, &mut || {
                     if !nxt.all_defined(n) {
@@ -2008,10 +1996,7 @@ impl<'a> Checker<'a> {
     pub fn eval_pred_at(&self, e: N, ctx: &C, s: &StateRef, t: Option<&StateRef>) -> R<bool> {
         let ev = self.ev;
         ev.set_state(s, t);
-        ev.init_mode.set(false);
-        ev.prime_depth.set(0);
-        ev.call_depth.set(0);
-        ev.n_assigned.set(0);
+        ev.reset_top();
         if t.is_some() {
             // a predicate on a step between two complete states
             return ev.with_pair(|| ev.eval_bool(e, ctx));
@@ -2496,10 +2481,7 @@ impl<'a> Checker<'a> {
             if Rc::strong_count(&nxt) > 2 {
                 nxt = StateData::blank(n);
             }
-            ev.init_mode.set(false);
-            ev.prime_depth.set(0);
-            ev.call_depth.set(0);
-            ev.n_assigned.set(0);
+            ev.reset_top();
             // most actions are not enabled in a state: where the conditions an action starts with can
             // be tested on the state's values, a false one is found without running the plan (the
             // values are not made for that: a state whose actions all run on ids does without them)
@@ -2523,24 +2505,14 @@ impl<'a> Checker<'a> {
                             ev.set_state(s, Some(&nxt));
                         }
                     };
-                    let attempt = plans.run_skel(ev, ai, s, cur, &nxt, n, r, fpx, &vals, &mut || {
-                        if !nxt.all_defined(n) {
-                            // (the tree-walker, run again below, words the error)
-                            return Err(Box::new(Fail::Check { status: "incomplete", message: String::new() }));
-                        }
-                        nxt.with(|v| sink.emit(&v[..n], ai as u32));
-                        Ok(())
-                    });
+                    let attempt = plans.run_skel(ev, ai, s, cur, &nxt, n, r, fpx, &vals, &mut || emit_planned(&nxt, n, ai, &mut *sink));
                     match attempt {
                         Some(Ok(())) => continue,
                         Some(Err(_)) => {
                             // as for a failed compiled attempt below: the tree-walker evaluates the action
                             r.borrow_mut().truncate(mark);
                             nxt = StateData::blank(n);
-                            ev.init_mode.set(false);
-                            ev.prime_depth.set(0);
-                            ev.call_depth.set(0);
-                            ev.n_assigned.set(0);
+                            ev.reset_top();
                             compiled = false;
                         }
                         None => {}
@@ -2552,14 +2524,7 @@ impl<'a> Checker<'a> {
             ev.set_state(s, Some(&nxt));
             if let (Some(plans), true) = (&self.plans, compiled) {
                 let mark = sink.mark();
-                let attempt = plans.run_action(ev, ai, s, cur, &nxt, n, rows, fpx, &mut || {
-                    if !nxt.all_defined(n) {
-                        // (the tree-walker, run again below, words the error)
-                        return Err(Box::new(Fail::Check { status: "incomplete", message: String::new() }));
-                    }
-                    nxt.with(|v| sink.emit(&v[..n], ai as u32));
-                    Ok(())
-                });
+                let attempt = plans.run_action(ev, ai, s, cur, &nxt, n, rows, fpx, &mut || emit_planned(&nxt, n, ai, &mut *sink));
                 match attempt {
                     Some(Ok(())) => continue,
                     Some(Err(_)) => {
@@ -2568,10 +2533,7 @@ impl<'a> Checker<'a> {
                         sink.truncate(mark);
                         nxt = StateData::blank(n);
                         ev.set_state(s, Some(&nxt));
-                        ev.init_mode.set(false);
-                        ev.prime_depth.set(0);
-                        ev.call_depth.set(0);
-                        ev.n_assigned.set(0);
+                        ev.reset_top();
                     }
                     None => {}
                 }
@@ -2631,8 +2593,7 @@ impl<'a> Checker<'a> {
     /// The search on ids: gives the state being expanded (`sid`) its values, unless it has them (`full`).
     fn fill_state(&self, s: &StateRef, full: &Cell<bool>, sid: usize) {
         if !full.replace(true) {
-            let row = self.store.row(sid);
-            s.refill(|v| v.extend(self.store.values(row)));
+            self.store.refill(sid, s);
         }
     }
     /// `step_holds` in a search on ids, which has the two states of a step as rows of ids (`ids`: of
@@ -2661,7 +2622,7 @@ impl<'a> Checker<'a> {
                 if Rc::strong_count(buf) > 2 {
                     *buf = StateData::blank(self.nvars);
                 }
-                buf.refill(|v| v.extend(row.iter().map(|&x| rows.value(x))));
+                buf.refill_with(|v| v.extend(row.iter().map(|&x| rows.value(x))));
                 made = true;
             }
             let t = t.unwrap_or(buf);
@@ -2673,10 +2634,7 @@ impl<'a> Checker<'a> {
             if let (Some(m), E::Op(K::BoxAct, a)) = (memo.as_mut(), &p.e.e) {
                 let ev = self.ev;
                 ev.set_state(s, Some(t));
-                ev.init_mode.set(false);
-                ev.prime_depth.set(0);
-                ev.call_depth.set(0);
-                ev.n_assigned.set(0);
+                ev.reset_top();
                 if let Ok((a, true)) = ev.with_pair(|| ev.box_act(a, &p.ctx)) {
                     m.note(a, cur, row);
                     continue;
@@ -2921,10 +2879,7 @@ impl<'a> Checker<'a> {
     fn before_plan(&self, s: &StateRef) {
         let ev = self.ev;
         ev.set_state(s, None);
-        ev.init_mode.set(false);
-        ev.prime_depth.set(0);
-        ev.call_depth.set(0);
-        ev.n_assigned.set(0);
+        ev.reset_top();
     }
 
     /// Puts back the states of `trace` that were released (`lean`), in order: an initial state is the

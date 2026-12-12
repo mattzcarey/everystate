@@ -908,6 +908,7 @@ pub fn check_translations(host: &HostRef, files: &[String], root: &str) -> Trans
 // ---- entry points ----
 /// Translates the text of a module.  `options` are command-line options without the file name.
 /// Returns the new text (None on failure) and the messages of the translator.
+#[cfg(target_arch = "wasm32")]
 pub fn translate_text(source: &str, options: &[String]) -> (Option<String>, Vec<String>) {
     let mut ctx = Ctx::new();
     let mut args: Vec<String> = options.to_vec();
