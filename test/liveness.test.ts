@@ -505,3 +505,14 @@ for (const prop of ['Never', 'Cycles']) {
     assert.match(r.stdout, /State 4: <B\(p1\) line 8, col 12 to line 8, col 26 of module WideProcs>\nx = 3\n\nState 5: Stuttering/);
   });
 }
+
+// ManyInits.tla, 30,001 initial states: with workers a periodic check finds the released initial states
+// again in one pass of the initial predicate (one at a time it took minutes). Java TLC: no error, 90003
+// states.
+test('ManyInits: a check with workers finds many initial states again in one pass', () => {
+  const t = Date.now();
+  const r = check('ManyInits', 'CONSTANT K = 30000\nSPECIFICATION Spec\nPROPERTY Done\nCHECK_DEADLOCK FALSE\n', ['-workers', '4'], { ...PAR, ...OFTEN });
+  assert.ok(Date.now() - t < 20000, `took ${Date.now() - t} ms`);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /^90003 states generated, 90003 distinct states found, 0 states left on queue\.$/m);
+});
