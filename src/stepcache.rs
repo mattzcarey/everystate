@@ -109,7 +109,7 @@ fn id_op(op: &DOp) -> Option<IdOp> {
     })
 }
 pub struct Tmpl {
-    pub unit: u32,
+    pub unit: u64,
     pub bound: Box<[Id]>,
     pub locs: Box<[LocId]>,
     pub version: u64,
@@ -415,7 +415,7 @@ impl Table {
 
     /// The template for (unit, bound ids).
     #[inline]
-    pub fn template(&self, h0: u64, unit: u32, bound: &[Id]) -> Option<&Tmpl> {
+    pub fn template(&self, h0: u64, unit: u64, bound: &[Id]) -> Option<&Tmpl> {
         match self.get(h0) {
             Some(Entry::Tmpl(t)) if t.unit == unit && same_ids(&t.bound, bound) => Some(t),
             _ => None,
@@ -683,8 +683,8 @@ pub fn mix(h: u64, x: u64) -> u64 {
 }
 /// Where a template is found: the unit and the bound ids.
 #[inline]
-pub fn template_hash(unit: u32, bound: &[Id]) -> u64 {
-    let mut h = mix(0x5EED, unit as u64);
+pub fn template_hash(unit: u64, bound: &[Id]) -> u64 {
+    let mut h = mix(0x5EED, unit);
     for &b in bound {
         h = mix(h, b as u64);
     }
@@ -770,7 +770,7 @@ fn loc_id(l: &Loc) -> Option<LocId> {
 
 /// A recorded evaluation of a unit, to be stored.
 pub struct Recorded<'a> {
-    pub unit: u32,
+    pub unit: u64,
     pub bound: &'a [Id],
     pub reads: &'a [(Loc, Value)],
     /// per successor, one write per variable

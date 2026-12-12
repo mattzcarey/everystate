@@ -273,7 +273,8 @@ parts are interned costs one hash of their words (the fingerprint's, computed on
   interned again, takes its id on the node just made (`same_parts`: its parts are canonical, so they
   compare by id), so a value that comes back costs no more than interning it; `hashcons::value` builds
   the node from the parts (`unpack`). `in_regular` answers false for a record let go and a set that
-  is held (the set would have held the record); the sets it is asked about are those of the states
+  is held (the set would have held the record), and leaves a set let go that is looked for as an
+  element to the comparison, as it does one held; the sets it is asked about are those of the states
   being expanded, which are held.
 - Code that reads the table's nodes itself must go through `hashcons::value` or interning: `with_ids`
   gives values that way, `with_words` gives the words only.

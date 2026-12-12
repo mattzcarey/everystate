@@ -2007,7 +2007,11 @@ impl Par {
     /// State `i`, which the parallel search found; None when its level has been released (`release`).
     pub fn load(&self, i: usize, nvars: usize) -> Option<StateRef> {
         let b = self.store[..self.store.partition_point(|b| b.base <= i)].last()?;
-        if i - b.base >= b.len() {
+        self.load_in(b, i, nvars)
+    }
+    /// State `i` when it is one of the states of `b`.
+    fn load_in(&self, b: &Batch, i: usize, nvars: usize) -> Option<StateRef> {
+        if i < b.base || i - b.base >= b.len() {
             return None;
         }
         Some(match b.nums(i - b.base) {
@@ -2118,7 +2122,7 @@ impl Par {
             let sid = a + c.start + k;
             if sid == ck.live_next {
                 // A periodic liveness check is due before state `sid`. The states it reads are those
-                // expanded so far, all of them from earlier merges.
+                // expanded so far, all of them from earlier merges, and the states they lead to.
                 std::mem::swap(&mut ck.fps, &mut fps);
                 ck.head = sid;
                 ck.cur_level = if sid > a { lvl } else { ck.cur_level };
@@ -2127,6 +2131,15 @@ impl Par {
                 }
                 if ck.bits.is_none() {
                     self.materialize_upto(ck, sid);
+                    // (the check also reads the states their steps lead to, as the one-thread search
+                    // has them: found by earlier merges or by this one; `Liveness::angle_steps`)
+                    for i in sid..ck.states.len() {
+                        if Rc::ptr_eq(&ck.states[i], &ck.empty) {
+                            if let Some(s) = self.load(i, nvars).or_else(|| self.load_in(found, i, nvars)) {
+                                ck.states[i] = s;
+                            }
+                        }
+                    }
                 }
                 ck.sync_stats();
                 let hit = crate::liveness::periodic(ck, events);

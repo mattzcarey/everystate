@@ -5384,6 +5384,11 @@
   "generated": 26,
   "distinct": 18
  },
+ "set-let-go-in-set-of-records": {
+  "exit": 75,
+  "generated": 5,
+  "distinct": 5
+ },
  "uneven-level": {
   "exit": 0,
   "generated": 1801,
@@ -5393,5 +5398,10 @@
   "exit": 12,
   "generated": 1451,
   "distinct": 1451
+ },
+ "step-cache-many-actions": {
+  "exit": 11,
+  "generated": 3,
+  "distinct": 3
  }
 }

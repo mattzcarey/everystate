@@ -1221,4 +1221,18 @@ Next == \\/ x < 5 /\\ msgs' = msgs \\cup {[t |-> "p", n |-> x]} /\\ x' = x + 1 /
         \\/ [t |-> "p", n |-> (x + 3) % 6] \\in msgs /\\ y < 4 /\\ y' = y + 1 /\\ UNCHANGED <<msgs, x>>
         \\/ [t |-> "q", n |-> x] \\in msgs /\\ y' = 9 /\\ UNCHANGED <<msgs, x>>
 Inv == y < 9`) },
+  // a set of records the step cache looks for in a set of records after the search let go of it
+  // (`in_regular`): TLC refuses to compare the set with a record, whether its node is held or not
+  { name: 'set-let-go-in-set-of-records', cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('SetBack', 'Naturals', `VARIABLES msgs, x, y
+Init == msgs = {} /\\ x = 0 /\\ y = 0
+Next == \\/ {[a |-> x]} \\in msgs /\\ y' = 1 /\\ UNCHANGED <<msgs, x>>
+        \\/ x < 3 /\\ x' = x + 1 /\\ UNCHANGED <<msgs, y>>
+        \\/ msgs = {} /\\ x = 3 /\\ msgs' = {[a |-> 7]} /\\ UNCHANGED <<x, y>>`) },
+  // more than 65,536 actions (the existential split into one action per value, as TLC does): the units of
+  // the step cache of the 65,537th action and of the first had the same number, so a state took the
+  // successors cached for the other action
+  { name: 'step-cache-many-actions', tla: m('Units', 'Naturals', `VARIABLE x
+Init == x = 0
+A(i) == (x = 0 /\\ i = 5 /\\ x' = 1) \\/ (x = 1 /\\ i = 6 /\\ x' = 2)
+Next == \\E i \\in 1..33000 : A(i)`), cfg: 'INIT Init\nNEXT Next\n' },
 ];

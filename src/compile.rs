@@ -97,7 +97,7 @@ enum Dom {
 }
 /// A unit (see `Comp::unit`): what it depends on besides the state, and its compiled code.
 struct UnitNode {
-    id: u32,
+    id: u64,
     /// the slots of the variables bound by the quantifiers above it
     bound: Vec<usize>,
     /// slots of by-name bindings, computed again inside it when it is recorded
@@ -3956,7 +3956,7 @@ impl Comp {
         // values kept for by-name bindings may have been computed before the unit: they are computed
         // again inside it when it is recorded, so that what they read is noted
         let clear = self.cache_slots.clone();
-        let id = (self.plan_id << 16) | self.units;
+        let id = (self.plan_id as u64) << 32 | self.units as u64;
         self.units += 1;
         let stat = Rc::new(UnitStat { loc: n.loc, lookups: Cell::new(0), hits: Cell::new(0), off: Cell::new(false), skip: Cell::new(0), penalty: Cell::new(0), phase: Cell::new(PH_WARM), count: Cell::new(0), acc: Default::default(), seen: Cell::new(0), arm: Cell::new(false), last: Cell::new((0.0, 0.0)), trials: Cell::new(0), again: Cell::new(1 << 20), held: Cell::new(false), mark: Cell::new(0), mark_l: Cell::new(0), stored: Cell::new(0), mark_s: Cell::new(0), mark_k: Cell::new(0) });
         self.unit_stats.push(stat.clone());
@@ -4808,7 +4808,7 @@ impl SmallIds {
 /// be told from the changes is noted as a recipe, to be built only if it is a new state (most are
 /// not), and the rest as rows with their fingerprints. None: no entry matches, or a change cannot be
 /// applied (part of a row may then have been added).
-fn cached_rows(t: &Table, cx: &Cx, unit: u32, bids: &[crate::hashcons::Id], n: N, ids: &mut Vec<crate::hashcons::Id>, mut meta: Option<&mut sc_::RowMeta>) -> Option<usize> {
+fn cached_rows(t: &Table, cx: &Cx, unit: u64, bids: &[crate::hashcons::Id], n: N, ids: &mut Vec<crate::hashcons::Id>, mut meta: Option<&mut sc_::RowMeta>) -> Option<usize> {
     let cur = cx.cur_ids;
     let tm = t.template(sc_::template_hash(unit, bids), unit, bids)?;
     let mut key = SmallIds::new();

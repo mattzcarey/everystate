@@ -738,8 +738,9 @@ pub fn in_regular(set: Id, e: Id) -> Option<bool> {
                 }
                 _ => None,
             },
-            // (a record let go is in no set that has its node: that set would have held it)
-            (Value::Set(s), Value::Undef) => match &s.k {
+            // (a record let go is in no set that has its node: that set would have held it. A regular
+            // set let go is left to the comparison, which refuses it, as it does the set held)
+            (Value::Set(s), Value::Undef) if Shape::unpack(t.shapes[e as usize]).kind == ShapeKind::Fcn => match &s.k {
                 SetK::Enum(es) => {
                     debug_assert!(!es.iter().any(|x| tag(x) as Id == e));
                     Some(false)
@@ -1120,6 +1121,8 @@ mod tests {
         assert_eq!((in_regular(s, r1), in_regular(s, r3)), (None, None));
         let live = value(id(&set(&[1, 4])).unwrap());
         assert_eq!(in_regular(id_if_canonical(&live).unwrap(), r3), Some(false));
+        // a set let go, looked for in a set of records, is left to the comparison (which refuses it)
+        assert_eq!(in_regular(id_if_canonical(&live).unwrap(), s), None);
         // an equal value takes the id, on the node made for it
         let before = revived();
         assert_eq!(id(&set(&[1, 2])), Some(s));

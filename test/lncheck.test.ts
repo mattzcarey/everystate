@@ -230,3 +230,23 @@ test('a safety-shaped property in a large model: the counts of TLC, with any num
   assert.deepEqual(counts(holds.stdout), FULL);
   assert.deepEqual(checks(holds.stdout), ['current 65536', 'complete 200000']);
 });
+
+test('a periodic check with several workers reads the states the steps lead to', () => {
+  // `[]<><<A>>_s` is evaluated on every step found (`Liveness::angle_steps`), also on a step to a state
+  // not expanded yet. The merge of the workers' states rebuilt the expanded states only for the check,
+  // which then met a state without values ("the identifier s is either undefined", exit 255) where one
+  // worker reports the violation. TLC -workers 1: exit 13, 61 states generated, 32 distinct.
+  const cfgText = 'SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n';
+  const env = { EVERYSTATE_LNCHECK_FIRST: '2' };
+  const r = run('LnAngle', cfgText, [], env);
+  assert.equal(r.status, 13, r.stdout.slice(-2000));
+  assert.match(r.stdout, /Error: Temporal property Prop was violated\./);
+  for (const w of ['2', '4']) {
+    const p = run('LnAngle', cfgText, ['-workers', w], { ...PAR, ...env });
+    assert.equal(p.status, 13, p.stdout.slice(-2000));
+    assert.equal(scrub(p.stdout), scrub(r.stdout), `-workers ${w}`);
+  }
+  const f = run('LnAngle', cfgText, ['-lncheck', 'final']);
+  assert.equal(f.status, 13);
+  assert.deepEqual(counts(f.stdout), { generated: 61, distinct: 32, queue: 0 });
+});
