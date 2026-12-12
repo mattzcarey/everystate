@@ -93,7 +93,7 @@ the string table and the settings as well as for the memory.
 | `src/cfg.rs` | Parser for TLC configuration files. |
 | `src/model.rs` | `build_model`: applies the configuration to the root module (constants, overrides, SPECIFICATION / INIT / NEXT, properties; the invariants and properties TLC decides before the search), splits `Next` into actions as TLC does, orders the variables as TLC does. |
 | `src/value.rs` | `Value`, sets (explicit and symbolic), comparison, equality, hashing (`value_word`, `Hasher`), TLC's print format. |
-| `src/hashcons.rs` | Hash-consing: one node per distinct value in a per-thread table, and a dense id for it (Booleans and small integers are immediate ids); the word and shape of a value by id; letting go of a node whose id stays (`release`). See "Value ids". |
+| `src/hashcons.rs` | Hash-consing: one node per distinct value in a per-thread table, and a dense id for it (Booleans and small integers are immediate ids); the word and shape of a value by id; letting go of a node whose id stays (`release`, `sweep`). See "Value ids". |
 | `src/intern.rs` | Interned names and strings (see "String order"), the error types (`Fail`, `R<T>`), the worker-thread "impure" flag. |
 | `src/eval.rs` | The tree-walking evaluator and enumerator: `eval`, `enumerate`, ENABLED, lazy values. The reference semantics. |
 | `src/compile.rs` | Actions, invariants and state constraints compiled to closures; the step cache's recording and its on/off policy. |
@@ -150,7 +150,9 @@ constructor not yet enumerated) and `Thunk` (a delayed argument, `eval::Lazy`).
 - A set (`SetV`) is either `SetK::Enum` (a sorted, duplicate-free vector) or symbolic: an interval,
   `SUBSET S`, `[S -> T]`, a record set, a product, `Seq(S)`, `Nat` / `Int` / `STRING`, and TLC's lazy
   union, intersection, difference and filter. `elems()` enumerates a symbolic set once and caches the
-  result; `contains()` answers membership without enumerating where it can. `[S -> T]` can be
+  result (in `SetV::later`, which is allocated on first use with the shape of the functions over the
+  set: most sets are explicit and never need either, and the table of values keeps every one of
+  them); `contains()` answers membership without enumerating where it can. `[S -> T]` can be
   enumerated when S and T can, and when S is empty whatever T is: it is then `{<<>>}`, as in TLC.
   Emptiness, finiteness and the count are TLC's `isEmpty`, `isFinite` and `size` (`tlc_empty`,
   `tlc_finite`, `counted`), which do not enumerate: `[Nat -> {}]` is empty, `[Nat -> {1}]` has one
@@ -183,8 +185,11 @@ constructor not yet enumerated) and `Thunk` (a delayed argument, `eval::Lazy`).
   a set that cannot be enumerated, a LET does not measure it, and an intersection enumerates its other
   side. `RandomElement` makes the element at the position it draws (`walked_at`), which is the one it
   took from the set built.
-- Composite values cache their hash (`h`, 0 = not computed). Values are immutable once built, and states
-  share unchanged values with their parents (`Rc`), so most of a state is never hashed twice.
+- Composite values cache their hash (`Meta::h`, 0 = not computed; `Value::meta` reaches it, and the
+  mark of an interned node beside it, at one place in every tuple, record, function and set). Values
+  are immutable once built (an EXCEPT changes a node in place only when nothing else holds it, and
+  then forgets both: `Meta::reset`), and states share unchanged values with their parents (`Rc`), so
+  most of a state is never hashed twice.
 - Comparison (`compare`) and equality (`val_eq`) follow TLC's rules, including its errors for
   incomparable values, and are asked of the left value as TLC asks them: a record compares only with
   a record, a tuple compares as a function over `1..n`, an untyped model value differs from everything,
@@ -240,8 +245,8 @@ parts are interned costs one hash of their words (the fingerprint's, computed on
   that message. States are interned only while some unit uses the step cache.
 - Ids are per thread. Workers have their own tables; states cross threads as one number per variable
   (`par::Dict`, see "Parallel search").
-- A node lives as long as the check, so one that interning builds (around the canonical forms of its
-  parts) is allocated at its length, with no room to grow.
+- A node that interning builds (around the canonical forms of its parts) is allocated at its length,
+  with no room to grow.
 - A node is marked *regular* when it is interned (a bit beside its shape; `Table::regular`): a record
   whose values are numbers, strings, Booleans or untyped model values, of the kinds the first such
   record with its field names had (`Table::kinds`), or an explicit set of at most 128 regular records
@@ -250,14 +255,28 @@ parts are interned costs one hash of their words (the fingerprint's, computed on
   pair of one kind), so a regular set has a regular record exactly when it has its node
   (`in_regular`, for the step cache). A record that differs in kind from the first with its names is
   not regular, nor is a set that has one: there the search is TLC's, which may refuse.
-- The exception is a worker of the parallel search on ids, which keeps no states: it lets go of the
+- One exception is a worker of the parallel search on ids, which keeps no states: it lets go of the
   node of a value of a variable that it has not met for a level, when nothing but the table holds it
   (`hashcons::release`, `par::Nums::end_level`; see "Parallel search"). The id stays what it was, with
   its word and shape, so everything that was computed from the id still holds (step cache, memos,
   numbers). `hashcons::value` and the interning of an equal value build the node again, under the
-  same id, from the value that `par::Dict` has (`set_source`, `revive`). Code that reads the table's
-  nodes itself must go through one of the two: `with_ids` first builds every such node again (it is
-  for the thread that keeps the rows), `with_words` gives the words only.
+  same id, from the value that `par::Dict` has (`set_source`, `revive`).
+- The other is the sequential search on ids (`Checker::store`): it keeps its states as rows, so at
+  the start of each level it lets go of the node of every tuple, record, function and explicit set
+  that nothing but the table holds and that no state of the level about to be expanded is made of
+  (`hashcons::sweep`).
+  What stays is the ids of its parts, as a run of `Table::packed` (with the field names or the domain
+  once in `Table::heads`, for all the nodes that share them), 4 bytes a part instead of the node's
+  64 or more; PaxosCommit takes 320 MB instead of 452. The nodes are looked at from the last interned
+  (a node is interned after its parts, which it holds until it goes), and after that only the new ones
+  and those still held at the last sweep (`Table::live`). A value equal to one let go, when it is
+  interned again, takes its id on the node just made (`same_parts`: its parts are canonical, so they
+  compare by id), so a value that comes back costs no more than interning it; `hashcons::value` builds
+  the node from the parts (`unpack`). `in_regular` answers false for a record let go and a set that
+  is held (the set would have held the record); the sets it is asked about are those of the states
+  being expanded, which are held.
+- Code that reads the table's nodes itself must go through `hashcons::value` or interning: `with_ids`
+  gives values that way, `with_words` gives the words only.
 
 ### String order
 

@@ -23,18 +23,49 @@ pub enum Value {
     LazyFcn(Rc<LazyFcn>),
     Thunk(Rc<Lazy>),
 }
+impl Value {
+    /// The word and mark of a tuple, record, function or set.
+    #[inline(always)]
+    pub fn meta(&self) -> Option<&Meta> {
+        match self {
+            Value::Tuple(t) => Some(&t.m),
+            Value::Record(r) => Some(&r.m),
+            Value::Fcn(f) => Some(&f.m),
+            Value::Set(s) => Some(&s.m),
+            _ => None,
+        }
+    }
+}
 
-/// A sequence / tuple. `h` caches the fingerprint hash of the value (0 = not computed yet); `canon`
-/// marks a value interned by `hashcons` (0 = not interned; see `hashcons::Canon`).
-pub struct TupleV {
-    pub e: Vec<Value>,
+/// What a tuple, record, function or set carries besides its parts. Composites put it first (`repr(C)`),
+/// so `Value::meta` finds it at one offset whatever the kind.
+#[derive(Clone, Default)]
+pub struct Meta {
+    /// the fingerprint word of the value (`value_word`; 0 = not computed yet)
     pub h: Cell<u64>,
+    /// marks a node interned by `hashcons` (0 = not interned; see `hashcons::tag`)
     pub canon: Cell<u64>,
+}
+impl Meta {
+    /// Forgets the word and the mark: the value was changed in place.
+    #[inline]
+    pub fn reset(&self) {
+        self.h.set(0);
+        self.canon.set(0);
+    }
+}
+
+/// A sequence / tuple.
+#[derive(Clone)]
+#[repr(C)]
+pub struct TupleV {
+    pub m: Meta,
+    pub e: Vec<Value>,
 }
 impl TupleV {
     #[inline]
     pub fn rc(e: Vec<Value>) -> Rc<TupleV> {
-        Rc::new(TupleV { e, h: Cell::new(0), canon: Cell::new(0) })
+        Rc::new(TupleV { m: Meta::default(), e })
     }
 }
 impl std::ops::Deref for TupleV {
@@ -45,32 +76,34 @@ impl std::ops::Deref for TupleV {
     }
 }
 
+#[derive(Clone)]
+#[repr(C)]
 pub struct RecordV {
+    pub m: Meta,
     pub names: Rc<Vec<StrId>>, // sorted by string id
     pub vals: Vec<Value>,
-    pub h: Cell<u64>,
-    pub canon: Cell<u64>,
 }
 impl RecordV {
     #[inline]
     pub fn new(names: Rc<Vec<StrId>>, vals: Vec<Value>) -> RecordV {
-        RecordV { names, vals, h: Cell::new(0), canon: Cell::new(0) }
+        RecordV { m: Meta::default(), names, vals }
     }
     #[inline]
     pub fn get(&self, name: StrId) -> Option<&Value> {
         self.names.iter().position(|n| *n == name).map(|i| &self.vals[i])
     }
 }
+#[derive(Clone)]
+#[repr(C)]
 pub struct FcnV {
+    pub m: Meta,
     pub dom: Rc<Vec<Value>>, // sorted, deduplicated
     pub vals: Vec<Value>,
-    pub h: Cell<u64>,
-    pub canon: Cell<u64>,
 }
 impl FcnV {
     #[inline]
     pub fn new(dom: Rc<Vec<Value>>, vals: Vec<Value>) -> FcnV {
-        FcnV { dom, vals, h: Cell::new(0), canon: Cell::new(0) }
+        FcnV { m: Meta::default(), dom, vals }
     }
 }
 
@@ -114,12 +147,21 @@ pub enum SetK {
     Filter(Box<FilterSet>),
 }
 
+#[repr(C)]
 pub struct SetV {
+    pub m: Meta,
     pub k: SetK,
-    cache: OnceCell<Vec<Value>>,
+    /// made on first use: most sets are explicit and never the domain of a function, and the table of
+    /// values keeps every one of those (88 bytes a set with both here, 56 with this)
+    later: OnceCell<Box<Later>>,
+}
+/// What a set computes about itself once it is asked for.
+#[derive(Default)]
+struct Later {
+    /// the elements of a set that is not explicit (`elems`)
+    elems: OnceCell<Vec<Value>>,
+    /// of the functions whose domain the set is (`fcn_shape`)
     shape: OnceCell<FcnShape>,
-    h: Cell<u64>,
-    pub canon: Cell<u64>,
 }
 
 /// A pass over `SUBSET S` (`SetV::walk`) builds the set while S has at most this many elements and
@@ -251,19 +293,26 @@ pub fn empty_set() -> Rc<SetV> {
 
 impl SetV {
     pub fn new(k: SetK) -> SetV {
-        SetV { k, cache: OnceCell::new(), shape: OnceCell::new(), h: Cell::new(0), canon: Cell::new(0) }
+        SetV { m: Meta::default(), k, later: OnceCell::new() }
     }
     pub fn of(elems: Vec<Value>) -> Value {
         Value::Set(Rc::new(SetV::new(SetK::Enum(elems))))
     }
     /// The canonical shape of functions whose domain is this set (cached: it is shared by all such functions).
     pub fn fcn_shape(&self) -> R<&FcnShape> {
-        if let Some(s) = self.shape.get() {
+        if let Some(s) = self.later.get().and_then(|l| l.shape.get()) {
             return Ok(s);
         }
         let sh = FcnShape::of(self.elems()?);
-        let _ = self.shape.set(sh);
-        Ok(self.shape.get().unwrap())
+        Ok(self.later().shape.get_or_init(|| sh))
+    }
+    fn later(&self) -> &Later {
+        self.later.get_or_init(Default::default)
+    }
+    /// The elements of a set that is not explicit, once `elems` has made them.
+    #[inline]
+    fn cached(&self) -> Option<&Vec<Value>> {
+        self.later.get()?.elems.get()
     }
     #[inline]
     pub fn reducible(&self) -> bool {
@@ -273,7 +322,7 @@ impl SetV {
     #[inline]
     pub fn as_made(&self) -> Option<&[Value]> {
         match &self.k {
-            SetK::Raw(e) if self.cache.get().is_none() => Some(e),
+            SetK::Raw(e) if self.cached().is_none() => Some(e),
             _ => None,
         }
     }
@@ -461,8 +510,8 @@ impl SetV {
             SetK::Any => return eval_err("Shouldn't call isEmpty() on value ANY".into()),
             SetK::KSubset(k, b) => *k < 0 || (b.tlc_finite()? && b.counted()? < *k),
             // (a union is asked for its first element, which its sides give without the others)
-            SetK::Cup(a, b) if self.cache.get().is_none() && !a.overridden() && !b.overridden() => a.tlc_empty()? && b.tlc_empty()?,
-            SetK::Union(ss) if self.cache.get().is_none() && !ss.iter().any(|x| x.overridden()) => {
+            SetK::Cup(a, b) if self.cached().is_none() && !a.overridden() && !b.overridden() => a.tlc_empty()? && b.tlc_empty()?,
+            SetK::Union(ss) if self.cached().is_none() && !ss.iter().any(|x| x.overridden()) => {
                 for x in ss {
                     if !x.tlc_empty()? {
                         return Ok(false);
@@ -752,7 +801,7 @@ impl SetV {
                 Ok(true)
             }
             _ => {
-                if let Some(c) = self.cache.get() {
+                if let Some(c) = self.cached() {
                     return Ok(bsearch(c, v)?.is_some());
                 }
                 match &self.k {
@@ -788,19 +837,18 @@ impl SetV {
         if let SetK::Enum(e) = &self.k {
             return Ok(e);
         }
-        if let Some(c) = self.cache.get() {
+        if let Some(c) = self.cached() {
             return Ok(c);
         }
         let v = self.compute()?;
-        let _ = self.cache.set(v);
-        Ok(self.cache.get().unwrap())
+        Ok(self.later().elems.get_or_init(|| v))
     }
 
     /// For a set of subsets too large to keep as a vector: the elements of its base and, when the
     /// subsets all have one size, that size. That is `SUBSET S` with more than `KEPT_BASE` elements in S,
     /// and a `kSubset(k, S)` that was not enumerated when it was made. None for a set that is kept.
     pub fn walked(&self) -> R<Option<(&[Value], Option<usize>)>> {
-        if self.cache.get().is_none() {
+        if self.cached().is_none() {
             match &self.k {
                 SetK::Subset(b) if b.enumerable() && b.size()? > KEPT_BASE => {
                     // (TLC counts the base before it goes through its subsets)
@@ -828,7 +876,7 @@ impl SetV {
     /// Is this a set that is only ever walked, because `elems` cannot build it? (What is wrong with
     /// such a set is left for the walk to report.)
     pub fn never_built(&self) -> bool {
-        self.cache.get().is_none()
+        self.cached().is_none()
             && match &self.k {
                 SetK::Subset(b) => b.enumerable() && matches!(b.size(), Ok(n) if n > BUILT_BASE as i64),
                 SetK::KSubset(k, b) => *k > 0 && b.enumerable(),
@@ -838,7 +886,7 @@ impl SetV {
     /// The filter, when this is a filter that has not been enumerated of a set that is never built.
     pub fn unbuilt_filter(&self) -> Option<&FilterSet> {
         match &self.k {
-            SetK::Filter(f) if self.cache.get().is_none() && f.s.never_built() => Some(f),
+            SetK::Filter(f) if self.cached().is_none() && f.s.never_built() => Some(f),
             _ => None,
         }
     }
@@ -848,7 +896,7 @@ impl SetV {
     /// intersection enumerates its other side. (The cases are those of `compute`; a base that is such
     /// a pass itself is seen before its size is asked for.)
     pub fn long_pass(&self) -> bool {
-        self.cache.get().is_none()
+        self.cached().is_none()
             && match &self.k {
                 SetK::Filter(f) => f.s.long_pass() || f.s.never_built(),
                 SetK::Subset(a) | SetK::Diff(a, _) => a.long_pass(),
@@ -893,7 +941,7 @@ impl SetV {
     /// None for a set with 2^31 elements or more, which TLC does not count, and for one this cannot
     /// index: the caller then builds the set, and reports what is wrong with it if it cannot.
     pub fn by_index(&self) -> Option<ByIndex<'_>> {
-        if let Some(c) = self.cache.get() {
+        if let Some(c) = self.cached() {
             return Some(ByIndex::Kept(c));
         }
         let len = |s: &SetV| s.size().ok().filter(|n| *n <= i32::MAX as i64).map(|n| n as usize);
@@ -961,6 +1009,25 @@ impl SetV {
     }
 
     fn compute(&self) -> R<Vec<Value>> {
+        /// Calls `emit` with every index vector below `lens`, the last index fastest (none is 0).
+        fn odometer(lens: &[usize], mut emit: impl FnMut(&[usize])) {
+            let mut idx = vec![0usize; lens.len()];
+            loop {
+                emit(&idx);
+                let mut k = lens.len();
+                loop {
+                    if k == 0 {
+                        return;
+                    }
+                    k -= 1;
+                    idx[k] += 1;
+                    if idx[k] < lens[k] {
+                        break;
+                    }
+                    idx[k] = 0;
+                }
+            }
+        }
         match &self.k {
             SetK::Enum(_) => unreachable!(),
             SetK::Raw(es) => tlc_sort(es.clone()).map_err(|(e, _)| e),
@@ -1002,24 +1069,8 @@ impl SetV {
                 }
                 let total = (r.len() as f64).powi(n as i32);
                 let mut out = Vec::with_capacity(total as usize);
-                let mut idx = vec![0usize; n];
                 let shape = dom.fcn_shape()?;
-                loop {
-                    out.push(shape.make(idx.iter().map(|&i| r[i].clone()).collect()));
-                    let mut k = n as isize - 1;
-                    while k >= 0 {
-                        idx[k as usize] += 1;
-                        if idx[k as usize] == r.len() {
-                            idx[k as usize] = 0;
-                            k -= 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if k < 0 {
-                        break;
-                    }
-                }
+                odometer(&vec![r.len(); n], |idx| out.push(shape.make(idx.iter().map(|&i| r[i].clone()).collect())));
                 Ok(out) // odometer order over normalized components is already the normalized order
             }
             SetK::RecSet(names, sets) => {
@@ -1038,24 +1089,8 @@ impl SetV {
                 if es.iter().any(|e| e.is_empty()) {
                     return Ok(out);
                 }
-                let n = es.len();
-                let mut idx = vec![0usize; n];
-                loop {
-                    out.push(Value::Record(Rc::new(RecordV::new(names.clone(), idx.iter().enumerate().map(|(k, &i)| es[k][i].clone()).collect()))));
-                    let mut k = n as isize - 1;
-                    while k >= 0 {
-                        idx[k as usize] += 1;
-                        if idx[k as usize] == es[k as usize].len() {
-                            idx[k as usize] = 0;
-                            k -= 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if k < 0 {
-                        break;
-                    }
-                }
+                let lens: Vec<usize> = es.iter().map(|e| e.len()).collect();
+                odometer(&lens, |idx| out.push(Value::Record(Rc::new(RecordV::new(names.clone(), idx.iter().enumerate().map(|(k, &i)| es[k][i].clone()).collect())))));
                 Ok(out) // odometer order over normalized components is already the normalized order
             }
             SetK::Cross(sets) => {
@@ -1074,24 +1109,8 @@ impl SetV {
                 if es.iter().any(|e| e.is_empty()) {
                     return Ok(out);
                 }
-                let n = es.len();
-                let mut idx = vec![0usize; n];
-                loop {
-                    out.push(Value::Tuple(TupleV::rc(idx.iter().enumerate().map(|(k, &i)| es[k][i].clone()).collect())));
-                    let mut k = n as isize - 1;
-                    while k >= 0 {
-                        idx[k as usize] += 1;
-                        if idx[k as usize] == es[k as usize].len() {
-                            idx[k as usize] = 0;
-                            k -= 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if k < 0 {
-                        break;
-                    }
-                }
+                let lens: Vec<usize> = es.iter().map(|e| e.len()).collect();
+                odometer(&lens, |idx| out.push(Value::Tuple(TupleV::rc(idx.iter().enumerate().map(|(k, &i)| es[k][i].clone()).collect()))));
                 Ok(out)
             }
             SetK::Seq(base) => eval_err(format!("Attempted to enumerate the non-enumerable set Seq({}).", fmt_set(base))),
@@ -2380,31 +2399,10 @@ pub fn value_word(v: &Value) -> R<u64> {
         }
         Value::Str(s) => str_word(*s),
         Value::Model(m) => str_hash(*m).rotate_left(11) ^ 9,
-        Value::Tuple(t) => {
-            let c = t.h.get();
-            if c != 0 {
-                c
-            } else {
-                composite_word(v)?
-            }
-        }
-        Value::Record(r) => {
-            let c = r.h.get();
-            if c != 0 {
-                c
-            } else {
-                composite_word(v)?
-            }
-        }
-        Value::Fcn(f) => {
-            let c = f.h.get();
-            if c != 0 {
-                c
-            } else {
-                composite_word(v)?
-            }
-        }
-        _ => composite_word(v)?,
+        _ => match v.meta() {
+            Some(m) if m.h.get() != 0 => m.h.get(),
+            _ => composite_word(v)?,
+        },
     })
 }
 #[inline(never)]
@@ -2417,34 +2415,27 @@ impl Hasher {
     /// Hashes a composite value once (the result is cached in the value) and leaves its word in `self.h`.
     fn composite(&mut self, v: &Value) -> R<()> {
         self.h = 0;
-        match v {
-            Value::Tuple(t) => {
-                let mut c = t.h.get();
-                if c == 0 {
+        let Some(m) = v.meta() else {
+            return eval_err("Attempted to fingerprint a non-value (operator or lazy function).".into());
+        };
+        let mut c = m.h.get();
+        if c == 0 {
+            c = match v {
+                Value::Tuple(t) => {
                     let mut w = fn_tag(t.len());
                     for (i, x) in t.iter().enumerate() {
                         w = w.wrapping_add(entry_term(int_word(i as i64 + 1), value_word(x)?));
                     }
-                    c = w;
-                    t.h.set(c);
+                    w
                 }
-                self.h = c;
-            }
-            Value::Record(r) => {
-                let mut c = r.h.get();
-                if c == 0 {
+                Value::Record(r) => {
                     let mut w = fn_tag(r.names.len());
                     for i in 0..r.names.len() {
                         w = w.wrapping_add(entry_term(str_word(r.names[i]), value_word(&r.vals[i])?));
                     }
-                    c = w;
-                    r.h.set(c);
+                    w
                 }
-                self.h = c;
-            }
-            Value::Set(s) => {
-                let mut c = s.h.get();
-                if c == 0 {
+                Value::Set(s) => {
                     let mut w;
                     if let SetK::Interval(lo, hi) = &s.k {
                         // the same as the enumerated set, without materializing it
@@ -2460,25 +2451,20 @@ impl Hasher {
                             w = w.wrapping_add(elem_term(value_word(x)?));
                         }
                     }
-                    c = w;
-                    s.h.set(c);
+                    w
                 }
-                self.h = c;
-            }
-            Value::Fcn(f) => {
-                let mut c = f.h.get();
-                if c == 0 {
+                Value::Fcn(f) => {
                     let mut w = fn_tag(f.dom.len());
                     for i in 0..f.dom.len() {
                         w = w.wrapping_add(entry_term(value_word(&f.dom[i])?, value_word(&f.vals[i])?));
                     }
-                    c = w;
-                    f.h.set(c);
+                    w
                 }
-                self.h = c;
-            }
-            _ => return eval_err("Attempted to fingerprint a non-value (operator or lazy function).".into()),
+                _ => unreachable!(),
+            };
+            m.h.set(c);
         }
+        self.h = c;
         Ok(())
     }
 }

@@ -604,6 +604,10 @@ impl IdStore {
     fn row(&self, i: usize) -> &[crate::hashcons::Id] {
         &self.ids[(i - self.base) * self.nv..(i - self.base + 1) * self.nv]
     }
+    /// The rows of the states from `i` on.
+    fn rows_from(&self, i: usize) -> &[crate::hashcons::Id] {
+        &self.ids[(i - self.base) * self.nv..]
+    }
     /// The rows of the states before `upto` are not needed again.
     fn release(&mut self, upto: usize) {
         self.gone = upto;
@@ -3209,6 +3213,10 @@ impl<'a> Checker<'a> {
             }
             step_states.clear();
             let lvl = self.level_of(sid);
+            if idmode && lvl != self.cur_level {
+                // (the states are rows of ids: the table holds the nodes of values no state is made of)
+                crate::hashcons::sweep(self.store.rows_from(sid));
+            }
             self.cur_level = lvl;
             self.sync_stats();
             if let Some(log) = &self.tlog {

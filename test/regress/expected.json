@@ -5373,5 +5373,15 @@
   "exit": 255,
   "generated": 9,
   "distinct": 8
+ },
+ "values-let-go-come-back": {
+  "exit": 0,
+  "generated": 49741,
+  "distinct": 11048
+ },
+ "record-let-go-not-in-set": {
+  "exit": 0,
+  "generated": 26,
+  "distinct": 18
  }
 }

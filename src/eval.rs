@@ -3116,7 +3116,8 @@ impl Evaluator {
     }
     /// `[f EXCEPT !path = leaf(old)]` from position `i` of the path: `leaf` computes the new value of the
     /// element from its old one. A level that nothing else holds (made by an earlier path of the same
-    /// EXCEPT) is changed in place, with its element taken out, so that the levels below it can be too.
+    /// EXCEPT) is changed in place (`Rc::make_mut`; another is copied first), with its element taken
+    /// out, so that the levels below it can be too.
     pub(crate) fn except_with(&self, f: Value, path: &[Value], i: usize, leaf: &mut dyn FnMut(Value) -> R<Value>, n: N) -> R<Value> {
         let key = &path[i];
         let last = i == path.len() - 1;
@@ -3133,16 +3134,10 @@ impl Evaluator {
                     Value::Int(k) if *k >= 1 && *k as usize <= t.len() => *k as usize - 1,
                     _ => return Ok(Value::Tuple(t)),
                 };
-                if let Some(v) = Rc::get_mut(&mut t) {
-                    v.e[k] = upd(std::mem::replace(&mut v.e[k], Value::Undef))?;
-                    v.h.set(0);
-                    v.canon.set(0);
-                    return Ok(Value::Tuple(t));
-                }
-                let nv = upd(t[k].clone())?;
-                let mut e = t.e.clone();
-                e[k] = nv;
-                Ok(Value::Tuple(TupleV::rc(e)))
+                let v = Rc::make_mut(&mut t);
+                v.e[k] = upd(std::mem::replace(&mut v.e[k], Value::Undef))?;
+                v.m.reset();
+                Ok(Value::Tuple(t))
             }
             Value::Record(mut r) => {
                 let k = match key {
@@ -3153,32 +3148,20 @@ impl Evaluator {
                     Some(k) => k,
                     None => return Ok(Value::Record(r)),
                 };
-                if let Some(v) = Rc::get_mut(&mut r) {
-                    v.vals[k] = upd(std::mem::replace(&mut v.vals[k], Value::Undef))?;
-                    v.h.set(0);
-                    v.canon.set(0);
-                    return Ok(Value::Record(r));
-                }
-                let nv = upd(r.vals[k].clone())?;
-                let mut vals = r.vals.clone();
-                vals[k] = nv;
-                Ok(Value::Record(Rc::new(RecordV::new(r.names.clone(), vals))))
+                let v = Rc::make_mut(&mut r);
+                v.vals[k] = upd(std::mem::replace(&mut v.vals[k], Value::Undef))?;
+                v.m.reset();
+                Ok(Value::Record(r))
             }
             Value::Fcn(mut fc) => {
                 let k = match bsearch(&fc.dom, key)? {
                     Some(k) => k,
                     None => return Ok(Value::Fcn(fc)),
                 };
-                if let Some(v) = Rc::get_mut(&mut fc) {
-                    v.vals[k] = upd(std::mem::replace(&mut v.vals[k], Value::Undef))?;
-                    v.h.set(0);
-                    v.canon.set(0);
-                    return Ok(Value::Fcn(fc));
-                }
-                let nv = upd(fc.vals[k].clone())?;
-                let mut vals = fc.vals.clone();
-                vals[k] = nv;
-                Ok(Value::Fcn(Rc::new(FcnV::new(fc.dom.clone(), vals))))
+                let v = Rc::make_mut(&mut fc);
+                v.vals[k] = upd(std::mem::replace(&mut v.vals[k], Value::Undef))?;
+                v.m.reset();
+                Ok(Value::Fcn(fc))
             }
             Value::LazyFcn(lf) => {
                 let d = lf.domain(self)?;

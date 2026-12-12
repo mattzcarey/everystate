@@ -93,7 +93,35 @@ struct Table {
     /// the kinds of the values of the first record of scalars interned with given field names, two
     /// bits a field (`regular`)
     kinds: HashMap<Box<[StrId]>, u64, FxBuild>,
+    /// id -> where the ids of its node's parts are in `packed` (0: nowhere). A node that only the table
+    /// holds is let go at a level's start (`sweep`), and built again from its parts when it is asked
+    /// for (`unpack`); the run stays, so that it can be let go again without packing it again.
+    at: Vec<u32>,
+    /// runs of `at`: a head (`kind | parts << 2`, `PACK_*`), for a record or a function the index of
+    /// its names or domain in `heads`, then the ids of the parts
+    packed: Vec<u32>,
+    /// the field names and the domains of the runs, and the index of each by its parts (`pack`)
+    heads: Vec<Head>,
+    head_of: HashMap<Box<[u32]>, u32, FxBuild>,
+    /// `sweep` has looked at the ids below this one, and kept the nodes of those in `live` (the nodes
+    /// built again since are there too)
+    swept: usize,
+    live: Vec<Id>,
+    /// whether `sweep` ran on this table (`unpack` then notes what it builds in `live`)
+    sweeps: bool,
+    /// the values of the states to expand, a bit an id (`sweep`)
+    needed: Vec<u64>,
 }
+/// The names of a record or the domain of a function let go (`Table::packed`).
+enum Head {
+    Names(Rc<Vec<StrId>>),
+    Dom(Rc<Vec<Value>>),
+}
+/// The kinds of node a run of `Table::packed` is.
+const PACK_TUPLE: u32 = 0;
+const PACK_RECORD: u32 = 1;
+const PACK_FCN: u32 = 2;
+const PACK_SET: u32 = 3;
 /// The bit of a packed `Shape` that marks a regular node (`Table::regular`).
 const REGULAR: u32 = 8;
 /// The most elements a regular set has: scanning 128 costs less than a binary search comparing
@@ -104,7 +132,7 @@ impl Table {
     fn new() -> Table {
         let epoch = (NEXT_EPOCH.fetch_add(1, Ordering::Relaxed) as u64) << 32;
         EPOCH.with(|e| e.set(epoch));
-        Table { epoch, vals: vec![Value::Undef], words: vec![0], shapes: vec![0], slots: vec![0; 1 << 12], mask: (1 << 12) - 1, kept: 0, gone: Default::default(), source: None, revived: 0, kinds: Default::default() }
+        Table { epoch, vals: vec![Value::Undef], words: vec![0], shapes: vec![0], slots: vec![0; 1 << 12], mask: (1 << 12) - 1, kept: 0, gone: Default::default(), source: None, revived: 0, kinds: Default::default(), at: vec![], packed: vec![0], heads: vec![], head_of: Default::default(), swept: 1, live: vec![], sweeps: false, needed: vec![] }
     }
 
     #[inline]
@@ -117,11 +145,7 @@ impl Table {
     fn is_canon(&self, v: &Value) -> bool {
         match v {
             Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Model(_) => true,
-            Value::Tuple(t) => self.is_mine(t.canon.get()),
-            Value::Record(r) => self.is_mine(r.canon.get()),
-            Value::Fcn(f) => self.is_mine(f.canon.get()),
-            Value::Set(s) => self.is_mine(s.canon.get()),
-            _ => false,
+            _ => v.meta().is_some_and(|m| self.is_mine(m.canon.get())),
         }
     }
 
@@ -129,12 +153,11 @@ impl Table {
     fn canon(&mut self, v: &Value) -> Option<Value> {
         match v {
             Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Model(_) => Some(v.clone()),
-            Value::Tuple(t) if self.is_mine(t.canon.get()) => Some(v.clone()),
-            Value::Record(r) if self.is_mine(r.canon.get()) => Some(v.clone()),
-            Value::Fcn(f) if self.is_mine(f.canon.get()) => Some(v.clone()),
-            Value::Set(s) if self.is_mine(s.canon.get()) => Some(v.clone()),
-            Value::Tuple(_) | Value::Record(_) | Value::Fcn(_) | Value::Set(_) => self.intern(v),
-            _ => None,
+            _ => match v.meta() {
+                Some(m) if self.is_mine(m.canon.get()) => Some(v.clone()),
+                Some(_) => self.intern(v),
+                None => None,
+            },
         }
     }
 
@@ -174,6 +197,8 @@ impl Table {
         Some(tag(&c) as Id)
     }
 
+    // (inlined in `id`, where it is hot; `part_id` calls it too, and that alone stopped the inlining)
+    #[inline(always)]
     fn scalar_id(&mut self, v: &Value) -> Id {
         let w = value_word(v).expect("a scalar has a word");
         let mut i = (spread(w) as usize) & self.mask;
@@ -235,7 +260,7 @@ impl Table {
             Value::Set(s) => match &s.k {
                 // (a longer one is not: `in_regular` scans every element, where the binary search
                 // compares a few, and this pass over them would cost every set that is built)
-                SetK::Enum(es) if es.len() <= REGULAR_SET => es.iter().all(|x| matches!(x, Value::Record(r) if self.shapes[r.canon.get() as u32 as usize] & REGULAR != 0)),
+                SetK::Enum(es) if es.len() <= REGULAR_SET => es.iter().all(|x| matches!(x, Value::Record(r) if self.shapes[r.m.canon.get() as u32 as usize] & REGULAR != 0)),
                 _ => false,
             },
             _ => false,
@@ -302,6 +327,19 @@ impl Table {
                     return Some(self.vals[id].clone());
                 }
                 if matches!(self.vals[id], Value::Undef) {
+                    if let Some(&at) = self.at.get(id).filter(|&&at| at != 0) {
+                        // (packed: its parts tell, and this node becomes its node)
+                        if self.same_parts(at as usize, &node) {
+                            mark(&node, self.epoch | id as u64);
+                            self.vals[id] = node.clone();
+                            if self.sweeps {
+                                self.live.push(id as Id);
+                            }
+                            return Some(node);
+                        }
+                        i = (i + 1) & self.mask;
+                        continue;
+                    }
                     // (let go: only its node can tell whether it is this value; building it may move
                     // the slots, so look again)
                     self.revive(id as Id);
@@ -330,7 +368,6 @@ impl Table {
     }
 
     /// Whether `id` has a composite node that only the table holds.
-    #[cfg(not(target_arch = "wasm32"))]
     fn alone(&self, id: Id) -> bool {
         match self.vals.get(id as usize) {
             Some(Value::Tuple(t)) => Rc::strong_count(t) == 1,
@@ -345,6 +382,9 @@ impl Table {
     /// under the same id, so what was computed from the id still holds.
     #[cold]
     fn revive(&mut self, id: Id) -> Value {
+        if let Some(&at) = self.at.get(id as usize).filter(|&&at| at != 0) {
+            return self.unpack(id, at as usize);
+        }
         let name = self.gone.remove(&id).expect("a value without a node has a name");
         self.revived += 1;
         let raw = (self.source.as_mut().expect("a value without a node has a source"))(name);
@@ -364,16 +404,159 @@ impl Table {
         self.vals[id as usize].clone()
     }
 
-    /// Every node that was let go, back.
-    #[cold]
-    fn revive_all(&mut self) {
-        let ids: Vec<Id> = self.gone.keys().copied().collect();
-        for id in ids {
-            // (building one node builds the parts of it that were let go)
-            if self.gone.contains_key(&id) {
-                self.revive(id);
+    /// Lets go of the nodes that only the table holds, but for the values of the states about to be
+    /// expanded (the ids in `rows`), keeping each as the ids of its parts (`packed`). It looks at the
+    /// nodes interned since it last ran, then at those it kept then and those built again since
+    /// (`live`), where every other node with a smaller id is.
+    fn sweep(&mut self, rows: &[Id]) {
+        self.sweeps = true;
+        let end = self.vals.len();
+        self.at.resize(end, 0);
+        self.needed.clear();
+        self.needed.resize(end.div_ceil(64), 0);
+        // (an immediate id is past the end of `needed`; this pass goes over every row of the level)
+        let needed = &mut self.needed[..];
+        for &x in rows {
+            if let Some(w) = needed.get_mut(x as usize / 64) {
+                *w |= 1 << (x % 64);
             }
         }
+        // (from the last: a node is interned after its parts, which it holds until it is let go)
+        let look: Vec<Id> = (self.swept as Id..end as Id).rev().chain(std::mem::take(&mut self.live)).collect();
+        self.swept = end;
+        for id in look {
+            if self.needed[id as usize / 64] & 1 << (id % 64) != 0 || !self.alone(id) {
+                if self.vals[id as usize].meta().is_some() {
+                    self.live.push(id);
+                }
+                continue;
+            }
+            let node = std::mem::replace(&mut self.vals[id as usize], Value::Undef);
+            if self.at[id as usize] == 0 && !self.pack(id, &node) {
+                self.vals[id as usize] = node;
+            }
+        }
+    }
+
+    /// Writes the ids of the parts of `node`, the node of `id`, as a run of `packed`; false when one
+    /// has none.
+    fn pack(&mut self, id: Id, node: &Value) -> bool {
+        let (kind, head, parts): (u32, Option<Head>, &[Value]) = match node {
+            Value::Tuple(t) => (PACK_TUPLE, None, &t.e),
+            Value::Record(r) => (PACK_RECORD, Some(Head::Names(r.names.clone())), &r.vals),
+            Value::Fcn(f) => (PACK_FCN, Some(Head::Dom(f.dom.clone())), &f.vals),
+            Value::Set(s) => match &s.k {
+                SetK::Enum(e) => (PACK_SET, None, e),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let start = self.packed.len();
+        if parts.len() >= 1 << 30 || start + parts.len() + 2 > u32::MAX as usize {
+            return false;
+        }
+        self.packed.push(kind | (parts.len() as u32) << 2);
+        if let Some(h) = head {
+            // (one entry for equal names or domains: a domain is the ids of its elements; the kind
+            // first, so that names and a domain with the same numbers do not share one)
+            let key: Option<Vec<u32>> = match &h {
+                Head::Names(n) => Some(std::iter::once(kind).chain(n.iter().map(|x| x.0)).collect()),
+                Head::Dom(d) => std::iter::once(Some(kind)).chain(d.iter().map(|x| self.part_id(x))).collect(),
+            };
+            let Some(key) = key else {
+                self.packed.truncate(start);
+                return false;
+            };
+            let i = match self.head_of.get(&key[..]) {
+                Some(&i) => i,
+                None => {
+                    self.heads.push(h);
+                    self.head_of.insert(key.into(), self.heads.len() as u32 - 1);
+                    self.heads.len() as u32 - 1
+                }
+            };
+            self.packed.push(i);
+        }
+        for x in parts {
+            match self.part_id(x) {
+                Some(x) => self.packed.push(x),
+                None => {
+                    self.packed.truncate(start);
+                    return false;
+                }
+            }
+        }
+        self.at[id as usize] = start as u32;
+        true
+    }
+
+    /// The id of a part of a node: the parts are canonical, so a scalar has an id (made if it has none
+    /// yet) and a composite its tag.
+    fn part_id(&mut self, x: &Value) -> Option<Id> {
+        match x {
+            _ if immediate(x).is_some() => immediate(x),
+            Value::Int(_) | Value::Str(_) | Value::Model(_) => Some(self.scalar_id(x)),
+            _ if self.is_mine(tag(x)) => Some(tag(x) as Id),
+            _ => None,
+        }
+    }
+
+    /// Whether a node with canonical children is the one packed at `at` of `packed`.
+    fn same_parts(&self, at: usize, node: &Value) -> bool {
+        let (kind, n) = (self.packed[at] & 3, (self.packed[at] >> 2) as usize);
+        let head = || &self.heads[self.packed[at + 1] as usize];
+        let (from, parts): (usize, &[Value]) = match (kind, node) {
+            (PACK_TUPLE, Value::Tuple(t)) => (at + 1, &t.e),
+            (PACK_SET, Value::Set(s)) => match &s.k {
+                SetK::Enum(e) => (at + 1, e),
+                _ => return false,
+            },
+            (PACK_RECORD, Value::Record(r)) => match head() {
+                Head::Names(names) if Rc::ptr_eq(names, &r.names) || names[..] == r.names[..] => (at + 2, &r.vals),
+                _ => return false,
+            },
+            (PACK_FCN, Value::Fcn(f)) => match head() {
+                Head::Dom(dom) if Rc::ptr_eq(dom, &f.dom) || all_ident(dom, &f.dom) => (at + 2, &f.vals),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        n == parts.len()
+            && parts.iter().zip(&self.packed[from..from + n]).all(|(x, &y)| match x {
+                _ if y >= IMMEDIATE => immediate(x) == Some(y),
+                Value::Int(_) | Value::Str(_) | Value::Model(_) => ident_child(x, &self.vals[y as usize]),
+                _ => tag(x) == self.epoch | y as u64,
+            })
+    }
+
+    /// The node of `id` built again from its run at `at` of `packed`.
+    #[cold]
+    fn unpack(&mut self, id: Id, at: usize) -> Value {
+        let (kind, n) = (self.packed[at] & 3, (self.packed[at] >> 2) as usize);
+        let from = at + 1 + matches!(kind, PACK_RECORD | PACK_FCN) as usize;
+        let mut parts = Vec::with_capacity(n);
+        for i in from..from + n {
+            let x = self.packed[i];
+            parts.push(if x >= IMMEDIATE { immediate_value(x) } else { self.value(x) });
+        }
+        let node = match kind {
+            PACK_TUPLE => Value::Tuple(TupleV::rc(parts)),
+            PACK_SET => SetV::of(parts),
+            _ => match &self.heads[self.packed[at + 1] as usize] {
+                Head::Names(names) => Value::Record(Rc::new(RecordV::new(names.clone(), parts))),
+                Head::Dom(dom) => Value::Fcn(Rc::new(FcnV::new(dom.clone(), parts))),
+            },
+        };
+        debug_assert_eq!(value_word(&node).ok(), Some(self.words[id as usize]));
+        let m = node.meta().expect("a composite node");
+        m.h.set(self.words[id as usize]);
+        m.canon.set(self.epoch | id as u64);
+        self.revived += 1;
+        if self.sweeps {
+            self.live.push(id);
+        }
+        self.vals[id as usize] = node.clone();
+        node
     }
 
     fn grow(&mut self) {
@@ -393,27 +576,16 @@ impl Table {
 /// Marks a composite node as the table's (`tag`: epoch and id); its number of elements.
 #[inline(always)]
 fn mark(node: &Value, tag: u64) -> usize {
+    node.meta().expect("a composite node").canon.set(tag);
     // (a function's domain is mostly shared with other functions: not counted)
     match node {
-        Value::Tuple(t) => {
-            t.canon.set(tag);
-            t.e.len()
-        }
-        Value::Record(r) => {
-            r.canon.set(tag);
-            r.vals.len()
-        }
-        Value::Fcn(f) => {
-            f.canon.set(tag);
-            f.vals.len()
-        }
-        Value::Set(s) => {
-            s.canon.set(tag);
-            match &s.k {
-                SetK::Enum(e) => e.len(),
-                _ => 0,
-            }
-        }
+        Value::Tuple(t) => t.e.len(),
+        Value::Record(r) => r.vals.len(),
+        Value::Fcn(f) => f.vals.len(),
+        Value::Set(s) => match &s.k {
+            SetK::Enum(e) => e.len(),
+            _ => 0,
+        },
         _ => unreachable!(),
     }
 }
@@ -478,13 +650,11 @@ pub fn canon(v: &Value) -> Option<Value> {
 /// The id of the canonical value equal to `v` (interning it), or None when `v` cannot be interned.
 #[inline]
 pub fn id(v: &Value) -> Option<Id> {
-    match v {
-        Value::Tuple(t) if is_current(t.canon.get()) => Some(t.canon.get() as Id),
-        Value::Record(r) if is_current(r.canon.get()) => Some(r.canon.get() as Id),
-        Value::Fcn(f) if is_current(f.canon.get()) => Some(f.canon.get() as Id),
-        Value::Set(s) if is_current(s.canon.get()) => Some(s.canon.get() as Id),
-        _ => TABLE.with(|t| t.borrow_mut().id(v)),
+    let t = tag(v);
+    if is_current(t) {
+        return Some(t as Id);
     }
+    TABLE.with(|t| t.borrow_mut().id(v))
 }
 
 /// The id of `v` when it is a canonical composite of this thread's table (no interning, no borrow).
@@ -548,7 +718,8 @@ pub fn word(id: Id) -> u64 {
 
 /// Whether the record with id `e` is an element of the set with id `set`, where both are regular
 /// (`Table::regular`): the answer of `SetV::contains`, which cannot fail there, by looking for the
-/// record's node among the set's elements. None for any other pair, and for a node that was let go.
+/// record's node among the set's elements. None for any other pair, and for a set that was let go
+/// (the step cache asks of the sets of the states being expanded, which are held).
 pub fn in_regular(set: Id, e: Id) -> Option<bool> {
     if set >= IMMEDIATE || e >= IMMEDIATE {
         return None;
@@ -567,9 +738,26 @@ pub fn in_regular(set: Id, e: Id) -> Option<bool> {
                 }
                 _ => None,
             },
+            // (a record let go is in no set that has its node: that set would have held it)
+            (Value::Set(s), Value::Undef) => match &s.k {
+                SetK::Enum(es) => {
+                    debug_assert!(!es.iter().any(|x| tag(x) as Id == e));
+                    Some(false)
+                }
+                _ => None,
+            },
             _ => None,
         }
     })
+}
+
+/// Lets go of the nodes that nothing but the table holds, but for the values in `rows` (`Table::sweep`).
+/// For the thread that keeps the states as rows of ids, at the start of a level, with the rows of the
+/// states of that level.
+#[cold]
+#[inline(never)]
+pub fn sweep(rows: &[Id]) {
+    TABLE.with(|t| t.borrow_mut().sweep(rows))
 }
 
 /// What kind of value a node is, as the word deltas of `stepcache::delta_word` need to know it.
@@ -671,14 +859,14 @@ pub fn is_immediate(id: Id) -> bool {
     (IMMEDIATE..NOT_INTERNED).contains(&id)
 }
 
-/// Read access to the values by id, for loops over many ids (`with_ids`).
+/// Access to the values by id, for loops over many ids (`with_ids`).
 pub struct Ids<'a> {
-    vals: &'a [Value],
+    t: &'a mut Table,
 }
 impl Ids<'_> {
     #[inline]
-    pub fn value(&self, id: Id) -> Value {
-        if id >= IMMEDIATE { immediate_value(id) } else { self.vals[id as usize].clone() }
+    pub fn value(&mut self, id: Id) -> Value {
+        if id >= IMMEDIATE { immediate_value(id) } else { self.t.value(id) }
     }
 }
 
@@ -699,17 +887,10 @@ pub fn with_words<T>(f: impl FnOnce(&Words) -> T) -> T {
     TABLE.with(|t| f(&Words { words: &t.borrow().words }))
 }
 
-/// Runs `f` with read access to the values and words by id. `f` must not intern anything.
+/// Runs `f` with access to the values by id. `f` must not intern anything.
 #[inline]
-pub fn with_ids<T>(f: impl FnOnce(&Ids) -> T) -> T {
-    TABLE.with(|t| {
-        // (the nodes are handed out as they are: none may be missing)
-        if !t.borrow().gone.is_empty() {
-            t.borrow_mut().revive_all();
-        }
-        let t = t.borrow();
-        f(&Ids { vals: &t.vals })
-    })
+pub fn with_ids<T>(f: impl FnOnce(&mut Ids) -> T) -> T {
+    TABLE.with(|t| f(&mut Ids { t: &mut t.borrow_mut() }))
 }
 
 /// Whether a tag marks a node of this thread's current table.
@@ -731,13 +912,7 @@ pub fn canon_or_keep(v: Value) -> Value {
 /// epoch, so it can key a memo of results computed from that value.
 #[inline]
 pub fn tag(v: &Value) -> u64 {
-    match v {
-        Value::Tuple(t) => t.canon.get(),
-        Value::Record(r) => r.canon.get(),
-        Value::Fcn(f) => f.canon.get(),
-        Value::Set(s) => s.canon.get(),
-        _ => 0,
-    }
+    v.meta().map_or(0, |m| m.canon.get())
 }
 
 /// Empties this thread's table and moves to a new epoch.
@@ -924,6 +1099,70 @@ mod tests {
         });
         assert_eq!(revived(), 5);
         assert_eq!((id(&made(7)), id(&tup(vec![Value::Int(8)]))), (Some(a), Some(part)));
+    }
+
+    #[test]
+    fn a_swept_node_comes_back_under_its_id() {
+        reset();
+        let rec = |n: i64| make_record(&[str_id("a"), str_id("b")], vec![Value::Int(n), Value::Str(str_id("x"))]);
+        let set = |ns: &[i64]| SetV::of(ns.iter().map(|&n| rec(n)).collect());
+        let fcn = |n: i64| make_fcn(&[Value::Int(2), Value::Int(5)], vec![set(&[n]), Value::Int(n)]);
+        let (r1, r3, s) = (id(&rec(1)).unwrap(), id(&rec(3)).unwrap(), id(&set(&[1, 2])).unwrap());
+        let t = id(&tup(vec![set(&[1, 2]), Value::Int(5), fcn(7)])).unwrap();
+        let w = word(t);
+        assert_eq!(in_regular(s, r1), Some(true));
+        // (nothing holds them but the table: all go, but for what the rows to expand have)
+        let kept = id(&tup(vec![rec(9)])).unwrap();
+        sweep(&[kept]);
+        let gone = |x: Id| TABLE.with(|tb| matches!(tb.borrow().vals[x as usize], Value::Undef));
+        assert!(gone(r1) && gone(r3) && gone(s) && gone(t) && !gone(kept));
+        // a set let go is left to the comparison, and a record let go is in no set held
+        assert_eq!((in_regular(s, r1), in_regular(s, r3)), (None, None));
+        let live = value(id(&set(&[1, 4])).unwrap());
+        assert_eq!(in_regular(id_if_canonical(&live).unwrap(), r3), Some(false));
+        // an equal value takes the id, on the node made for it
+        let before = revived();
+        assert_eq!(id(&set(&[1, 2])), Some(s));
+        assert_eq!(revived(), before);
+        // the value by id is built again from the ids of its parts, with its word (and so are the
+        // function, its set and that set's record, which went with it; the other set is the one above)
+        let v = value(t);
+        assert_eq!((id_if_canonical(&v), word(t), revived()), (Some(t), w, before + 4));
+        assert_eq!(value_word(&v).unwrap(), value_word(&tup(vec![set(&[1, 2]), Value::Int(5), fcn(7)])).unwrap());
+        match &v {
+            Value::Tuple(x) => {
+                assert_eq!(ident(&x.e[0], &value(s)), Some(true));
+                assert_eq!(fmt(&x.e[2]), fmt(&fcn(7)));
+            }
+            _ => unreachable!(),
+        }
+        // held, it stays; let go again, it needs no new run
+        sweep(&[]);
+        assert!(!gone(t));
+        let runs = TABLE.with(|tb| tb.borrow().packed.len());
+        drop(v);
+        sweep(&[]);
+        assert!(gone(t) && TABLE.with(|tb| tb.borrow().packed.len()) == runs);
+        with_ids(|ids| assert!(matches!(ids.value(t), Value::Tuple(_))));
+    }
+
+    #[test]
+    fn names_and_a_domain_with_the_same_numbers_stay_apart() {
+        reset();
+        let a = str_id("a");
+        // a domain whose element has the id one more than the string id of the field name
+        while len() < a.0 as usize {
+            id(&tup(vec![Value::Int(-(len() as i64) - 10)])).unwrap();
+        }
+        let d = tup(vec![Value::Int(-1)]);
+        assert_eq!(id(&d), Some(a.0 + 1));
+        let r = id(&make_record(&[a], vec![Value::Int(0)])).unwrap();
+        let f = id(&make_fcn(&[d], vec![Value::Int(0)])).unwrap();
+        sweep(&[]);
+        let gone = |x: Id| TABLE.with(|tb| matches!(tb.borrow().vals[x as usize], Value::Undef));
+        assert!(gone(r) && gone(f));
+        assert_eq!(fmt(&value(r)), "[a |-> 0]");
+        assert_eq!(fmt(&value(f)), "(<<-1>> :> 0)");
     }
 
     #[test]

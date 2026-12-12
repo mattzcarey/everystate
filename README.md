@@ -430,9 +430,11 @@ everystate stays an interpreter so that it needs no compiler and runs in the bro
 
 Memory: a safety check does not keep a state once it has been expanded, so beyond the values that
 states share it holds 40 to 65 bytes per distinct state (the fingerprint twice, the parent and the
-action), with any number of workers: 732 MB for a 14-million-state model. A counterexample's states
-are found again by taking its steps. With temporal properties the graph is in memory (five bytes
-a step where the specification has at most 255 actions) and, like TLC, the truth values of the properties' predicates, which the search evaluates in
+action), with any number of workers: 732 MB for a 14-million-state model. With one worker a value
+that no state left to expand is made of keeps only the ids of its parts (PaxosCommit, 1.3 million
+states: 320 MB). A counterexample's states are found again by taking its steps. With temporal
+properties the graph is in memory (five bytes a step where the specification has at most 255
+actions) and, like TLC, the truth values of the properties' predicates, which the search evaluates in
 every state it expands; the states are then not kept either. That holds when the fairness conditions
 are `WF_v` or `SF_v` of actions of the next-state relation with `v` a tuple of variables, the
 properties are built from state predicates and are not of the form `P => F` (a condition on the

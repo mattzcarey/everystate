@@ -1200,4 +1200,21 @@ Next == \\/ x < Len(Vals) /\\ x' = x + 1 /\\ msgs' = msgs \\cup {Vals[x + 1]} /\
     'branch-violated': ['Fair', 'Many', ''], 'infinitely-often-violated': ['Weak', 'Live', ''], 'eventually-always': ['Fair', 'Stable', ''],
     error: ['Fair', 'Erring', ''], 'error-kept': ['Fair', 'Erring', 'CONSTRAINT Always\n'], 'error-leads-to': ['Weak', 'Erring2', ''],
   }).map(([n, [spec, prop, more]]) => ({ name: 'live-product-' + n, file: 'LiveProduct.tla', cfg: `SPECIFICATION ${spec}\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n${more}` })),
+  // Values that come back after a level without them: the search on ids lets go of a value no state
+  // left to expand is made of (`hashcons::sweep`) and an equal value takes its id again
+  { name: 'values-let-go-come-back', cfg: INV, tla: m('ValuesBack', 'Naturals', `VARIABLES msgs, x, f
+Recs == {[t |-> "p", n |-> i] : i \\in 0..3}
+Init == msgs = {} /\\ x = 0 /\\ f = [i \\in 1..2 |-> {}]
+Next == \\/ \\E r \\in Recs : r \\notin msgs /\\ msgs' = msgs \\cup {r} /\\ UNCHANGED <<x, f>>
+        \\/ \\E r \\in msgs : msgs' = msgs \\ {r} /\\ x' = (x + 1) % 3 /\\ f' = [f EXCEPT ![1 + (x % 2)] = {r} \\cup @]
+        \\/ [t |-> "p", n |-> x] \\in msgs /\\ x' = (x + 2) % 3 /\\ f' = [i \\in 1..2 |-> {}] /\\ UNCHANGED msgs
+Inv == \\A i \\in 1..2 : f[i] \\subseteq Recs`) },
+  // a record the step cache looks for in a set of records after the search let go of it (`in_regular`):
+  // it is in none of the sets held
+  { name: 'record-let-go-not-in-set', cfg: INV, tla: m('RecBack', 'Naturals', `VARIABLES msgs, x, y
+Init == msgs = {} /\\ x = 0 /\\ y = 0
+Next == \\/ x < 5 /\\ msgs' = msgs \\cup {[t |-> "p", n |-> x]} /\\ x' = x + 1 /\\ UNCHANGED y
+        \\/ [t |-> "p", n |-> (x + 3) % 6] \\in msgs /\\ y < 4 /\\ y' = y + 1 /\\ UNCHANGED <<msgs, x>>
+        \\/ [t |-> "q", n |-> x] \\in msgs /\\ y' = 9 /\\ UNCHANGED <<msgs, x>>
+Inv == y < 9`) },
 ];
