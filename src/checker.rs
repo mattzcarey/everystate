@@ -3056,6 +3056,18 @@ impl<'a> Checker<'a> {
         tr.reverse();
         // (the search may go on after this: what it counts stays as it is)
         let extra = self.ev.extra_generated.get();
+        if Rc::ptr_eq(&tr[0].state, &self.empty) && self.inits.len() > 1 {
+            // an initial state: all of them are found again at once, as a check asks for each (one
+            // by one, each would take the initial predicate's states up to it, which is quadratic)
+            let r = self.inits_again(memo);
+            if let Err(e) = r {
+                self.ev.extra_generated.set(extra);
+                return Err(e);
+            }
+            if let Some(s) = memo.get(&(tr[0].id as u32)) {
+                tr[0].state = s.clone();
+            }
+        }
         let r = self.rebuild_trace(&mut tr);
         self.ev.extra_generated.set(extra);
         r?;
@@ -3063,6 +3075,43 @@ impl<'a> Checker<'a> {
             memo.insert(t.id as u32, t.state.clone());
         }
         Ok(tr.pop().unwrap().state)
+    }
+    /// The initial states that were released, found again into `memo` in one pass of the initial
+    /// predicate: for each, the first state it gives with the state's fingerprint that the
+    /// constraints allow, as `rebuild_trace` finds it.
+    fn inits_again(&self, memo: &mut std::collections::HashMap<u32, StateRef>) -> R<()> {
+        let mut want: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+        for &i in &self.inits {
+            if !memo.contains_key(&i) && Rc::ptr_eq(&self.state_at(i as usize), &self.empty) {
+                want.insert(self.fp_of[i as usize], i);
+            }
+        }
+        if want.is_empty() {
+            return Ok(());
+        }
+        let m = self.model;
+        let r = Self::each_init(self.ev, m, self.nvars, self.init_plans(), None, &mut |t| {
+            // (the constraints first, as the search tests them: a VIEW may fail on a state they leave out)
+            for c in &m.constraints {
+                if !self.eval_pred(c, &t, None)? {
+                    return Ok(());
+                }
+            }
+            let id = match want.get(&self.fingerprint(&t)?) {
+                Some(&id) => id,
+                None => return Ok(()),
+            };
+            want.remove(&self.fp_of[id as usize]);
+            memo.insert(id, t);
+            if want.is_empty() {
+                return Err(Box::new(Fail::Found));
+            }
+            Ok(())
+        });
+        match r {
+            Err(e) if !matches!(*e, Fail::Found) => Err(e),
+            _ => Ok(()),
+        }
     }
     /// The state that step number `place` of state `from` leads to, of its steps inside the model in
     /// the order the search takes them.
