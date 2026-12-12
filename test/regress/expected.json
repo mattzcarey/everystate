@@ -5313,5 +5313,65 @@
   "exit": 0,
   "generated": 17,
   "distinct": 9
+ },
+ "live-product-holds": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-holds-kept": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-branches-hold": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-branches-hold-kept": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-infinitely-often": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-violated": {
+  "exit": 13,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-branch-violated": {
+  "exit": 13,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-infinitely-often-violated": {
+  "exit": 13,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-eventually-always": {
+  "exit": 13,
+  "generated": 22,
+  "distinct": 12
+ },
+ "live-product-error": {
+  "exit": 255,
+  "generated": 16,
+  "distinct": 11
+ },
+ "live-product-error-kept": {
+  "exit": 255,
+  "generated": 16,
+  "distinct": 11
+ },
+ "live-product-error-leads-to": {
+  "exit": 255,
+  "generated": 9,
+  "distinct": 8
  }
 }

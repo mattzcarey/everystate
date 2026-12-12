@@ -385,3 +385,22 @@ for (const [workers, limit] of [[1, 250], [4, 450]]) {
     assert.ok(peak < limit, `peak resident memory ${peak.toFixed(0)} MB`);
   });
 }
+
+// A predicate of a property that prints (Printed.tla): the states are kept, and the check evaluates it
+// once in each state, in the order of the state numbers, when it builds the product of the graph and
+// the tableau. A check that decides a verdict without building the product (`no_violation`) leaves
+// such a predicate to the product, so it prints in that order and not in the order of its own search.
+// Java TLC 2026.11.06 prints the same nine values, but while it searches and more than once: 22 lines,
+// the first time each value in the order <<0, 0>>, <<1, 0>>, <<0, 1>>, <<1, 1>>, <<2, 0>>, ..., exit 0,
+// 14 states generated, 9 distinct.
+test('Printed: a predicate that prints is evaluated in the order of the states', () => {
+  const printed = (r: { stdout: string }) => r.stdout.split('\n').filter((l) => l.startsWith('<<'));
+  const order = ['<<0, 0>>', '<<1, 0>>', '<<0, 1>>', '<<2, 0>>', '<<1, 1>>', '<<0, 2>>', '<<2, 1>>', '<<1, 2>>', '<<2, 2>>'];
+  const cfg = 'SPECIFICATION Spec\nPROPERTY Leads\n';
+  for (const [args, env] of [[[], {}], [['-lncheck', 'final'], {}], [['-workers', '3'], PAR]] as [string[], Record<string, string>][]) {
+    const r = check('Printed', cfg, args, env);
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /^14 states generated, 9 distinct states found, 0 states left on queue\.$/m);
+    assert.deepEqual(printed(r), order, r.stdout);
+  }
+});

@@ -1155,6 +1155,20 @@ and `<>[]` conditions, as TLC does. A check (`check_group`) builds the product o
 tableau, finds its strongly connected components (edges that break a `<>[]` condition are left out) and
 looks for one that fulfils every promise and every `[]<>` condition.
 
+Whether there is such a component is decided first without the product (`Liveness::no_violation`),
+when there is no VIEW (nor `TLCGet("level")`, which is checked as under one) and the tableau has at most
+eight particles. A node (s, p) is the number s·P + p, its edges are made when they are followed, from
+those of state s and the successors of particle p and in the order the product has them, and the
+components are found by Pearce's algorithm (one number per node and one bit: "A space-efficient
+algorithm for finding strongly connected components", 2016). Its roots are the initial nodes and the
+nodes behind an edge that the `<>[]` conditions rule out, so it meets the nodes of the product. The
+product is built and searched as before only when this finds a component that fulfils a model, or an
+evaluation fails, so the counterexample and the error reported are those of the product. It evaluates
+whatever the product's search would (a condition on every member of a component, not up to the first
+that has it), so it cannot miss an error that search would meet; and a predicate that may print or
+give another value when evaluated again is left to the product, which evaluates in the order it did
+(`test/liveness/Printed`).
+
 Which component, which way into it and which cycle are TLC's choices, and they are made again once a
 violation is known (`Liveness::tlc_choice`; a run without a violation does none of this). TLC checks
 the models one after the other, each over the whole graph (`LiveWorker.checkSccs`): a depth-first
@@ -1242,15 +1256,22 @@ Where the values of the predicates come from is one of two things, decided befor
   the two on the same models.
 
 What a check holds while it runs, beyond the states and the steps: its own copy of the graph without
-repeated steps and with the stuttering step (`e_to`, `e_act`: eight bytes per edge, kept with the
-predicates' values from one periodic check to the next, `Kept`; without the states this is the only
-copy, `LiveBits`), a byte per state or edge for every predicate evaluated, and for one branch at a time the
-product graph, which has several times the edges of the state graph: per node its state, particle
-and first edge, per edge the node it leads to and which edge of the state it comes from (`Adj`,
-`Places`: five bytes where a state has at most 256 edges), and the arrays of the component search.
-On a model of 1.27 million states and 6.5 million steps with six branches of three particles that is
-about 380 MB of the 580 MB allocated at the peak (670 MB resident); the product's edges are the
-largest part of it.
+repeated steps and with the stuttering step (`e_to`, `e_act`: five bytes per edge where the model has
+at most 255 actions, six where it has at most 65,535, `Narrow`; kept with the predicates' values
+from one periodic check to the next, `LiveGraph`; without the states this is the only
+copy, `LiveBits`), two bits per state or edge for every predicate evaluated (`Tri`), and for one branch
+at a time what `no_violation` needs per node of the product: four bytes for its number, a byte for
+whether its state is consistent with its particle and two bits, and its depth-first path. Only for a branch that is
+violated is the product graph built, which has several times the edges of the state graph: per node
+its state, particle and first edge, per edge the node it leads to and which edge of the state it
+comes from (`Adj`, `Narrow`: five bytes where a state has at most 256 edges), and the arrays of the
+component search. On a model of 1.27 million states and 6.5 million steps with six branches of three
+particles (`-lncheck final`, one worker) the product took 300 MB of the 580 to 590 MB resident at the
+peak; without it the peak is 274 to 279 MB, and the run takes 7.7 s instead of 9.5 s (5.99 billion
+instructions instead of 6.87 on the same model with 132,440 states); with a byte per action and two
+bits per value it is 201 to 209 MB. A run that finds a violation searches twice, once without the
+product and once on it: 1.4 % more instructions on EWD840 with N = 6 and its false liveness property
+(45.7 billion instead of 45.1), 0.9 % on BigLive without the fairness of the workers.
 
 Under a VIEW the graph is the one TLC builds, not the graph of the states (`Liveness::view_product`;
 docs/TLC_NOTES.md 7.5 says what TLC does and where it was read). TLC has one node for each value of the
@@ -1338,7 +1359,7 @@ between 700 and 320,000 after its 3 s, depending on the model), the following on
 `LNCHECK_GROWTH` = 4. The check runs between
 two expansions, at exactly that count, so the result is the same on every machine and with any number of
 workers, and a model with fewer than 65536 states behaves as with `-lncheck final`. The factor bounds the
-cost: a check keeps the graph arrays and every evaluated predicate for the next one (`Kept`), so what is
+cost: a check keeps the graph arrays and every evaluated predicate for the next one (`LiveGraph`), so what is
 repeated is the product graph and the component search, and the periodic checks together walk at most a
 third of what the final check walks, or four thirds when the search ends right after one. On
 `test/liveness/LnShallow` with 2,000,000 states and a property that holds this is 0.9 s of a 10 s run.

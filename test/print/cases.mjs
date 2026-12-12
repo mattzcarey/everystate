@@ -7,7 +7,7 @@
 // expected.json holds, per case, what TLC printed (`java -cp tla2tools.jar:CommunityModules-deps.jar tlc2.TLC
 // -workers 1 -config T.cfg T.tla` plus `args`) without the lines `noise` matches, and TLC's exit status as
 // the last line.
-export const noise = /^(TLC2 Version|Running |Parsing file |Semantic processing of module |Linting of module |Starting\.\.\. |Computing initial states|Computed \d+ initial states|Finished computing initial states|Model checking completed|Progress\(|The depth of the complete state graph|The average outdegree|Finished in |Trace exploration spec path|CounterExample written|  Estimates of the probability|  because two distinct states|  calculated \(optimistic\)|  based on the actual fingerprints|Picked up |$)/;
+export const noise = /^(TLC2 Version|Checking temporal properties for |Finished checking temporal properties |Running |Parsing file |Semantic processing of module |Linting of module |Starting\.\.\. |Computing initial states|Computed \d+ initial states|Finished computing initial states|Model checking completed|Progress\(|The depth of the complete state graph|The average outdegree|Finished in |Trace exploration spec path|CounterExample written|  Estimates of the probability|  because two distinct states|  calculated \(optimistic\)|  based on the actual fingerprints|Picked up |$)/;
 export const cases = [
   {
     name: 'strings-printed',
@@ -601,4 +601,22 @@ Inv == /\ Cardinality(S) = 1 /\ S = {<<>>} /\ Cardinality({S, {<<1>>}}) = 2
 ====
 `,
   },
+  ...[['', ''], ['-kept', 'CONSTRAINT Always\n']].map(([n, more]) => ({
+    // 300 actions: the graph of the check keeps the action of a step in two bytes, and the counterexample
+    // names two actions past the 256th (A281 and A299, the only ones enabled); with the states not kept,
+    // and kept
+    name: 'liveness-many-actions' + n,
+    cfg: 'SPECIFICATION Spec\nPROPERTY Prop\n' + more,
+    tla: `---- MODULE T ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+${Array.from({ length: 300 }, (_, k) => `A${k + 1} == ` + (k + 1 === 281 ? "x = 0 /\\ x' = 1" : k + 1 === 299 ? "x = 1 /\\ x' = 0" : "x = 9 /\\ x' = x")).join('\n')}
+Next == ${Array.from({ length: 300 }, (_, k) => `A${k + 1}`).join(' \\/ ')}
+Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+Prop == <>(x = 7)
+Always == TRUE
+====
+`,
+  })),
 ];

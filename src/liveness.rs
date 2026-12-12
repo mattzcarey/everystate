@@ -158,15 +158,7 @@ pub struct Liveness<'a, 'b> {
     /// TLC does not fold constants through temporal operators when it decides whether a property is a
     /// tautology ([]TRUE stays a temporal formula); switched off for that test only.
     fold_temporal: bool,
-    // graph
-    s: usize,
-    e_start: Vec<u32>,
-    e_to: Vec<u32>,
-    e_act: Vec<i32>,
-    /// values of the state-level and the action-level atoms, by atom id, then by state or edge number:
-    /// 0 = not evaluated, 1 = false, 2 = true; an atom never evaluated has an empty table
-    state_cache: Vec<Vec<u8>>,
-    edge_cache: Vec<Vec<u8>>,
+    lg: LiveGraph,
     /// the state last evaluated in, and the state last stepped to (`state`)
     recent: [Option<(usize, StateRef)>; 2],
     groups: Option<Vec<Group>>,
@@ -202,6 +194,122 @@ pub struct Liveness<'a, 'b> {
     step_w: usize,
 }
 
+/// The state graph a check works on, without repeated steps and with the stuttering step, and the
+/// values of the predicates on it. It is kept from one check of a growing graph to the next (in
+/// `PreparedLiveness`, or in `LiveBits` without the states).
+#[derive(Default)]
+struct LiveGraph {
+    /// the states of the graph; the edges of state `i` are `e_start[i]..e_start[i + 1]` in `e_to` (the
+    /// state reached) and `e_act` (the action: `act`)
+    s: usize,
+    e_start: Vec<u32>,
+    e_to: Vec<u32>,
+    e_act: Narrow,
+    /// values of the state-level and the action-level atoms, by atom id, then by state or edge number:
+    /// 0 = not evaluated, 1 = false, 2 = true; an atom never evaluated has an empty table
+    state_cache: Vec<Tri>,
+    edge_cache: Vec<Tri>,
+}
+
+/// Numbers 0, 1 and 2 (the values of a predicate: not evaluated, false, true), two bits each. The
+/// bits past the end are 0.
+#[derive(Clone, Default)]
+struct Tri {
+    words: Vec<u64>,
+    len: usize,
+}
+impl Tri {
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    #[inline]
+    fn get(&self, i: usize) -> u8 {
+        debug_assert!(i < self.len);
+        (self.words[i / 32] >> (i % 32 * 2) & 3) as u8
+    }
+    #[inline]
+    fn set(&mut self, i: usize, x: u8) {
+        debug_assert!(i < self.len && x < 3);
+        let (w, at) = (&mut self.words[i / 32], i % 32 * 2);
+        *w = *w & !(3 << at) | (x as u64) << at;
+    }
+    #[inline]
+    fn push(&mut self, x: u8) {
+        debug_assert!(x < 3);
+        let at = self.len % 32;
+        if at == 0 {
+            self.words.push(x as u64);
+        } else {
+            *self.words.last_mut().unwrap() |= (x as u64) << (at * 2);
+        }
+        self.len += 1;
+    }
+    /// `k` more numbers, all `x`.
+    #[inline]
+    fn extend(&mut self, k: usize, x: u8) {
+        let at = self.len % 32;
+        if at != 0 && at + k <= 32 {
+            // (they fit in the last word)
+            let ones = (1 << (2 * k)) - 1;
+            *self.words.last_mut().unwrap() |= (x as u64 * 0x5555_5555_5555_5555 & ones) << (2 * at);
+            self.len += k;
+        } else {
+            self.resize(self.len + k, x);
+        }
+    }
+    fn truncate(&mut self, n: usize) {
+        if n < self.len {
+            self.resize(n, 0);
+        }
+    }
+    /// `n` numbers: those past `n` go, and new ones are `x`.
+    fn resize(&mut self, n: usize, x: u8) {
+        if n <= self.len {
+            self.words.truncate(n.div_ceil(32));
+            if n % 32 != 0 {
+                self.words[n / 32] &= (1 << (n % 32 * 2)) - 1;
+            }
+            self.len = n;
+            return;
+        }
+        self.words.resize(n.div_ceil(32), 0);
+        // (a word at a time: x in each of the places of the word that are new)
+        let (fill, mut i) = (x as u64 * 0x5555_5555_5555_5555, self.len);
+        while x != 0 && i < n {
+            let (at, k) = (i % 32, (n - i).min(32 - i % 32));
+            let ones = if k == 32 { u64::MAX } else { (1 << (2 * k)) - 1 };
+            self.words[i / 32] |= (fill & ones) << (2 * at);
+            i += k;
+        }
+        self.len = n;
+    }
+}
+impl LiveGraph {
+    /// A graph whose edges are steps of `actions` actions: the largest number `e_act` holds is the
+    /// stuttering step.
+    fn new(actions: usize) -> LiveGraph {
+        LiveGraph { e_act: Narrow::new(actions as u32 + 1), ..LiveGraph::default() }
+    }
+    /// The action of edge `e`, none for the stuttering step.
+    fn act(&self, e: usize) -> Option<usize> {
+        let a = self.e_act.get(e);
+        (a != self.e_act.max()).then_some(a as usize)
+    }
+    /// Gives the tables of the predicates evaluated so far a value for every state and edge.
+    fn fit(&mut self) {
+        let e_count = self.e_to.len();
+        for v in self.state_cache.iter_mut().filter(|v| !v.is_empty()) {
+            v.resize(self.s, 0);
+        }
+        for v in self.edge_cache.iter_mut().filter(|v| !v.is_empty()) {
+            v.resize(e_count, 0);
+        }
+    }
+}
+
 /// TLC's graph under a VIEW while it is built: the nodes by (kept state, particle), their edges (node,
 /// place among the steps of the node's state), and for a state that is not expanded yet the particles
 /// its nodes have, in the order they were found.
@@ -221,12 +329,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             atom_ids: HashMap::new(),
             atoms: vec![],
             fold_temporal: true,
-            s: 0,
-            e_start: vec![],
-            e_to: vec![],
-            e_act: vec![],
-            state_cache: vec![],
-            edge_cache: vec![],
+            lg: LiveGraph::default(),
             recent: [None, None],
             groups: None,
             props: vec![],
@@ -578,8 +681,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
     fn build_graph(&mut self, limit: usize) {
         let c = self.checker;
         let s_count = limit;
-        let from = self.s.min(s_count);
-        self.s = s_count;
+        let from = self.lg.s.min(s_count);
+        self.lg.s = s_count;
         let mut e_count = s_count - from;
         for i in from..s_count {
             e_count += c.steps.of(i).len();
@@ -587,12 +690,15 @@ impl<'a, 'b> Liveness<'a, 'b> {
         // (with the real successor states kept, every recorded step is an edge, in the order of the
         // steps: `eval_le` finds the state of an edge by its place)
         let real = c.steps.keeps_real();
-        self.e_start.truncate(from);
-        self.e_start.reserve(s_count + 1 - from);
-        self.e_to.reserve(e_count);
-        self.e_act.reserve(e_count);
+        if self.lg.e_to.is_empty() {
+            self.lg.e_act = Narrow::new(self.model.actions.len() as u32 + 1);
+        }
+        self.lg.e_start.truncate(from);
+        self.lg.e_start.reserve(s_count + 1 - from);
+        self.lg.e_to.reserve(e_count);
+        self.lg.e_act.reserve(e_count);
         for i in from..s_count {
-            self.e_start.push(self.e_to.len() as u32);
+            self.lg.e_start.push(self.lg.e_to.len() as u32);
             let (su, sa) = (c.steps.to(i), c.steps.act(i));
             let mut seen: Vec<u32> = Vec::with_capacity(su.len());
             for j in 0..su.len() {
@@ -600,26 +706,20 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     continue;
                 }
                 seen.push(su[j]);
-                self.e_to.push(su[j]);
-                self.e_act.push(sa[j] as i32);
+                self.lg.e_to.push(su[j]);
+                self.lg.e_act.push(sa[j]);
             }
             if !seen.contains(&(i as u32)) || real {
                 // stuttering self-loop
-                self.e_to.push(i as u32);
-                self.e_act.push(-1);
+                self.lg.e_to.push(i as u32);
+                self.lg.e_act.push(self.lg.e_act.max());
             }
         }
-        self.e_start.push(self.e_to.len() as u32);
+        self.lg.e_start.push(self.lg.e_to.len() as u32);
         // what earlier checks evaluated stays valid: a state or an edge keeps its number
-        let e_count = self.e_to.len();
-        self.state_cache.resize(self.atoms.len(), vec![]);
-        self.edge_cache.resize(self.atoms.len(), vec![]);
-        for v in self.state_cache.iter_mut().filter(|v| !v.is_empty()) {
-            v.resize(s_count, 0);
-        }
-        for v in self.edge_cache.iter_mut().filter(|v| !v.is_empty()) {
-            v.resize(e_count, 0);
-        }
+        self.lg.state_cache.resize(self.atoms.len(), Tri::default());
+        self.lg.edge_cache.resize(self.atoms.len(), Tri::default());
+        self.lg.fit();
     }
 
     fn eval_atom(&self, id: usize, s: &StateRef, t: Option<&StateRef>) -> R<bool> {
@@ -628,7 +728,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
 
     /// The level TLC has for state `s` of the graph (`lvl`).
     fn level(&self, s: usize) -> i64 {
-        if s < self.s { self.checker.level_of(s) as i64 } else { self.extra_lvl[s - self.s] }
+        if s < self.lg.s { self.checker.level_of(s) as i64 } else { self.extra_lvl[s - self.lg.s] }
     }
     /// With `lvl`: until the result is dropped, TLCGet("level") is `l`, and `next` in the state of a step.
     fn at_level(&self, l: i64, next: i64) -> Option<LevelAt> {
@@ -640,7 +740,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// adds the stuttering step last). A node that is expanded with a state of its own has both
     /// (TableauLiveChecker.addNextState).
     fn twin(&mut self, s: usize) -> bool {
-        if s >= self.s {
+        if s >= self.lg.s {
             return false;
         }
         if let Some(&t) = self.twins.get(&s) {
@@ -654,7 +754,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
     }
     /// The level of the state that edge `e` of state `s` leads to (`lvl`).
     fn level_to(&mut self, s: usize, e: usize) -> i64 {
-        let stutter = e + 1 == self.e_start[s + 1] as usize;
+        let stutter = e + 1 == self.lg.e_start[s + 1] as usize;
         self.level(s) + (!stutter || self.twin(s)) as i64
     }
 
@@ -690,19 +790,19 @@ impl<'a, 'b> Liveness<'a, 'b> {
         let Some(e) = e else {
             c.trace_here(s, &cur);
             let v = self.eval_atom(id, &cur, None)?;
-            self.state_cache[id][s] = if v { 2 } else { 1 };
+            self.lg.state_cache[id].set(s, if v { 2 } else { 1 });
             return Ok(v);
         };
-        let next = if self.e_act[e] < 0 {
+        let next = if self.lg.act(e).is_none() {
             cur.clone()
         } else if c.model.view.is_none() && c.model.symmetry.is_none() {
-            c.state_again(self.e_to[e] as usize, memo)?
+            c.state_again(self.lg.e_to[e] as usize, memo)?
         } else {
             // (every step in the model is an edge then, in the order of the steps)
-            c.step_again(&cur, e - self.e_start[s] as usize)?
+            c.step_again(&cur, e - self.lg.e_start[s] as usize)?
         };
         let v = self.eval_atom(id, &cur, Some(&next))?;
-        self.edge_cache[id][e] = if v { 2 } else { 1 };
+        self.lg.edge_cache[id].set(e, if v { 2 } else { 1 });
         Ok(v)
     }
 
@@ -729,17 +829,17 @@ impl<'a, 'b> Liveness<'a, 'b> {
             }
             LE::Atom { id, lvl } => {
                 if *lvl <= 1 {
-                    if self.state_cache[*id].len() <= s {
-                        self.state_cache[*id].resize(self.s + self.extra.len(), 0);
+                    if self.lg.state_cache[*id].len() <= s {
+                        self.lg.state_cache[*id].resize(self.lg.s + self.extra.len(), 0);
                     }
-                    let hit = self.state_cache[*id][s];
+                    let hit = self.lg.state_cache[*id].get(s);
                     if hit != 0 {
                         return Ok(hit == 2);
                     }
                     let _at = self.lvl.then(|| self.level(s)).and_then(|l| self.at_level(l, l + 1));
-                    if self.view && s >= self.s {
-                        let v = self.eval_atom(*id, &self.extra[s - self.s], None)?;
-                        self.state_cache[*id][s] = if v { 2 } else { 1 };
+                    if self.view && s >= self.lg.s {
+                        let v = self.eval_atom(*id, &self.extra[s - self.lg.s], None)?;
+                        self.lg.state_cache[*id].set(s, if v { 2 } else { 1 });
                         return Ok(v);
                     }
                     if self.again.is_some() {
@@ -748,27 +848,27 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     let cur = self.state(s, false);
                     self.checker.trace_here(s, &cur);
                     let v = self.eval_atom(*id, &cur, None)?;
-                    self.state_cache[*id][s] = if v { 2 } else { 1 };
+                    self.lg.state_cache[*id].set(s, if v { 2 } else { 1 });
                     return Ok(v);
                 }
                 if e < 0 {
                     return config_err("TLC cannot handle a temporal formula with an action in a state-level position.".into());
                 }
                 let e = e as usize;
-                if self.edge_cache[*id].len() <= e {
-                    self.edge_cache[*id].resize(self.e_to.len(), 0);
+                if self.lg.edge_cache[*id].len() <= e {
+                    self.lg.edge_cache[*id].resize(self.lg.e_to.len(), 0);
                 }
-                let hit = self.edge_cache[*id][e];
+                let hit = self.lg.edge_cache[*id].get(e);
                 if hit != 0 {
                     return Ok(hit == 2);
                 }
                 let to = if self.lvl { self.level_to(s, e) } else { 0 };
                 let _at = self.at_level(if self.lvl { self.level(s) } else { 0 }, to);
-                if self.view && s >= self.s {
-                    let cur = &self.extra[s - self.s];
-                    let next = self.extra_to[s - self.s].get(e - self.e_start[s] as usize).unwrap_or(cur);
+                if self.view && s >= self.lg.s {
+                    let cur = &self.extra[s - self.lg.s];
+                    let next = self.extra_to[s - self.lg.s].get(e - self.lg.e_start[s] as usize).unwrap_or(cur);
                     let v = self.eval_atom(*id, cur, Some(next))?;
-                    self.edge_cache[*id][e] = if v { 2 } else { 1 };
+                    self.lg.edge_cache[*id].set(e, if v { 2 } else { 1 });
                     return Ok(v);
                 }
                 if self.again.is_some() {
@@ -779,18 +879,18 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 let c = self.checker;
                 let real = if c.steps.keeps_real() {
                     let steps = c.steps.of(s);
-                    Some(steps.start + (e - self.e_start[s] as usize)).filter(|j| *j < steps.end).and_then(|j| c.steps.real(j))
+                    Some(steps.start + (e - self.lg.e_start[s] as usize)).filter(|j| *j < steps.end).and_then(|j| c.steps.real(j))
                 } else {
                     None
                 };
                 let next = match real {
                     Some(t) => t,
-                    None => self.state(self.e_to[e] as usize, true),
+                    None => self.state(self.lg.e_to[e] as usize, true),
                 };
                 let cur = self.state(s, false);
                 c.trace_here(s, &cur);
                 let v = self.eval_atom(*id, &cur, Some(&next))?;
-                self.edge_cache[*id][e] = if v { 2 } else { 1 };
+                self.lg.edge_cache[*id].set(e, if v { 2 } else { 1 });
                 Ok(v)
             }
             _ => err("error", "temporal operator in evalLE".into()),
@@ -807,7 +907,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     continue;
                 }
                 for x in &part.preds {
-                    let holds = if t < self.s {
+                    let holds = if t < self.lg.s {
                         self.eval_le(x, t, -1)?
                     } else {
                         // (a state that is not expanded yet is not in the graph)
@@ -857,20 +957,20 @@ impl<'a, 'b> Liveness<'a, 'b> {
         ids.sort_unstable();
         ids.dedup();
         // (a state where the search has every predicate already did not fail there)
-        let known = |live: &Liveness, t: usize| ids.iter().all(|&id| live.state_cache.get(id).and_then(|v| v.get(t)).is_some_and(|v| *v != 0));
+        let known = |live: &Liveness, t: usize| ids.iter().all(|&id| live.lg.state_cache.get(id).is_some_and(|v| t < v.len() && v.get(t) != 0));
         let c = self.checker;
         for &i in &c.inits {
-            if (i as usize) < self.s && !known(self, i as usize) {
+            if (i as usize) < self.lg.s && !known(self, i as usize) {
                 self.tableau_preds(tabs, i as usize, true, true)?;
             }
         }
-        let mut reached = vec![false; self.s];
-        for &t in &self.e_to {
-            if (t as usize) < self.s {
+        let mut reached = vec![false; self.lg.s];
+        for &t in &self.lg.e_to {
+            if (t as usize) < self.lg.s {
                 reached[t as usize] = true;
             }
         }
-        for t in 0..self.s {
+        for t in 0..self.lg.s {
             if reached[t] && !known(self, t) {
                 self.tableau_preds(tabs, t, false, true)?;
             }
@@ -881,7 +981,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// the conditions of the possible-error models in `s` and on its steps, and the predicates of the
     /// tableau in the states the steps lead to.
     fn as_expanded(&mut self, groups: &[Group], tabs: &[Tableau], s: usize, only_tlc: bool) -> R<()> {
-        let edges = self.e_start[s] as usize..self.e_start[s + 1] as usize;
+        let edges = self.lg.e_start[s] as usize..self.lg.e_start[s + 1] as usize;
         for p in groups.iter().flat_map(|g| &g.pems) {
             for x in &p.ae_state {
                 self.eval_le(x, s, -1)?;
@@ -893,7 +993,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             }
         }
         for e in edges {
-            self.tableau_preds(tabs, self.e_to[e] as usize, false, only_tlc)?;
+            self.tableau_preds(tabs, self.lg.e_to[e] as usize, false, only_tlc)?;
         }
         Ok(())
     }
@@ -914,7 +1014,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     _ => {}
                 }
             }
-            for s in 0..self.s {
+            for s in 0..self.lg.s {
                 match self.as_expanded(groups, &tabs, s, only_tlc) {
                     Err(e) if evaluation_failed(&e) => return Some((false, s, e)),
                     _ => {}
@@ -950,8 +1050,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 collect(x, &self.atoms, &mut ids);
             }
         }
-        for s in 0..self.s {
-            for e in self.e_start[s]..self.e_start[s + 1] {
+        for s in 0..self.lg.s {
+            for e in self.lg.e_start[s]..self.lg.e_start[s + 1] {
                 for &id in &ids {
                     self.eval_le(&LE::Atom { id, lvl: 2 }, s, e as i64)?;
                 }
@@ -1538,7 +1638,13 @@ impl<'a, 'b> Liveness<'a, 'b> {
             tb = Tableau { init: vec![0], parts: vec![Part { preds: vec![], tlc: false, succ: vec![0], set: vec![], next: vec![] }], promises: vec![] };
         }
         let p_count = tb.parts.len();
-        let s_count = self.s;
+        let s_count = self.lg.s;
+        let by_ea = self.by_ea(pems);
+        // Whether there is a violation is decided first without building the product graph; it is
+        // built (as before, and with the same evaluations) only to find which one.
+        if !self.view && p_count <= 8 && matches!(self.no_violation(&tb, pems, &by_ea), Ok(true)) {
+            return Ok(None);
+        }
         let (n_state, n_part, mut adj, init_nodes) = if self.view {
             let early = pems.iter().any(|p| p.ae_state.is_empty() && p.ae_action.is_empty() && p.ea.is_empty());
             let skip = c.onfly_lost.filter(|l| l.0 < index).map_or(usize::MAX, |l| l.1);
@@ -1551,24 +1657,13 @@ impl<'a, 'b> Liveness<'a, 'b> {
             let mut node_id: HashMap<u64, u32> = HashMap::new();
             let mut n_state: Vec<u32> = vec![];
             let mut n_part: Vec<u32> = vec![];
-            let most = (0..s_count).map(|s| self.e_start[s + 1] - self.e_start[s]).max().unwrap_or(0);
-            let mut adj = Adj { start: vec![], to: vec![], place: Places::new(most) };
+            let most = (0..s_count).map(|s| self.lg.e_start[s + 1] - self.lg.e_start[s]).max().unwrap_or(0);
+            let mut adj = Adj { start: vec![], to: vec![], place: Narrow::new(most) };
             let mut cons_cache: Vec<u8> = vec![0; s_count * p_count];
             macro_rules! cons {
-                ($s:expr, $p:expr) => {{
-                    let k = $s * p_count + $p;
-                    if cons_cache[k] == 0 {
-                        let mut ok = true;
-                        for pr in &tb.parts[$p].preds {
-                            if !self.eval_le(pr, $s, -1)? {
-                                ok = false;
-                                break;
-                            }
-                        }
-                        cons_cache[k] = if ok { 2 } else { 1 };
-                    }
-                    cons_cache[k] == 2
-                }};
+                ($s:expr, $p:expr) => {
+                    self.consistent(&mut cons_cache, &tb, $s, $p)?
+                };
             }
             macro_rules! get_node {
                 ($s:expr, $p:expr) => {{
@@ -1604,8 +1699,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
             while n < n_state.len() {
                 let (s, p) = (n_state[n] as usize, n_part[n] as usize);
                 adj.start.push(adj.to.len());
-                for e in self.e_start[s]..self.e_start[s + 1] {
-                    let t = self.e_to[e as usize] as usize;
+                for e in self.lg.e_start[s]..self.lg.e_start[s + 1] {
+                    let t = self.lg.e_to[e as usize] as usize;
                     if t >= s_count {
                         continue; // partial graph: a state that has not been expanded yet
                     }
@@ -1615,7 +1710,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                         }
                         let id = get_node!(t, q);
                         adj.to.push(id);
-                        adj.place.push(e - self.e_start[s]);
+                        adj.place.push(e - self.lg.e_start[s]);
                     }
                 }
                 n += 1;
@@ -1627,17 +1722,6 @@ impl<'a, 'b> Liveness<'a, 'b> {
             (n_state, n_part, adj, init_nodes)
         };
         let n_count = n_state.len();
-        // group PEMs by their EA constraints
-        let mut by_ea: Vec<(String, Vec<usize>)> = vec![];
-        for (pi, pem) in pems.iter().enumerate() {
-            let mut ks: Vec<String> = pem.ea.iter().map(|x| self.key(x)).collect();
-            ks.sort();
-            let k = ks.join(";");
-            match by_ea.iter_mut().find(|g| g.0 == k) {
-                Some(g) => g.1.push(pi),
-                None => by_ea.push((k, vec![pi])),
-            }
-        }
         // (the group, the model and its witnesses, the components and the one that fulfils it)
         let mut violation: Option<(usize, usize, Vec<(u32, i64)>, Vec<i32>, i32)> = None;
         'groups: for (gi, (_, pem_ids)) in by_ea.iter().enumerate() {
@@ -1732,6 +1816,249 @@ impl<'a, 'b> Liveness<'a, 'b> {
         Ok(Some(self.chosen(&tb, pems, &by_ea[gi..], pi, &targets, &g)?))
     }
 
+    /// The models `pems` grouped by the edges they rule out (their EA conditions).
+    fn by_ea(&self, pems: &[Pem]) -> Vec<(String, Vec<usize>)> {
+        let mut by_ea: Vec<(String, Vec<usize>)> = vec![];
+        for (pi, pem) in pems.iter().enumerate() {
+            let mut ks: Vec<String> = pem.ea.iter().map(|x| self.key(x)).collect();
+            ks.sort();
+            let k = ks.join(";");
+            match by_ea.iter_mut().find(|g| g.0 == k) {
+                Some(g) => g.1.push(pi),
+                None => by_ea.push((k, vec![pi])),
+            }
+        }
+        by_ea
+    }
+    /// Is state `s` consistent with particle `p` (its predicates up to the first that is false)? `cons`
+    /// remembers it by `s * P + p`: 0 not asked yet, 1 no, 2 yes.
+    #[inline]
+    fn consistent(&mut self, cons: &mut [u8], tb: &Tableau, s: usize, p: usize) -> R<bool> {
+        let k = s * tb.parts.len() + p;
+        if cons[k] == 0 {
+            let mut ok = true;
+            for pr in &tb.parts[p].preds {
+                if !self.eval_le(pr, s, -1)? {
+                    ok = false;
+                    break;
+                }
+            }
+            cons[k] = if ok { 2 } else { 1 };
+        }
+        Ok(cons[k] == 2)
+    }
+    /// Does evaluating `x` again give the same value, with no effect?
+    fn plain(&self, x: &LE) -> bool {
+        match x {
+            LE::Atom { id, .. } => {
+                let a = &self.atoms[*id];
+                match &a.kind {
+                    AtomKind::Expr(e) => crate::compile::same_again_in(e, &a.ctx),
+                    AtomKind::Angle(act, v) | AtomKind::EnabledAngle(act, v) => crate::compile::same_again_in(act, &a.ctx) && crate::compile::same_again_in(v, &a.ctx),
+                }
+            }
+            LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => self.plain(a),
+            LE::And(xs, _) | LE::Or(xs, _) => xs.iter().all(|y| self.plain(y)),
+            LE::Bool(_) => true,
+        }
+    }
+
+    /// The verdict of `check_group` without the product graph: true when no component of it fulfils
+    /// a model, false when one may (or when this cannot be told here: then the product is built).
+    /// Node (s, p) is `s * P + p`, its edges are made from those of `s` and the successors of `p` in
+    /// the order the product would have them, and the components are found by Pearce's algorithm
+    /// (one number per node: 0 not met, from 1 the order met while on the stack, above `nn` the
+    /// component, counted down from u32::MAX). The roots are the initial nodes and the nodes behind
+    /// an edge the EA conditions rule out, so the nodes met are those of the product. Everything the
+    /// check of the product evaluates is evaluated here too, so an error it would meet is met here
+    /// (and the product is built to report it); only predicates that give the same value again
+    /// without an effect are evaluated this way, since the order differs.
+    fn no_violation(&mut self, tb: &Tableau, pems: &[Pem], by_ea: &[(String, Vec<usize>)]) -> R<bool> {
+        let (pc, s_count) = (tb.parts.len(), self.lg.s);
+        let nn = s_count * pc;
+        let preds = tb.parts.iter().flat_map(|p| &p.preds);
+        let conds = pems.iter().flat_map(|p| p.ae_state.iter().chain(&p.ae_action).chain(&p.ea));
+        if nn >= 1 << 31 || !preds.chain(conds).all(|x| self.plain(x)) {
+            return Ok(false);
+        }
+        let mut cons = vec![0u8; nn];
+        let mut roots: Vec<u32> = vec![];
+        for &s in &self.checker.inits {
+            if (s as usize) < s_count {
+                for &p in &tb.init {
+                    if self.consistent(&mut cons, tb, s as usize, p)? {
+                        roots.push((s as usize * pc + p) as u32);
+                    }
+                }
+            }
+        }
+        let mut rindex: Vec<u32> = vec![0; nn];
+        let mut root = vec![0u64; nn.div_ceil(64)];
+        let mut queued = vec![0u64; nn.div_ceil(64)];
+        let bit = |v: &[u64], n: usize| v[n / 64] >> (n % 64) & 1 != 0;
+        let (mut stack, mut frames, mut later, mut members): (Vec<u32>, Vec<Frame>, Vec<u32>, Vec<u32>) = (vec![], vec![], vec![], vec![]);
+        for (_, pem_ids) in by_ea {
+            let ea: &[L] = &pems[pem_ids[0]].ea;
+            rindex.fill(0);
+            queued.fill(0);
+            let (mut idx, mut c) = (1u32, u32::MAX);
+            later.extend(roots.iter().rev());
+            while let Some(r) = later.pop() {
+                if rindex[r as usize] != 0 {
+                    continue;
+                }
+                rindex[r as usize] = idx;
+                root[r as usize / 64] |= 1 << (r % 64);
+                idx += 1;
+                frames.push(Frame { v: r, e: self.lg.e_start[r as usize / pc], q: 0, own: false });
+                while let Some(f) = frames.last_mut() {
+                    let v = f.v as usize;
+                    let (s, p) = (v / pc, v % pc);
+                    let (end, succ) = (self.lg.e_start[s + 1], &tb.parts[p].succ);
+                    // the next edge of v to a node not met yet, if any
+                    let mut next = None;
+                    let mut ok = None;
+                    while f.e < end {
+                        let t = self.lg.e_to[f.e as usize] as usize;
+                        if t >= s_count || f.q as usize >= succ.len() {
+                            // (a partial graph: a state that has not been expanded yet)
+                            (f.e, f.q, ok) = (f.e + 1, 0, None);
+                            continue;
+                        }
+                        let q = succ[f.q as usize];
+                        f.q += 1;
+                        if !self.consistent(&mut cons, tb, t, q)? {
+                            continue;
+                        }
+                        let w = t * pc + q;
+                        if ok.is_none() {
+                            let mut all = true;
+                            for x in ea {
+                                if !self.eval_le(x, s, f.e as i64)? {
+                                    all = false;
+                                    break;
+                                }
+                            }
+                            ok = Some(all);
+                        }
+                        if ok == Some(false) {
+                            if rindex[w] == 0 && !bit(&queued, w) {
+                                queued[w / 64] |= 1 << (w % 64);
+                                later.push(w as u32);
+                            }
+                            continue;
+                        }
+                        f.own |= w == v;
+                        if rindex[w] == 0 {
+                            next = Some(w);
+                            break;
+                        }
+                        if rindex[w] < rindex[v] {
+                            rindex[v] = rindex[w];
+                            root[v / 64] &= !(1 << (v % 64));
+                        }
+                    }
+                    if let Some(w) = next {
+                        rindex[w] = idx;
+                        root[w / 64] |= 1 << (w % 64);
+                        idx += 1;
+                        frames.push(Frame { v: w as u32, e: self.lg.e_start[w / pc], q: 0, own: false });
+                        continue;
+                    }
+                    let own = f.own;
+                    frames.pop();
+                    if bit(&root, v) {
+                        // v and the nodes above it on the stack are a component
+                        members.clear();
+                        members.push(v as u32);
+                        idx -= 1;
+                        while let Some(&w) = stack.last() {
+                            if rindex[w as usize] < rindex[v] {
+                                break;
+                            }
+                            stack.pop();
+                            rindex[w as usize] = c;
+                            idx -= 1;
+                            members.push(w);
+                        }
+                        rindex[v] = c;
+                        c -= 1;
+                        // (one node without an edge to itself is no cycle)
+                        if (members.len() > 1 || own) && self.fulfils(tb, pems, pem_ids, ea, &members, &rindex)? {
+                            return Ok(false);
+                        }
+                    } else {
+                        stack.push(v as u32);
+                    }
+                    // (a component's number is above every number of a node on the stack)
+                    if let Some(f) = frames.last() {
+                        let u = f.v as usize;
+                        if rindex[v] < rindex[u] {
+                            rindex[u] = rindex[v];
+                            root[u / 64] &= !(1 << (u % 64));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+    /// Whether component `members` of `no_violation` (the nodes with its number in `rindex`) fulfils
+    /// one of the models `pem_ids`. A condition is evaluated on every member and edge, not up to the
+    /// first that has it, so that what `check_component` evaluates in any order is evaluated.
+    #[allow(clippy::too_many_arguments)]
+    fn fulfils(&mut self, tb: &Tableau, pems: &[Pem], pem_ids: &[usize], ea: &[L], members: &[u32], rindex: &[u32]) -> R<bool> {
+        let pc = tb.parts.len();
+        let cid = rindex[members[0] as usize];
+        for (pev, pbody) in &tb.promises {
+            if !members.iter().any(|&n| {
+                let set = &tb.parts[n as usize % pc].set;
+                !set.contains(pev) || set.contains(pbody)
+            }) {
+                return Ok(false);
+            }
+        }
+        'pems: for &pi in pem_ids {
+            let pem = &pems[pi];
+            for x in &pem.ae_state {
+                let mut any = false;
+                for &n in members {
+                    any |= self.eval_le(x, n as usize / pc, -1)?;
+                }
+                if !any {
+                    continue 'pems;
+                }
+            }
+            for x in &pem.ae_action {
+                let mut any = false;
+                for &n in members {
+                    let (s, p) = (n as usize / pc, n as usize % pc);
+                    for e in self.lg.e_start[s]..self.lg.e_start[s + 1] {
+                        let t = self.lg.e_to[e as usize] as usize;
+                        if t >= self.lg.s || !tb.parts[p].succ.iter().any(|&q| rindex[t * pc + q] == cid) {
+                            continue;
+                        }
+                        let mut ok = true;
+                        for y in ea {
+                            if !self.eval_le(y, s, e as i64)? {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok {
+                            any |= self.eval_le(x, s, e as i64)?;
+                        }
+                    }
+                }
+                if !any {
+                    continue 'pems;
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     // ---- the graph under a VIEW ----
     /// The states of the last check that are not kept states, and their steps, go.
     fn drop_extras(&mut self) {
@@ -1739,14 +2066,14 @@ impl<'a, 'b> Liveness<'a, 'b> {
         if self.extra.is_empty() {
             return;
         }
-        let e = self.e_start[self.s] as usize;
-        self.e_start.truncate(self.s + 1);
-        self.e_to.truncate(e);
-        self.e_act.truncate(e);
-        for v in self.state_cache.iter_mut() {
-            v.truncate(self.s);
+        let e = self.lg.e_start[self.lg.s] as usize;
+        self.lg.e_start.truncate(self.lg.s + 1);
+        self.lg.e_to.truncate(e);
+        self.lg.e_act.truncate(e);
+        for v in self.lg.state_cache.iter_mut() {
+            v.truncate(self.lg.s);
         }
-        for v in self.edge_cache.iter_mut() {
+        for v in self.lg.edge_cache.iter_mut() {
             v.truncate(e);
         }
         self.extra.clear();
@@ -1761,21 +2088,23 @@ impl<'a, 'b> Liveness<'a, 'b> {
             self.checker.steps_from(&st)?
         };
         self.extra_lvl.push(level);
-        self.e_to.extend_from_slice(&cls);
-        self.e_act.extend(by.iter().map(|&a| a as i32));
+        self.lg.e_to.extend_from_slice(&cls);
+        for &a in &by {
+            self.lg.e_act.push(a);
+        }
         // stuttering self-loop
-        self.e_to.push(class);
-        self.e_act.push(-1);
-        self.e_start.push(self.e_to.len() as u32);
+        self.lg.e_to.push(class);
+        self.lg.e_act.push(self.lg.e_act.max());
+        self.lg.e_start.push(self.lg.e_to.len() as u32);
         self.extra.push(st);
         self.extra_to.push(to);
-        Ok(self.s + self.extra.len() - 1)
+        Ok(self.lg.s + self.extra.len() - 1)
     }
     /// The state that step `place` of state `s` really leads to (not the stuttering step).
     fn step_to(&mut self, s: usize, place: usize) -> R<StateRef> {
         let c = self.checker;
-        if s >= self.s {
-            return Ok(self.extra_to[s - self.s][place].clone());
+        if s >= self.lg.s {
+            return Ok(self.extra_to[s - self.lg.s][place].clone());
         }
         match &mut self.again {
             Some(memo) => c.step_again(&c.state_again(s, memo)?, place),
@@ -1785,8 +2114,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// Is the state that step `place` of state `s` leads to consistent with particle `p`
     /// (TBGraphNode.isConsistent)? The state itself for the stuttering step, which is the last.
     fn step_cons(&mut self, tb: &Tableau, s: usize, place: usize, p: usize) -> R<bool> {
-        let e = self.e_start[s] as usize + place;
-        if e + 1 == self.e_start[s + 1] as usize {
+        let e = self.lg.e_start[s] as usize + place;
+        if e + 1 == self.lg.e_start[s + 1] as usize {
             for pr in &tb.parts[p].preds {
                 if !self.eval_le(pr, s, -1)? {
                     return Ok(false);
@@ -1794,7 +2123,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             }
             return Ok(true);
         }
-        if s < self.s && self.again.is_some() {
+        if s < self.lg.s && self.again.is_some() {
             // the search evaluated the predicates there (every state before `s` has a stuttering step)
             let w = self.step_w;
             let at = (e - s) * w;
@@ -1845,7 +2174,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// never told of (`Checker::onfly_lost`); its nodes have no steps.
     fn view_product(&mut self, tb: &Tableau, plain: bool, early: bool, skip: usize) -> R<(Vec<u32>, Vec<u32>, Adj, Vec<u32>)> {
         let c = self.checker;
-        let s_count = self.s;
+        let s_count = self.lg.s;
         self.drop_extras();
         let mut g = ViewGraph { rec: HashMap::new(), n_state: vec![], n_part: vec![], edges: vec![], pending: HashMap::new() };
         let mut init_nodes: Vec<u32> = vec![];
@@ -1855,10 +2184,10 @@ impl<'a, 'b> Liveness<'a, 'b> {
             self.n_class = g.n_state.clone();
             init_nodes = c.inits.iter().copied().filter(|&s| (s as usize) < s_count).collect();
             for i in 0..s_count {
-                let count = if i == skip { 0 } else { (self.e_start[i + 1] - self.e_start[i]) as usize };
+                let count = if i == skip { 0 } else { (self.lg.e_start[i + 1] - self.lg.e_start[i]) as usize };
                 let mut out: Vec<(u32, u32)> = Vec::with_capacity(count);
                 for place in 0..count {
-                    let t = self.e_to[self.e_start[i] as usize + place];
+                    let t = self.lg.e_to[self.lg.e_start[i] as usize + place];
                     if t as usize >= s_count {
                         continue; // partial graph: a state that has not been expanded yet
                     }
@@ -1906,7 +2235,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     todo.push((g.rec[&((i as u64) << 32 | p as u64)], i, 0, 0, false));
                     while let Some(f) = todo.last_mut() {
                         let (n, s) = (f.0, f.1);
-                        let count = (self.e_start[s + 1] - self.e_start[s]) as usize;
+                        let count = (self.lg.e_start[s + 1] - self.lg.e_start[s]) as usize;
                         let succ = &tb.parts[g.n_part[n as usize] as usize].succ;
                         if f.2 == count {
                             todo.pop();
@@ -1924,7 +2253,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                         }
                         let q = succ[f.3];
                         f.3 += 1;
-                        let t = self.e_to[self.e_start[s] as usize + place];
+                        let t = self.lg.e_to[self.lg.e_start[s] as usize + place];
                         if t == u32::MAX {
                             continue; // a state the search never met: nothing is known of it
                         }
@@ -1966,8 +2295,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
             }
             self.n_class = n_class;
         }
-        let most = (0..s_count + self.extra.len()).map(|s| self.e_start[s + 1] - self.e_start[s]).max().unwrap_or(0);
-        let mut adj = Adj { start: Vec::with_capacity(g.edges.len() + 1), to: vec![], place: Places::new(most) };
+        let most = (0..s_count + self.extra.len()).map(|s| self.lg.e_start[s + 1] - self.lg.e_start[s]).max().unwrap_or(0);
+        let mut adj = Adj { start: Vec::with_capacity(g.edges.len() + 1), to: vec![], place: Narrow::new(most) };
         for out in &g.edges {
             adj.start.push(adj.to.len());
             for &(k, place) in out {
@@ -2000,7 +2329,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
 
     fn edge_ok(&mut self, ea: &[L], n_state: &[u32], adj: &Adj, n: usize, j: usize) -> R<bool> {
         for x in ea {
-            if !self.eval_le(x, n_state[n] as usize, adj.edge(n, j, n_state, &self.e_start) as i64)? {
+            if !self.eval_le(x, n_state[n] as usize, adj.edge(n, j, n_state, &self.lg.e_start) as i64)? {
                 return Ok(false);
             }
         }
@@ -2070,7 +2399,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     for j in 0..g.adj.len(nu) {
                         if g.comp[g.adj.to(nu, j) as usize] == g.cid
                             && self.edge_ok(g.ea, g.n_state, g.adj, nu, j)?
-                            && self.eval_le(x, g.n_state[nu] as usize, g.adj.edge(nu, j, g.n_state, &self.e_start) as i64)?
+                            && self.eval_le(x, g.n_state[nu] as usize, g.adj.edge(nu, j, g.n_state, &self.lg.e_start) as i64)?
                         {
                             found = Some((n, j as i64));
                             break 'find;
@@ -2117,7 +2446,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     }
                     if prev[w] == -2 {
                         prev[w] = -3 - f as i64;
-                        prev_e[w] = g.adj.edge(fu, j, g.n_state, &self.e_start) as i64;
+                        prev_e[w] = g.adj.edge(fu, j, g.n_state, &self.lg.e_start) as i64;
                         q.push(w as u32);
                     }
                 }
@@ -2156,7 +2485,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 }
                 if prev[w] == -2 {
                     prev[w] = n as i64;
-                    prev_e[w] = g.adj.edge(nu, j, g.n_state, &self.e_start) as i64;
+                    prev_e[w] = g.adj.edge(nu, j, g.n_state, &self.lg.e_start) as i64;
                     q.push(w as u32);
                 }
             }
@@ -2190,7 +2519,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             if te >= 0 {
                 let w = g.adj.to(cur as usize, te as usize);
                 cyc_nodes.push(w);
-                cyc_edges.push(g.adj.edge(cur as usize, te as usize, g.n_state, &self.e_start));
+                cyc_edges.push(g.adj.edge(cur as usize, te as usize, g.n_state, &self.lg.e_start));
                 cur = w;
             }
         }
@@ -2205,7 +2534,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
         // project onto states
         let pre: Vec<i64> = pre_nodes.iter().map(|&n| self.state_of(g, n)).collect();
         let cyc: Vec<i64> = cyc_nodes.iter().map(|&n| self.state_of(g, n)).collect();
-        let act_of = |e: &u32| Some(self.e_act[*e as usize]).filter(|a| *a >= 0).map(|a| a as usize);
+        let act_of = |e: &u32| self.lg.act(*e as usize);
         let pre_acts: Vec<Option<usize>> = pre_edges.iter().map(act_of).collect();
         let cyc_acts: Vec<Option<usize>> = cyc_edges.iter().map(act_of).collect();
         self.lasso(&pre, &pre_acts, &cyc, &cyc_acts)
@@ -2423,7 +2752,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 for j in 0..g.adj.len(nu) {
                     if link[g.adj.to(nu, j) as usize] == TLC_COM
                         && self.edge_ok(&pem.ea, g.n_state, g.adj, nu, j)?
-                        && self.eval_le(x, g.n_state[nu] as usize, g.adj.edge(nu, j, g.n_state, &self.e_start) as i64)?
+                        && self.eval_le(x, g.n_state[nu] as usize, g.adj.edge(nu, j, g.n_state, &self.lg.e_start) as i64)?
                     {
                         found = true;
                         break 'find;
@@ -2522,7 +2851,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                         continue;
                     }
                     last_in = w;
-                    let e = g.adj.edge(cu, j, g.n_state, &self.e_start) as i64;
+                    let e = g.adj.edge(cu, j, g.n_state, &self.lg.e_start) as i64;
                     for (k, x) in pem.ae_action.iter().enumerate() {
                         if !got_action[k] && self.eval_le(x, s, e)? {
                             got_action[k] = true;
@@ -2636,8 +2965,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
         if self.view || s == t {
             return None;
         }
-        let edges = self.e_start[s as usize] as usize..self.e_start[s as usize + 1] as usize;
-        edges.into_iter().find(|e| self.e_to[*e] as i64 == t).and_then(|e| Some(self.e_act[e]).filter(|a| *a >= 0).map(|a| a as usize))
+        let edges = self.lg.e_start[s as usize] as usize..self.lg.e_start[s as usize + 1] as usize;
+        edges.into_iter().find(|e| self.lg.e_to[*e] as i64 == t).and_then(|e| self.lg.act(e))
     }
 
     /// State `s` for a counterexample.
@@ -2740,49 +3069,67 @@ const TLC_DONE: u32 = u32::MAX;
 struct Adj {
     start: Vec<usize>,
     to: Vec<u32>,
-    place: Places,
+    place: Narrow,
 }
-/// Small numbers, one per edge of the product graph (which has several times the edges of the state
-/// graph), in as few bytes each as the largest of them needs.
-enum Places {
+/// Small numbers in as few bytes each as the largest of them needs: the places of the edges of the
+/// product graph (which has several times the edges of the state graph), and the actions of the
+/// edges of the state graph (`LiveGraph::e_act`).
+enum Narrow {
     B1(Vec<u8>),
     B2(Vec<u16>),
     B4(Vec<u32>),
 }
-impl Places {
+impl Default for Narrow {
+    fn default() -> Narrow {
+        Narrow::B1(vec![])
+    }
+}
+macro_rules! narrow {
+    ($n:expr, $v:ident => $e:expr) => {
+        match $n {
+            Narrow::B1($v) => $e,
+            Narrow::B2($v) => $e,
+            Narrow::B4($v) => $e,
+        }
+    };
+}
+impl Narrow {
     /// For numbers below `most`.
-    fn new(most: u32) -> Places {
+    fn new(most: u32) -> Narrow {
         if most <= 1 << 8 {
-            Places::B1(vec![])
+            Narrow::B1(vec![])
         } else if most <= 1 << 16 {
-            Places::B2(vec![])
+            Narrow::B2(vec![])
         } else {
-            Places::B4(vec![])
+            Narrow::B4(vec![])
+        }
+    }
+    /// The largest number it can hold.
+    fn max(&self) -> u32 {
+        match self {
+            Narrow::B1(_) => u8::MAX as u32,
+            Narrow::B2(_) => u16::MAX as u32,
+            Narrow::B4(_) => u32::MAX,
         }
     }
     #[inline]
     fn push(&mut self, x: u32) {
-        match self {
-            Places::B1(v) => v.push(x as u8),
-            Places::B2(v) => v.push(x as u16),
-            Places::B4(v) => v.push(x),
-        }
+        debug_assert!(x <= self.max());
+        narrow!(self, v => v.push(x as _))
     }
     #[inline]
     fn get(&self, i: usize) -> u32 {
-        match self {
-            Places::B1(v) => v[i] as u32,
-            Places::B2(v) => v[i] as u32,
-            Places::B4(v) => v[i],
-        }
+        narrow!(self, v => v[i] as u32)
+    }
+    fn truncate(&mut self, n: usize) {
+        narrow!(self, v => v.truncate(n))
+    }
+    fn reserve(&mut self, n: usize) {
+        narrow!(self, v => v.reserve(n))
     }
     /// Moves the last `k` of the numbers `from..to` before the others.
     fn rotate(&mut self, from: usize, to: usize, k: usize) {
-        match self {
-            Places::B1(v) => v[from..to].rotate_right(k),
-            Places::B2(v) => v[from..to].rotate_right(k),
-            Places::B4(v) => v[from..to].rotate_right(k),
-        }
+        narrow!(self, v => v[from..to].rotate_right(k))
     }
 }
 impl Adj {
@@ -2864,6 +3211,15 @@ fn tlc_order(n_state: &[u32], adj: &mut Adj, init_nodes: &[u32], s_count: usize,
         let n = t.0 as usize;
         t.1 = (0..adj.len(n)).find(|j| adj.to(n, *j) == to[i] && adj.place.get(adj.start[n] + j) == at[i]).unwrap() as i64;
     }
+}
+
+/// A node of `Liveness::no_violation` on its depth-first path: the edge of its state and the
+/// successor of its particle to look at next, and whether it has an edge to itself.
+struct Frame {
+    v: u32,
+    e: u32,
+    q: u8,
+    own: bool,
 }
 
 struct Graph<'g> {
@@ -4043,13 +4399,8 @@ pub(crate) struct LiveBits {
     /// every step in the model is an edge of its own: the state it leads to need not be the one kept
     /// for its fingerprint (VIEW, SYMMETRY)
     pub(crate) real: bool,
-    /// as in `Liveness`, for the states expanded so far (`e_start` without its last entry)
-    s: usize,
-    e_start: Vec<u32>,
-    e_to: Vec<u32>,
-    e_act: Vec<i32>,
-    state_cache: Vec<Vec<u8>>,
-    edge_cache: Vec<Vec<u8>>,
+    /// the graph of the states expanded so far
+    lg: LiveGraph,
     /// The state being expanded, for `state_done`: its row (`LivePlan::eval_state`) and its steps in the
     /// model, in order: the state each leads to, its action, and its word: the class in the low half
     /// (with `real`: the first step of this state to the same state) and `LivePlan::step_word`.
@@ -4070,37 +4421,37 @@ pub(crate) struct LiveBits {
 impl LiveBits {
     pub(crate) fn new(plan: LivePlan, real: bool) -> LiveBits {
         let n = plan.atoms.len();
-        LiveBits { plan, real, s: 0, e_start: vec![], e_to: vec![], e_act: vec![], state_cache: vec![vec![]; n], edge_cache: vec![vec![]; n], row: vec![], to: vec![], act: vec![], aux: vec![], srow: vec![], step_rows: vec![], first: vec![], marked: vec![], seen: Filter::default() }
+        // (`need` has an entry per action of the model)
+        let lg = LiveGraph { e_start: vec![0], state_cache: vec![Tri::default(); n], edge_cache: vec![Tri::default(); n], ..LiveGraph::new(plan.need.len()) };
+        LiveBits { plan, real, lg, row: vec![], to: vec![], act: vec![], aux: vec![], srow: vec![], step_rows: vec![], first: vec![], marked: vec![], seen: Filter::default() }
     }
     /// The number of states expanded so far.
     pub(crate) fn done(&self) -> usize {
-        self.s
+        self.lg.s
     }
     /// State `sid` has been expanded: `row`, `to`, `act` and `aux` are its own (and are emptied). Its
     /// edges are those `Liveness::build_graph` makes of recorded steps: without `real` one per state
     /// reached, then the stuttering step unless the state reaches itself.
     pub(crate) fn state_done(&mut self, sid: usize) {
-        assert_eq!(sid, self.s, "the states of the graph are expanded in the order of their numbers");
+        assert_eq!(sid, self.lg.s, "the states of the graph are expanded in the order of their numbers");
         let n = self.to.len();
-        self.e_start.push(self.e_to.len() as u32);
         for (k, &id) in self.plan.slots.iter().enumerate() {
             // (an evaluation that failed is one the check makes again, if it asks: 0)
-            self.state_cache[id].push(if self.row[k] == 3 { 0 } else { self.row[k] });
+            self.lg.state_cache[id].push(if self.row[k] == 3 { 0 } else { self.row[k] });
         }
-        let (real, e0) = (self.real, self.e_to.len());
+        let (real, e0) = (self.real, self.lg.e_to.len());
         let (to, act, aux, marked) = (&self.to[..], &self.act[..], &self.aux[..], &mut self.marked);
         marked.clear();
         self.seen = Filter::default();
         // (this is run for every step of the search: one pass, and room for the edges at once)
-        self.e_to.resize(e0 + n + 1, 0);
-        self.e_act.resize(e0 + n + 1, 0);
-        let (e_to, e_act) = (&mut self.e_to[e0..], &mut self.e_act[e0..]);
+        self.lg.e_to.resize(e0 + n + 1, 0);
+        let (e_to, e_act) = (&mut self.lg.e_to[e0..], &mut self.lg.e_act);
         let mut edges = 0;
         let (mask, stamp) = ((2 * n + 2).next_power_of_two().max(8) - 1, sid as u32 + 1);
         if real {
             e_to[..n].copy_from_slice(to);
-            for ((e, &a), &w) in e_act.iter_mut().zip(act).zip(aux) {
-                *e = a as i32;
+            for (&a, &w) in act.iter().zip(aux) {
+                e_act.push(a);
                 if w >> 32 != 0 {
                     marked.push((w as u32, (w >> 32) as u32, a));
                 }
@@ -4120,7 +4471,7 @@ impl LiveBits {
                     if e.0 != stamp {
                         *e = (stamp, t, edges as u32);
                         e_to[edges] = t;
-                        e_act[edges] = a as i32;
+                        e_act.push(a);
                         edges += 1;
                         break edges - 1;
                     }
@@ -4150,18 +4501,18 @@ impl LiveBits {
         };
         if !me {
             e_to[edges] = sid as u32;
-            e_act[edges] = -1;
+            e_act.push(e_act.max());
             edges += 1;
         }
-        self.e_to.truncate(e0 + edges);
-        self.e_act.truncate(e0 + edges);
+        self.lg.e_to.truncate(e0 + edges);
+        self.lg.e_start.push(self.lg.e_to.len() as u32);
         for d in &self.plan.derived {
             // <<A>>_v holds on the edges to a state that an action of A leads to with v changed
             // (steps of one class are steps between the same two states), and on no other; `marked`
             // are the steps whose word says that some v changes
-            let cache = &mut self.edge_cache[d.angle];
+            let cache = &mut self.lg.edge_cache[d.angle];
             let c0 = cache.len();
-            cache.resize(c0 + edges, 1);
+            cache.extend(edges, 1);
             let mut en = 1;
             for &(at, w, a) in marked.iter() {
                 let c = (w >> (2 * d.v) & 3) as u8;
@@ -4173,10 +4524,10 @@ impl LiveBits {
                 let val = if c == 2 { 0 } else { 2 };
                 if real {
                     for i in (0..n).filter(|&i| aux[i] as u32 == at) {
-                        cache[c0 + i] = val;
+                        cache.set(c0 + i, val);
                     }
                 } else {
-                    cache[c0 + at as usize] = val;
+                    cache.set(c0 + at as usize, val);
                 }
                 if c == 2 {
                     en = 0;
@@ -4184,9 +4535,9 @@ impl LiveBits {
                     en = 2;
                 }
             }
-            self.state_cache[d.en].push(en);
+            self.lg.state_cache[d.en].push(en);
         }
-        self.s += 1;
+        self.lg.s += 1;
         self.step_rows.extend_from_slice(&self.srow);
         self.srow.clear();
         self.row.clear();
@@ -4205,18 +4556,8 @@ pub struct PreparedLiveness {
     /// `Liveness::props`
     props: Vec<L>,
     pub branches: usize,
-    /// what `check_upto` keeps from one check of a growing graph to the next: the graph and the values
-    /// of the predicates on its states and edges
-    kept: Kept,
-}
-#[derive(Default)]
-struct Kept {
-    s: usize,
-    e_start: Vec<u32>,
-    e_to: Vec<u32>,
-    e_act: Vec<i32>,
-    state_cache: Vec<Vec<u8>>,
-    edge_cache: Vec<Vec<u8>>,
+    /// what `check_upto` keeps from one check of a growing graph to the next
+    kept: LiveGraph,
 }
 
 impl PreparedLiveness {
@@ -4240,7 +4581,7 @@ impl PreparedLiveness {
             r.print_summary = false;
             return Err(r);
         }
-        Ok(Some(PreparedLiveness { atoms: live.atoms, atom_ids: live.atom_ids, groups: live.groups.take().unwrap_or_default(), props: live.props, branches, kept: Kept::default() }))
+        Ok(Some(PreparedLiveness { atoms: live.atoms, atom_ids: live.atom_ids, groups: live.groups.take().unwrap_or_default(), props: live.props, branches, kept: LiveGraph::default() }))
     }
 
     /// Does a predicate or an action of the formulas read TLCGet("level") (`Liveness::lvl`)?
@@ -4424,9 +4765,9 @@ impl PreparedLiveness {
     /// Checks the graph recorded in `checker` (states, successors, initial states). Nothing is carried
     /// over from an earlier call: simulation calls this with a new graph every time.
     pub fn check<'a>(&mut self, model: &'a Model, checker: &Checker<'a>) -> R<Option<CheckResult>> {
-        self.kept = Kept::default();
+        self.kept = LiveGraph::default();
         let r = self.check_graph(model, checker, checker.states.len(), None, false);
-        self.kept = Kept::default();
+        self.kept = LiveGraph::default();
         r
     }
 
@@ -4455,30 +4796,12 @@ impl PreparedLiveness {
                 live.step_rows = std::mem::take(&mut bits.step_rows);
                 live.step_slot = bits.plan.slot.clone();
                 live.step_w = bits.plan.width();
-                live.s = bits.s;
-                live.e_start = std::mem::take(&mut bits.e_start);
-                live.e_start.push(bits.e_to.len() as u32);
-                live.e_to = std::mem::take(&mut bits.e_to);
-                live.e_act = std::mem::take(&mut bits.e_act);
-                live.state_cache = std::mem::take(&mut bits.state_cache);
-                live.edge_cache = std::mem::take(&mut bits.edge_cache);
+                live.lg = std::mem::take(&mut bits.lg);
                 // (the table of a predicate that an earlier check had to evaluate itself)
-                let e_count = live.e_to.len();
-                for v in live.state_cache.iter_mut().filter(|v| !v.is_empty()) {
-                    v.resize(live.s, 0);
-                }
-                for v in live.edge_cache.iter_mut().filter(|v| !v.is_empty()) {
-                    v.resize(e_count, 0);
-                }
+                live.lg.fit();
             }
             None => {
-                let k = std::mem::take(&mut self.kept);
-                live.s = k.s;
-                live.e_start = k.e_start;
-                live.e_to = k.e_to;
-                live.e_act = k.e_act;
-                live.state_cache = k.state_cache;
-                live.edge_cache = k.edge_cache;
+                live.lg = std::mem::take(&mut self.kept);
                 live.build_graph(limit);
             }
         }
@@ -4510,7 +4833,7 @@ impl PreparedLiveness {
             if let Err(e) = std::mem::replace(&mut found, Ok(None)) {
                 let at = live.first_failure(&self.groups);
                 // (without the states: they are found again, and the states reached are those of the edges)
-                let reached = |s: usize| live.e_to[..live.e_start[s + 1] as usize].iter().max().map_or(0, |&t| t as usize + 1);
+                let reached = |s: usize| live.lg.e_to[..live.lg.e_start[s + 1] as usize].iter().max().map_or(0, |&t| t as usize + 1);
                 found = Ok(Some(match at {
                     Some((init, s, e)) => checker.live_failed(&e, init, Some(s), live.again.as_mut().map(|memo| (memo, if init { 0 } else { reached(s) }))),
                     None => checker.live_failed(&e, false, None, None),
@@ -4522,17 +4845,62 @@ impl PreparedLiveness {
         self.atom_ids = live.atom_ids;
         match bits {
             Some(bits) => {
-                live.e_start.pop();
                 bits.step_rows = live.step_rows;
-                bits.e_start = live.e_start;
-                bits.e_to = live.e_to;
-                bits.e_act = live.e_act;
-                bits.state_cache = live.state_cache;
-                bits.edge_cache = live.edge_cache;
+                bits.lg = live.lg;
             }
-            None => self.kept = Kept { s: live.s, e_start: live.e_start, e_to: live.e_to, e_act: live.e_act, state_cache: live.state_cache, edge_cache: live.edge_cache },
+            None => self.kept = live.lg,
         }
         found
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::Tri;
+
+    /// `Tri` against a byte per number, through the operations the checks make.
+    #[test]
+    fn tri_as_bytes() {
+        let (mut t, mut v) = (Tri::default(), Vec::<u8>::new());
+        let mut r = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..50_000 {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            let (x, k) = ((r % 3) as u8, (r >> 8) as usize);
+            match r >> 60 & 7 {
+                0..=2 => {
+                    t.push(x);
+                    v.push(x);
+                }
+                3 => {
+                    t.extend(k % 40, x);
+                    v.resize(v.len() + k % 40, x);
+                }
+                4 => {
+                    let n = k % (v.len() + 70);
+                    t.resize(n, x);
+                    v.resize(n, x);
+                }
+                5 => {
+                    let n = k % (v.len() + 1);
+                    t.truncate(n);
+                    v.truncate(n);
+                }
+                _ if !v.is_empty() => {
+                    let i = k % v.len();
+                    t.set(i, x);
+                    v[i] = x;
+                }
+                _ => {}
+            }
+            assert_eq!(t.len(), v.len());
+            assert_eq!(t.words.len(), v.len().div_ceil(32));
+            if v.len() % 32 != 0 {
+                // (nothing past the end)
+                assert_eq!(t.words[v.len() / 32] >> (v.len() % 32 * 2), 0);
+            }
+        }
+        assert!((0..v.len()).all(|i| t.get(i) == v[i]));
+    }
+}

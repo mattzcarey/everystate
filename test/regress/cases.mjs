@@ -1191,4 +1191,13 @@ Next == \\/ x < 6 /\\ x' = x + 1 /\\ o' = Vals[x + 1] /\\ h' = h\n        \\/ ${
     tla: m('MemberRecord', 'Naturals, Sequences', `CONSTANTS a, b, a_1, b_1\nVARIABLES msgs, x, h\nVals == << ${vals} >>\nInit == msgs = {} /\\ x = 0 /\\ h = 0
 Next == \\/ x < Len(Vals) /\\ x' = x + 1 /\\ msgs' = msgs \\cup {Vals[x + 1]} /\\ h' = h
         \\/ ${k1} \\in msgs /\\ h' = 1 /\\ UNCHANGED <<msgs, x>>\n        \\/ ${k2} \\in msgs /\\ h' = 2 /\\ UNCHANGED <<msgs, x>>`) })),
+  // Temporal properties decided without the product of the graph and the tableau (`no_violation`):
+  // properties that hold, with one branch and several, with the states kept (CONSTRAINT) or not; and
+  // properties that are violated or whose predicates fail, which the product then decides
+  ...Object.entries({
+    holds: ['Fair', 'Holds', ''], 'holds-kept': ['Fair', 'Holds', 'CONSTRAINT Always\n'], 'branches-hold': ['Fair', 'Many2', ''],
+    'branches-hold-kept': ['Fair', 'Many2', 'CONSTRAINT Always\n'], 'infinitely-often': ['Fair', 'Live', ''], violated: ['Weak', 'Holds', ''],
+    'branch-violated': ['Fair', 'Many', ''], 'infinitely-often-violated': ['Weak', 'Live', ''], 'eventually-always': ['Fair', 'Stable', ''],
+    error: ['Fair', 'Erring', ''], 'error-kept': ['Fair', 'Erring', 'CONSTRAINT Always\n'], 'error-leads-to': ['Weak', 'Erring2', ''],
+  }).map(([n, [spec, prop, more]]) => ({ name: 'live-product-' + n, file: 'LiveProduct.tla', cfg: `SPECIFICATION ${spec}\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n${more}` })),
 ];
