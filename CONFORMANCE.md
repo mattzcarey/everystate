@@ -38,7 +38,7 @@ generated and distinct state counts.
 Each model is run with TLC and with everystate; outcome, state counts and trace length are
 compared. TLC's results are kept in `test/tlc/tlc-cache.json` (TLC 2026.11.06; without `--cache` every
 model is run with live TLC), and the models that do not match are listed in
-`test/tlc/expected-nonpass.txt`, which `npm run gates` enforces in both directions. **391 of 414** match.
+`test/tlc/expected-nonpass.txt`, which `npm run gates` enforces in both directions. **392 of 414** match.
 5 are skipped because TLC itself times out. `pcal/Detlefs` takes about 40 of the 60 seconds allowed and may time out on a
 slower machine; the expected list allows that.
 
@@ -50,7 +50,6 @@ slower machine; the expected list allows that.
 | SANY-only semantic errors | 4 | `suite/test212`, `213`, `214`, `217` |
 | Large assumption suites on TLC value internals (12 of 443 assumptions of `EmptySetEqAssume` and 3 of 510 of `ValueSemanticsAssume` still differ: sets built from values that are not sets, such as `[1 -> 2]`, a record compared with a tuple, error texts for `Seq` and for more than 2^31 elements) | 3 | `EmptySetEqAssume`, `ValueSemanticsAssume`, `KSubsetAssume` |
 | TLC normalizes sets lazily | 1 | `NormalizationAssume` |
-| TLC evaluates the predicates of temporal properties as each state is found, and reports an error in one then | 1 | `InitialLivenessEvaluationError` |
 
 ## pstack `statechart` corpus
 
@@ -198,18 +197,17 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
   different: an error in an invariant, constraint, VIEW or property on an initial state, where the
   error comes from inside a value (a tuple applied outside its domain, a stack overflow): TLC counts
   every initial state as generated, everystate those up to the failing one. An error in a predicate of
-  a temporal property is met when the temporal properties are checked and then reported from the
-  state TLC's search stops at: progress lines have been printed by then (on an initial state TLC
-  stops before "Finished computing initial states"), and a violation that the search finds first is
-  reported instead (`InitialLivenessEvaluationError`). Two exceptions found by FuzzTLA:
+  a temporal property stops the search where TLC's stops, since TLC evaluates the predicates while
+  it searches: exit 255 with TLC's counts and behaviour, also before a deadlock or a violation found
+  later (`InitialLivenessEvaluationError`). Two exceptions found by FuzzTLA:
   - When an initial state also violates an invariant, TLC prints both errors, the property's first, and exits 255. everystate reports only the invariant violation and exits 12 (two modules of the campaign of 2026-12-10).
   - In module c84a2ba1 of the campaign of 2026-12-09 (one where TLC crashed, which FuzzTLA does not compare), TLC exits 255 from its check of the property with a tableau, and everystate exits 75.
   TLC exits with 255 where it fails before it
   computes initial states (a definition that overrides itself, `CyclicRedefineVars`) or cannot print
   the state the error is in (`Github696b`); everystate meets these errors in the initial predicate
   and exits with 75.
-  A condition of a fairness formula or a property that the check of the graph never needs is not
-  evaluated at all, so an error in it is not found (TLC evaluates every one on every step); `<<A>>_v`
+  A condition of a fairness formula that the check of the graph never needs is not evaluated
+  at all, so an error in it is not found (TLC evaluates every one on every step); `<<A>>_v`
   written in a property is the exception, evaluated on every step as in TLC. Whether a
   module's operator fails with its own error (255) or a general one (75) was compared with TLC for
   some 200 operator errors; still different are operators that refuse an argument in one and not in

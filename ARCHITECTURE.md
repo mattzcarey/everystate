@@ -1009,12 +1009,32 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
 - **`<<A>>_v` of a property** (written so, also behind LETs; not behind an operator's name, which
   TLC takes as one action) is TLC's action with a subscript: `v` is evaluated first and `A` only on
   a step that changes it, for WF and SF too (`eval_angle`). TLC evaluates it on every step it finds,
-  where the check asks only on the steps it needs, so after a check every such atom of a property is
-  evaluated on every step of the graph (`angle_steps`), and an error there is found as below.
+  where the check asks only on the steps it needs; it is one of the predicates below.
 - **A predicate of a temporal property** is evaluated by TLC while it searches, when a state has
-  been expanded. The check of the recorded graph meets the error later, so
-  `Liveness::first_failure` finds the state TLC would have stopped at and `Checker::live_failed`
-  gives the counts the search had then (255, or 14 for `Assert`; no second pass). TLC asks whether a
+  been expanded and before the next one (LiveCheck.addNextState, for each branch in turn: the
+  conditions on steps on every step of the state, the stuttering step too, the conditions on states
+  in it, and whether each successor is consistent with each particle), and TLC stops at the first that
+  fails: whether the check of the graph would ask for that value or not, and before a deadlock or a
+  violation the search or a check finds later. So every check first evaluates what TLC has evaluated
+  in the states expanded so far (`Liveness::as_searched`, from `as_tlc`; a state a step leads to once,
+  whatever the step), and a search that ends with another result first asks the same of the states it
+  had expanded (`PreparedLiveness::error_before`, up to `Checker::live_ended` for a check during the
+  search). The lines "Progress" and "Checking temporal properties" of a check are printed after that
+  (the `announce` of `check_upto`), since TLC never gets to that check. Without the states
+  (`LiveBits`) the search has evaluated them itself and notes a failure (`LiveBits::failed`); with
+  the states, the conditions of fairness (`ENABLED <<A>>_v` and `<<A>>_v` of a WF or SF: `fairness`)
+  are left out and evaluated where the check asks, as before (on every state and step they doubled
+  the time of bcastFolklore of the TLA+ examples). Those on actions of the model (`from_steps`), which
+  the search without the states has without evaluating them (`Derived`), are evaluated first where
+  comparing `v` with `v'` can fail (unless all the values of each variable have one `Shape`, every
+  step is tried), as the search without the states notes that failure. After an error
+  `Liveness::first_failure` finds the state TLC would have stopped at, in TLC's order, and
+  `Checker::live_failed` gives the counts the search had then (255, or 14 for `Assert`; no second
+  pass). TLC then evaluates the state again to print the nested expressions ("The error occurred when
+  TLC was evaluating the nested expressions", before the error: `CheckResult::stack_first`), from the
+  first branch, but its graph of an earlier branch may already have the steps of the state, and then
+  an assertion fails first and nothing is printed (`tlc_stack`); for an initial state it prints none.
+  TLC asks whether a
   state is consistent with a particle of the tableau one predicate after the other, up to the first
   that is false, the initial particles for an initial state and all of them for a successor;
   `Part::preds` has them in TLC's order: `tlc_orders` builds TLC's tableau (TBPar's particle
@@ -1023,9 +1043,15 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
   built after ours, which fails first on a formula too large to check). Our tableau can have
   particles TLC's has not (TLC splits a disjunction only when neither side is in the particle yet);
   `Part::tlc` marks those it has. TLC asks this of every state it finds, also for particles the
-  product graph never reaches, so before the check every particle TLC has is asked of every initial
-  state and every successor (`all_particles`, only for predicates without effects, and not in a
-  state the search has asked already), on the tableaux the check then uses.
+  product graph never reaches, so every particle TLC has is asked of every initial state and every
+  successor (only predicates without effects, on the tableaux the check then uses). Not modelled:
+  TLC folds no constant through `[]` and `<>` and orders its branches as its normal form does, so
+  where those differ the branch an error is met in, and whether the nested expressions are printed,
+  can differ too. A condition of fairness is not evaluated on every step: with the states an error in
+  it is met only where the check asks for it, and without them one on an action of the model is not
+  met on a step of another action (`WF_vars(A)` with `x' = x + 1` of A compared on a step of B that
+  sets x to a string: TLC stops there with 255, everystate does not). With `-lncheck off` nothing is evaluated, where TLC still stops
+  at such an error.
 - **Simulation** has no second pass. An exception while a behaviour is generated (the next-state
   relation, a constraint) is reported inside "TLC threw an unexpected exception": as a
   `tlc2.tool.EvalException` and with the statistics for the kinds `"module"` and `"assert"`, as a
@@ -1255,10 +1281,11 @@ Where the values of the predicates come from is one of two things, decided befor
   recorded there too, with these values, in the arrays the check works on, and not in
   `Checker::steps`; the states are released once expanded (`lean`). A value that does not fit in a
   truth value is left open: a predicate whose evaluation failed, a comparison of `v` with `v'` that
-  fails. If a check asks for it, the state is found again (`Checker::state_again`: the steps of the
-  search to it, as for the counterexample of a safety check) and the predicate is evaluated in it,
-  so the failure is reported as on kept states ("An expression that cannot be evaluated":
-  `first_failure` asks in states found again, and `Checker::live_failed` counts the steps up to the
+  fails; the search notes it (`LiveBits::failed`). Then, or if a check asks for such a value, the
+  states are found again (`Checker::state_again`: the steps of the search to it, as for the
+  counterexample of a safety check) and the predicates are evaluated in them, so the failure is
+  reported as on kept states ("An expression that cannot be evaluated": `as_searched` and
+  `first_failure` ask in states found again, and `Checker::live_failed` counts the steps up to the
   state TLC stops at by taking them again). The states of a counterexample are found again in the
   same way, each by the search's own path to it: that is the state kept for its fingerprint, also
   under a VIEW or SYMMETRY.

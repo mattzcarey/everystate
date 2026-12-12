@@ -136,6 +136,13 @@ struct Part {
     set: Vec<usize>,
     next: Vec<usize>,
 }
+/// What TLC evaluates of one branch while it searches (`Liveness::as_tlc`).
+struct TlcEvals {
+    acts: Vec<L>,
+    states: Vec<L>,
+    /// per particle: whether it is an initial one, and its predicates
+    parts: Vec<(bool, Vec<L>)>,
+}
 struct Tableau {
     init: Vec<usize>,
     parts: Vec<Part>,
@@ -192,6 +199,12 @@ pub struct Liveness<'a, 'b> {
     step_rows: Vec<u8>,
     step_slot: Vec<u32>,
     step_w: usize,
+    /// Without the states (`again`): the search has evaluated everything TLC evaluates in the states
+    /// it expanded, and nothing failed, so only the states reached but not expanded are left to
+    /// `as_searched`.
+    known: bool,
+    /// the atom whose evaluation failed last, and the states it was evaluated in (`stack`)
+    failed: std::cell::RefCell<Option<(usize, StateRef, Option<StateRef>)>>,
 }
 
 /// The state graph a check works on, without repeated steps and with the stuttering step, and the
@@ -345,6 +358,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
             step_rows: vec![],
             step_slot: vec![],
             step_w: 0,
+            known: false,
+            failed: std::cell::RefCell::new(None),
         }
     }
 
@@ -722,8 +737,34 @@ impl<'a, 'b> Liveness<'a, 'b> {
         self.lg.fit();
     }
 
+    #[inline]
     fn eval_atom(&self, id: usize, s: &StateRef, t: Option<&StateRef>) -> R<bool> {
-        eval_atom(self.checker, &self.atoms[id], s, t)
+        let r = eval_atom(self.checker, &self.atoms[id], s, t);
+        if r.is_err() {
+            self.note_failed(id, s, t);
+        }
+        r
+    }
+    #[cold]
+    fn note_failed(&self, id: usize, s: &StateRef, t: Option<&StateRef>) {
+        *self.failed.borrow_mut() = Some((id, s.clone(), t.cloned()));
+    }
+    /// The nested expressions TLC prints for the evaluation that failed last (Worker.doNextCheckLiveness
+    /// runs it again with a CallStackTool): those of a predicate, or of A in `<<A>>_v` (not of the
+    /// comparison of v, nor of ENABLED).
+    fn stack(&self) -> Option<String> {
+        let (id, s, t) = self.failed.borrow_mut().take()?;
+        let a = &self.atoms[id];
+        let e = match a.kind {
+            AtomKind::Expr(e) => e,
+            AtomKind::Angle(act, _) if t.is_some() => act,
+            _ => return None,
+        };
+        let ck = self.checker;
+        if ck.eval_pred_at(e, &a.ctx, &s, t.as_ref()).is_ok() {
+            return None;
+        }
+        Some(ck.nested_at(e, &a.ctx, &s, t.as_ref(), true))
     }
 
     /// The level TLC has for state `s` of the graph (`lvl`).
@@ -762,12 +803,14 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// of ids, so the last state of each kind is kept here: the predicates of a node and the actions of
     /// its steps are evaluated one after the other in the same state, and what the evaluator has
     /// computed for a state it knows again by the state it is handed. Another state is built in the
-    /// one kept, unless something still holds on to it (ours plus the evaluator's make two).
+    /// one kept, unless something still holds on to it (ours plus the evaluator's make two), or it is
+    /// not one built from a row: the checker holds the others (the parallel search loads the states a
+    /// periodic check reads past the rows), and they would change under it.
     fn state(&mut self, s: usize, next: bool) -> StateRef {
         let c = self.checker;
         match &mut self.recent[next as usize] {
             Some((i, st)) if *i == s => st.clone(),
-            Some((i, st)) if Rc::strong_count(st) <= 2 && c.state_into(s, st) => {
+            Some((i, st)) if c.is_row(*i) && Rc::strong_count(st) <= 2 && c.state_into(s, st) => {
                 *i = s;
                 st.clone()
             }
@@ -897,167 +940,268 @@ impl<'a, 'b> Liveness<'a, 'b> {
         }
     }
 
-    /// Whether state `t` is consistent with the particles of the tableaux `tabs`, as TLC asks it
-    /// (TBGraphNode.isConsistent: the predicates of a particle up to the first that is false): of the
-    /// initial particles (`init`) or of all, or only of those TLC has (`only_tlc`). Only an error matters.
-    fn tableau_preds(&mut self, tabs: &[Tableau], t: usize, init: bool, only_tlc: bool) -> R<()> {
-        for tb in tabs {
-            for (i, part) in tb.parts.iter().enumerate() {
-                if (init && !tb.init.contains(&i)) || (only_tlc && !part.tlc) {
-                    continue;
-                }
-                for x in &part.preds {
-                    let holds = if t < self.lg.s {
-                        self.eval_le(x, t, -1)?
-                    } else {
-                        // (a state that is not expanded yet is not in the graph)
-                        let st = self.shown(t)?;
-                        eval_plain(self, x, &st)?
-                    };
-                    if !holds {
-                        break;
-                    }
-                }
+    /// What TLC evaluates of the temporal formulas while it searches, in its order (LiveCheck.addNextState,
+    /// for each order of solution in turn: `TLC::acts` on every step of a state when it has been expanded,
+    /// the stuttering step too, then `states` in it, then whether every state its steps lead to is
+    /// consistent with each particle; `parts`, and those of the initial particles in an initial state).
+    /// With `eager`, a formula that may print or give another value when evaluated again is left out (and
+    /// a particle ends before such a predicate): that one is evaluated only where the check asks. So is
+    /// a formula whose atoms are all marked in `eager` (conditions of fairness: `as_searched`).
+    fn as_tlc(&self, groups: &[Group], tabs: &[Option<Tableau>], only_tlc: bool, eager: Option<&[bool]>) -> Vec<TlcEvals> {
+        let keep = |x: &L| eager.is_none() || self.plain(x);
+        let cond = |x: &&L| keep(x) && !eager.is_some_and(|d| !d.is_empty() && self.atoms_in(x, d));
+        groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| TlcEvals {
+                acts: g.pems.iter().flat_map(|p| p.ae_action.iter().chain(&p.ea)).filter(cond).cloned().collect(),
+                states: g.pems.iter().flat_map(|p| &p.ae_state).filter(cond).cloned().collect(),
+                parts: tabs
+                    .get(i)
+                    .and_then(|t| t.as_ref())
+                    // (TLC has no tableau for a branch without one)
+                    .filter(|_| !matches!(&*g.tf, LE::Bool(true)))
+                    .map_or(vec![], |tb| {
+                        tb.parts
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| !only_tlc || p.tlc)
+                            .map(|(k, p)| (tb.init.contains(&k), p.preds.iter().take_while(|x| keep(x)).cloned().collect()))
+                            .collect()
+                    }),
+            })
+            .collect()
+    }
+    /// Whether state `t` is consistent with the particles of `ev` (only the initial ones: `init`), as TLC
+    /// asks it (TBGraphNode.isConsistent: the predicates of a particle up to the first that is false).
+    /// Only an error matters.
+    fn consistent_tlc(&mut self, ev: &TlcEvals, t: usize, init: bool) -> R<()> {
+        for (is_init, preds) in &ev.parts {
+            if init && !is_init {
+                continue;
+            }
+            self.consistent_with(preds, t)?;
+        }
+        Ok(())
+    }
+    /// The predicates of a particle in state `t`, up to the first that is false.
+    fn consistent_with(&mut self, preds: &[L], t: usize) -> R<()> {
+        for x in preds {
+            let holds = if t < self.lg.s {
+                self.eval_le(x, t, -1)?
+            } else {
+                // (a state that is not expanded yet is not in the graph)
+                let st = self.shown(t)?;
+                eval_plain(self, x, &st)?
+            };
+            if !holds {
+                break;
             }
         }
         Ok(())
     }
-    /// TLC asks every state it finds whether it is consistent with the particles of its tableau (the
-    /// initial ones for an initial state), where the check asks only for the pairs of state and
-    /// particle it comes to: so every state found is asked here as TLC asks it, before the check, and
-    /// an error comes before what the check finds. Only the particles TLC has are asked.
-    fn all_particles(&mut self, tabs: &[Tableau]) -> R<()> {
-        // (not a predicate that may print or give another value when evaluated again: that one is
-        // evaluated only where the check asks, as before)
-        fn plain(x: &LE, atoms: &[Atom]) -> bool {
-            match x {
-                LE::Atom { id, .. } => match &atoms[*id].kind {
-                    AtomKind::Expr(e) => crate::compile::same_again_in(e, &atoms[*id].ctx),
-                    _ => false,
-                },
-                LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => plain(a, atoms),
-                LE::And(xs, _) | LE::Or(xs, _) => xs.iter().all(|y| plain(y, atoms)),
-                LE::Bool(_) => true,
-            }
-        }
-        let preds = || tabs.iter().flat_map(|t| &t.parts).flat_map(|p| &p.preds);
-        if preds().next().is_none() || !preds().all(|x| plain(x, &self.atoms)) {
-            return Ok(());
-        }
-        fn ids_of(x: &LE, out: &mut Vec<usize>) {
-            match x {
-                LE::Atom { id, .. } => out.push(*id),
-                LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => ids_of(a, out),
-                LE::And(xs, _) | LE::Or(xs, _) => xs.iter().for_each(|y| ids_of(y, out)),
-                LE::Bool(_) => {}
-            }
-        }
-        let mut ids = vec![];
-        preds().for_each(|x| ids_of(x, &mut ids));
-        ids.sort_unstable();
-        ids.dedup();
-        // (a state where the search has every predicate already did not fail there)
-        let known = |live: &Liveness, t: usize| ids.iter().all(|&id| live.lg.state_cache.get(id).is_some_and(|v| t < v.len() && v.get(t) != 0));
-        let c = self.checker;
-        for &i in &c.inits {
-            if (i as usize) < self.lg.s && !known(self, i as usize) {
-                self.tableau_preds(tabs, i as usize, true, true)?;
-            }
-        }
-        let mut reached = vec![false; self.lg.s];
-        for &t in &self.lg.e_to {
-            if (t as usize) < self.lg.s {
-                reached[t as usize] = true;
-            }
-        }
-        for t in 0..self.lg.s {
-            if reached[t] && !known(self, t) {
-                self.tableau_preds(tabs, t, false, true)?;
-            }
+    /// What TLC evaluates in an initial state `i` when it finds it (LiveCheck.addInitState).
+    fn as_init(&mut self, evs: &[TlcEvals], i: usize) -> R<()> {
+        for ev in evs {
+            self.consistent_tlc(ev, i, true)?;
         }
         Ok(())
     }
-    /// What TLC evaluates of the temporal formulas when state `s` has been expanded (LiveCheck.addNextState):
-    /// the conditions of the possible-error models in `s` and on its steps, and the predicates of the
-    /// tableau in the states the steps lead to.
-    fn as_expanded(&mut self, groups: &[Group], tabs: &[Tableau], s: usize, only_tlc: bool) -> R<()> {
+    /// What TLC evaluates when state `s` has been expanded (LiveCheck.addNextState).
+    fn as_expanded(&mut self, evs: &[TlcEvals], s: usize) -> R<()> {
         let edges = self.lg.e_start[s] as usize..self.lg.e_start[s + 1] as usize;
-        for p in groups.iter().flat_map(|g| &g.pems) {
-            for x in &p.ae_state {
-                self.eval_le(x, s, -1)?;
-            }
+        for ev in evs {
             for e in edges.clone() {
-                for x in p.ae_action.iter().chain(&p.ea) {
+                for x in &ev.acts {
                     self.eval_le(x, s, e as i64)?;
                 }
             }
-        }
-        for e in edges {
-            self.tableau_preds(tabs, self.lg.e_to[e] as usize, false, only_tlc)?;
+            for x in &ev.states {
+                self.eval_le(x, s, -1)?;
+            }
+            for e in edges.clone() {
+                self.consistent_tlc(ev, self.lg.e_to[e] as usize, false)?;
+            }
         }
         Ok(())
     }
-    /// A predicate of a temporal formula cannot be evaluated: where TLC meets such an error. It
-    /// evaluates the predicates while it searches, those of the tableau in every state it finds and
-    /// the other ones in every state it has expanded, and stops at the first that fails; the check of
-    /// the graph evaluates what it needs when it needs it, so it comes to the error later, and maybe to
-    /// another one. Gives the first initial state (true) or expanded state (false) at which an
-    /// evaluation fails, taking the states in the order of the search, and the error: first among
-    /// the particles TLC has, then (an error only the check met) among all.
-    fn first_failure(&mut self, groups: &[Group]) -> Option<(bool, usize, Box<Fail>)> {
-        let tabs: Vec<Tableau> = groups.iter().filter_map(|g| self.build_tableau(&g.tf).ok()).collect();
+    /// TLC evaluates the predicates of the temporal formulas while it searches (`as_tlc`) and stops at
+    /// the first that fails, before any check of the graph; the check asks only for what it needs. So
+    /// everything TLC evaluates is evaluated here first, in the states expanded so far (and what the
+    /// search or an earlier check has evaluated is not evaluated again), and an error comes before
+    /// what the check finds.
+    fn as_searched(&mut self, groups: &[Group], tabs: &[Option<Tableau>]) -> R<()> {
+        let c = self.checker;
+        let n = self.lg.e_to.iter().map(|&t| t as usize + 1).chain(c.inits.iter().map(|&i| i as usize + 1)).max().unwrap_or(0);
+        // With the states, the conditions of fairness (ENABLED <<A>>_v and <<A>>_v of a WF or SF) are
+        // evaluated where the check asks, as before: on every state and step they took a model twice
+        // the time (bcastFolklore of the TLA+ examples). Those on actions of the model are what the
+        // search without the states has (`Derived`), and are evaluated here too where comparing v
+        // with v' may fail, which the search notes.
+        let mut skip = vec![];
+        if self.again.is_none() {
+            let (by, vs) = from_steps(self.model, &self.atoms);
+            skip = fairness(&self.atoms);
+            let mut keep = false;
+            if by.contains(&true) && !c.steps.keeps_real() {
+                // v' # v does not fail where all the values of each variable have one shape; else every
+                // step is asked (TLC compares where A holds)
+                let mut vars: Vec<usize> = vs.iter().flatten().copied().collect();
+                vars.sort_unstable();
+                vars.dedup();
+                let alike = vars.iter().all(|&k| c.column(k, n).is_some_and(|vals| vals.iter().try_fold(Shape::Any, |sh, v| sh.join(Shape::of(v)?)).is_some()));
+                let fails = |s: usize, t: usize| vs.iter().any(|v| c.compare_fails(s, t, v) != Some(false));
+                keep = !alike && (0..self.lg.s).any(|s| (self.lg.e_start[s]..self.lg.e_start[s + 1]).any(|e| fails(s, self.lg.e_to[e as usize] as usize)));
+            }
+            for (k, b) in skip.iter_mut().enumerate() {
+                *b = (*b || by[k]) && !(keep && by[k]);
+            }
+        }
+        let evs = self.as_tlc(groups, tabs, true, Some(&skip));
+        // (a state a step leads to is asked about once, whatever the step: it fails or not wherever it
+        // is met, and `first_failure` finds where TLC meets it)
+        let mut reached = vec![false; n];
+        let each = !self.known && evs.iter().any(|ev| !ev.acts.is_empty() || !ev.states.is_empty());
+        for s in 0..self.lg.s {
+            if each {
+                for ev in &evs {
+                    for e in self.lg.e_start[s] as usize..self.lg.e_start[s + 1] as usize {
+                        for x in &ev.acts {
+                            self.eval_le(x, s, e as i64)?;
+                        }
+                    }
+                    for x in &ev.states {
+                        self.eval_le(x, s, -1)?;
+                    }
+                }
+            }
+            for e in self.lg.e_start[s]..self.lg.e_start[s + 1] {
+                reached[self.lg.e_to[e as usize] as usize] = true;
+            }
+        }
+        // (what the search has evaluated already: the states it expanded)
+        let from = if self.known { self.lg.s } else { 0 };
+        for &i in &c.inits {
+            if !reached[i as usize] && i as usize >= from {
+                self.as_init(&evs, i as usize)?;
+            }
+        }
+        // (the particles of every branch, the same predicates once)
+        let mut seqs: Vec<&[L]> = vec![];
+        for (_, p) in evs.iter().flat_map(|ev| &ev.parts) {
+            if !p.is_empty() && !seqs.iter().any(|q| q.len() == p.len() && q.iter().zip(p).all(|(a, b)| Rc::ptr_eq(a, b))) {
+                seqs.push(p);
+            }
+        }
+        for t in from..n {
+            if reached[t] {
+                for p in &seqs {
+                    self.consistent_with(p, t)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// A predicate of a temporal formula cannot be evaluated: where TLC meets such an error (`as_tlc`).
+    /// The check of the graph evaluates what it needs when it needs it, so it may come to an error
+    /// later than TLC, and maybe to another one. Gives the first initial state (true) or expanded
+    /// state (false) at which an evaluation fails, taking the states in the order of the search, the
+    /// error (first among what TLC evaluates, then, an error only the check met, among all particles
+    /// and predicates with an effect), and the nested expressions where TLC prints them (`tlc_stack`).
+    fn first_failure(&mut self, groups: &[Group]) -> Option<(bool, usize, Box<Fail>, Option<String>)> {
+        let tabs: Vec<Option<Tableau>> = groups.iter().map(|g| self.build_tableau(&g.tf).ok()).collect();
         let c = self.checker;
         for only_tlc in [true, false] {
+            let evs = self.as_tlc(groups, &tabs, only_tlc, None);
             for &i in &c.inits {
-                match self.tableau_preds(&tabs, i as usize, true, only_tlc) {
-                    Err(e) if evaluation_failed(&e) => return Some((true, i as usize, e)),
+                match self.as_init(&evs, i as usize) {
+                    Err(e) if evaluation_failed(&e) => return Some((true, i as usize, e, None)),
                     _ => {}
                 }
             }
             for s in 0..self.lg.s {
-                match self.as_expanded(groups, &tabs, s, only_tlc) {
-                    Err(e) if evaluation_failed(&e) => return Some((false, s, e)),
-                    _ => {}
+                for k in 0..evs.len() {
+                    match self.as_expanded(&evs[k..=k], s) {
+                        Err(e) if evaluation_failed(&e) => {
+                            let stack = self.stack();
+                            let stack = stack.filter(|_| self.tlc_stack(groups, &tabs, k, s));
+                            return Some((false, s, e, stack));
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
         None
     }
-
-    /// TLC evaluates `<<A>>_v` of a property on every step it finds, and A on every step that changes
-    /// v; the check asks only on the steps it needs, so it may not meet an error that TLC meets. The
-    /// atoms of a property (not those of WF and SF, which come in pairs with their ENABLED) are
-    /// therefore evaluated on every step, and the first error is the check's.
-    fn angle_steps(&mut self, groups: &[Group]) -> R<()> {
-        fn collect(x: &LE, atoms: &[Atom], out: &mut Vec<usize>) {
-            match x {
-                LE::Atom { id, .. } => {
-                    if let AtomKind::Angle(a, v) = &atoms[*id].kind {
-                        let paired = id.checked_sub(1).is_some_and(|en| matches!(&atoms[en].kind, AtomKind::EnabledAngle(a1, v1) if std::ptr::eq(*a1, *a) && std::ptr::eq(*v1, *v)));
-                        if !paired && !out.contains(id) {
-                            out.push(*id);
+    /// Whether TLC prints the nested expressions of an error met when it had expanded state `s0`, in
+    /// what it evaluates for branch `k`. It evaluates again to find them, for every branch from the
+    /// first (Worker.doNextCheckLiveness), and the graph of an earlier branch has the steps of `s0`
+    /// already. A node of `s0` that got steps then gets none added again, and the assertion that it
+    /// does (TableauLiveChecker.addNextState) fails first: with a tableau every node a step leads to is
+    /// known by then; without one (one node per state, which has the stuttering step) a step is added
+    /// again to a state that has not been expanded yet.
+    fn tlc_stack(&mut self, groups: &[Group], tabs: &[Option<Tableau>], k: usize, s0: usize) -> bool {
+        let done = |live: &Liveness, e: usize| live.lg.e_to[e] as usize <= s0;
+        let edges = self.lg.e_start[s0] as usize..self.lg.e_start[s0 + 1] as usize;
+        for (g, tb) in groups.iter().zip(tabs).take(k) {
+            let tb = match tb {
+                Some(tb) if !matches!(&*g.tf, LE::Bool(true)) => tb,
+                _ => {
+                    if edges.clone().all(|e| done(self, e)) {
+                        return false;
+                    }
+                    continue;
+                }
+            };
+            let cons = |live: &mut Liveness, t: usize, p: usize| -> Option<bool> {
+                if t >= live.lg.s {
+                    return Some(false);
+                }
+                for x in &tb.parts[p].preds {
+                    if !live.eval_le(x, t, -1).ok()? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            };
+            // the nodes of the states expanded before s0 and of s0: those reached from the initial ones
+            let pc = tb.parts.len();
+            let mut seen = HashSet::new();
+            let mut todo: Vec<(usize, usize)> = vec![];
+            for &i in &self.checker.inits {
+                for &p in &tb.init {
+                    if tb.parts[p].tlc && cons(self, i as usize, p) == Some(true) && seen.insert(i as usize * pc + p) {
+                        todo.push((i as usize, p));
+                    }
+                }
+            }
+            while let Some((s, p)) = todo.pop() {
+                if s >= s0 {
+                    continue;
+                }
+                for e in self.lg.e_start[s] as usize..self.lg.e_start[s + 1] as usize {
+                    let t = self.lg.e_to[e] as usize;
+                    for &q in &tb.parts[p].succ {
+                        if tb.parts[q].tlc && !seen.contains(&(t * pc + q)) && cons(self, t, q) == Some(true) {
+                            seen.insert(t * pc + q);
+                            todo.push((t, q));
                         }
                     }
                 }
-                LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => collect(a, atoms, out),
-                LE::And(xs, _) | LE::Or(xs, _) => xs.iter().for_each(|y| collect(y, atoms, out)),
-                LE::Bool(_) => {}
             }
-        }
-        let mut ids = vec![];
-        for p in groups.iter().flat_map(|g| &g.pems) {
-            for x in p.ae_action.iter().chain(&p.ea) {
-                collect(x, &self.atoms, &mut ids);
-            }
-        }
-        for s in 0..self.lg.s {
-            for e in self.lg.e_start[s]..self.lg.e_start[s + 1] {
-                for &id in &ids {
-                    self.eval_le(&LE::Atom { id, lvl: 2 }, s, e as i64)?;
+            for p in (0..pc).filter(|p| seen.contains(&(s0 * pc + p))) {
+                for e in edges.clone() {
+                    let t = self.lg.e_to[e] as usize;
+                    for &q in &tb.parts[p].succ {
+                        if tb.parts[q].tlc && cons(self, t, q) == Some(true) {
+                            return false;
+                        }
+                    }
                 }
             }
         }
-        Ok(())
+        true
     }
 
     fn has_action(&self, x: &LE) -> bool {
@@ -1846,6 +1990,15 @@ impl<'a, 'b> Liveness<'a, 'b> {
             cons[k] = if ok { 2 } else { 1 };
         }
         Ok(cons[k] == 2)
+    }
+    /// Are all the atoms of `x` among `these` (by atom)?
+    fn atoms_in(&self, x: &LE, these: &[bool]) -> bool {
+        match x {
+            LE::Atom { id, .. } => these[*id],
+            LE::Not(a, _) | LE::Always(a) | LE::Eventually(a) => self.atoms_in(a, these),
+            LE::And(xs, _) | LE::Or(xs, _) => xs.iter().all(|y| self.atoms_in(y, these)),
+            LE::Bool(_) => true,
+        }
     }
     /// Does evaluating `x` again give the same value, with no effect?
     fn plain(&self, x: &LE) -> bool {
@@ -3726,15 +3879,19 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Check
             }
         }
     }
+    let stack = if matches!(&found, Err(e) if evaluation_failed(e)) { live.stack() } else { None };
     of.atoms = std::mem::take(&mut live.atoms);
     drop(live);
     let r = match found {
         Ok(r) => r,
-        Err(e) if evaluation_failed(&e) => Some(c.live_failed(&e, false, Some(sid), None)),
+        Err(e) if evaluation_failed(&e) => Some(c.live_failed(&e, false, Some(sid), None, stack)),
         Err(e) => Some(c.error(c.describe_err(&e, true), None)),
     };
     ck.onfly = Some(of);
     ck.onfly_lost = lost;
+    if r.is_some() {
+        ck.live_ended = Some(sid + 1);
+    }
     r
 }
 
@@ -3753,15 +3910,16 @@ pub(crate) fn periodic(ck: &mut Checker, events: &mut dyn Events) -> Option<Chec
             return None;
         }
     };
-    events.liveness("current", live.branches, ck.depth, ck.generated, n as u64);
+    let (branches, depth, generated) = (live.branches, ck.depth, ck.generated);
+    let mut announce = || events.liveness("current", branches, depth, generated, n as u64);
     let found = match ck.bits.take() {
         Some(mut bits) => {
             assert_eq!(bits.done(), n, "the graph of the states expanded so far");
-            let r = live.check_bits(ck.model, ck, &mut bits);
+            let r = live.check_bits(ck.model, ck, &mut bits, &mut announce);
             ck.bits = Some(bits);
             r
         }
-        None => live.check_upto(ck.model, ck, n),
+        None => live.check_upto(ck.model, ck, n, &mut announce),
     };
     let branches = live.branches;
     ck.live = Some(live);
@@ -3770,7 +3928,10 @@ pub(crate) fn periodic(ck: &mut Checker, events: &mut dyn Events) -> Option<Chec
             events.liveness("end", branches, ck.depth, ck.generated, n as u64);
             None
         }
-        Ok(Some(r)) => Some(r),
+        Ok(Some(r)) => {
+            ck.live_ended = Some(usize::MAX);
+            Some(r)
+        }
         Err(e) => Some(ck.error(ck.describe_err(&e, true), None)),
     }
 }
@@ -3817,18 +3978,41 @@ pub fn model_check<'a>(model: &'a Model, opts: CheckOptions, events: &mut dyn Ev
     if let Some(p) = checker.live.take() {
         prepared = Some(p);
     }
+    // The search ended with a violation or an error while it expanded a state, or a check during the
+    // search found a counterexample: TLC evaluates the temporal formulas when it has expanded a state,
+    // so it stops at an error in them before, in a state expanded earlier (or in this one, for a check
+    // during the search).
+    if result.status != "ok" && lncheck != LnCheck::Off && checker.live_ended != Some(usize::MAX) {
+        if let Some(p) = prepared.as_mut() {
+            let mut bits = checker.bits.take();
+            // (one state is being expanded: the search on kept states has begun its steps)
+            let upto = checker.live_ended.unwrap_or_else(|| bits.as_ref().map_or(checker.steps.begun().saturating_sub(1), |b| b.done()));
+            // (an initial state that fails is reported as it is: TLC's order among them is not followed)
+            if checker.head > 0 {
+                #[cfg(not(target_arch = "wasm32"))]
+                if bits.is_none() {
+                    crate::par::materialize_upto(&mut checker, upto);
+                }
+                if let Some(r) = p.error_before(model, &checker, upto, bits.as_deref_mut()) {
+                    result = r;
+                }
+            }
+            checker.bits = bits;
+        }
+    }
     if result.status == "ok" && branches > 0 {
         if lncheck == LnCheck::Off {
             events.liveness("off", branches, checker.depth, checker.generated, checker.states.len() as u64);
         } else {
-            events.liveness("start", branches, checker.depth, checker.generated, checker.states.len() as u64);
             let mut p = prepared.take().unwrap();
+            let (depth, generated, n) = (checker.depth, checker.generated, checker.states.len() as u64);
+            let mut announce = || events.liveness("start", branches, depth, generated, n);
             let found = match checker.bits.take() {
                 Some(mut bits) => {
                     assert_eq!(bits.done(), checker.states.len(), "every state of the graph has been expanded");
-                    p.check_bits(model, &checker, &mut bits)
+                    p.check_bits(model, &checker, &mut bits, &mut announce)
                 }
-                None => p.check_upto(model, &checker, checker.states.len()),
+                None => p.check_upto(model, &checker, checker.states.len(), &mut announce),
             };
             match found {
                 Ok(Some(r)) => result = r,
@@ -4139,6 +4323,108 @@ fn disjuncts(ev: &Evaluator, e: N, ctx: &C, depth: usize, out: &mut Vec<(N, C)>)
 }
 
 /// Do the two contexts bind the same names to the same values?
+/// What two values must have in common to be compared without failing (`value::val_eq`): two values of
+/// one shape can be (`Any`: no elements, which fits any shape).
+#[derive(Clone)]
+enum Shape {
+    Any,
+    Int,
+    Str,
+    Bool,
+    Seq(Box<Shape>),
+    Set(Box<Shape>),
+    Rec(Rc<Vec<crate::intern::StrId>>, Vec<Shape>),
+    Fcn(Box<Shape>, Box<Shape>),
+}
+impl Shape {
+    /// None: a value that may fail to compare with one of the same shape (a model value, ...).
+    fn of(v: &Value) -> Option<Shape> {
+        let all = |vs: &[Value]| vs.iter().try_fold(Shape::Any, |sh, x| sh.join(Shape::of(x)?));
+        Some(match v {
+            Value::Int(_) => Shape::Int,
+            Value::Str(_) => Shape::Str,
+            Value::Bool(_) => Shape::Bool,
+            Value::Tuple(t) => Shape::Seq(Box::new(all(&t.e)?)),
+            Value::Set(s) => Shape::Set(Box::new(all(s.elems().ok()?)?)),
+            Value::Record(r) => Shape::Rec(r.names.clone(), r.vals.iter().map(Shape::of).collect::<Option<_>>()?),
+            Value::Fcn(f) => Shape::Fcn(Box::new(all(&f.dom)?), Box::new(all(&f.vals)?)),
+            _ => return None,
+        })
+    }
+    fn join(self, o: Shape) -> Option<Shape> {
+        Some(match (self, o) {
+            (Shape::Any, x) | (x, Shape::Any) => x,
+            (Shape::Int, Shape::Int) => Shape::Int,
+            (Shape::Str, Shape::Str) => Shape::Str,
+            (Shape::Bool, Shape::Bool) => Shape::Bool,
+            (Shape::Seq(a), Shape::Seq(b)) => Shape::Seq(Box::new(a.join(*b)?)),
+            (Shape::Set(a), Shape::Set(b)) => Shape::Set(Box::new(a.join(*b)?)),
+            (Shape::Rec(n, a), Shape::Rec(m, b)) if n[..] == m[..] => Shape::Rec(n, a.into_iter().zip(b).map(|(x, y)| x.join(y)).collect::<Option<_>>()?),
+            (Shape::Fcn(a, x), Shape::Fcn(b, y)) => Shape::Fcn(Box::new(a.join(*b)?), Box::new(x.join(*y)?)),
+            _ => return None,
+        })
+    }
+}
+
+/// By atom: is it ENABLED <<A>>_v or <<A>>_v of a WF or SF (the two side by side, as `to_live` makes
+/// them)?
+fn fairness(atoms: &[Atom]) -> Vec<bool> {
+    let mut fair = vec![false; atoms.len()];
+    for id in 1..atoms.len() {
+        if let (AtomKind::EnabledAngle(a1, v1), AtomKind::Angle(a2, v2)) = (&atoms[id - 1].kind, &atoms[id].kind) {
+            if std::ptr::eq(*a1, *a2) && std::ptr::eq(*v1, *v2) {
+                fair[id - 1] = true;
+                fair[id] = true;
+            }
+        }
+    }
+    fair
+}
+
+/// By atom: is it ENABLED <<A>>_v or <<A>>_v of an A that is a disjunction of actions of the model,
+/// with v a tuple of variables? And those tuples, as lists of variables.
+fn from_steps(model: &Model, atoms: &[Atom]) -> (Vec<bool>, Vec<Vec<usize>>) {
+    let mut vs: Vec<Vec<usize>> = vec![];
+    let by = atoms
+        .iter()
+        .map(|a| match &a.kind {
+            AtomKind::Angle(act, v) | AtomKind::EnabledAngle(act, v) if members(model, act, &a.ctx).is_some() => {
+                let mut vars = vec![];
+                if !var_tuple(model.ev, v, &a.ctx, &mut vars, 0) {
+                    return false;
+                }
+                if !vs.contains(&vars) {
+                    vs.push(vars);
+                }
+                true
+            }
+            _ => false,
+        })
+        .collect();
+    (by, vs)
+}
+
+/// By action of the model: is it a disjunct of `act`? None when `act` is not a disjunction of them.
+fn members(model: &Model, act: N, ctx: &C) -> Option<Vec<bool>> {
+    let ev = model.ev;
+    let mut ds = vec![];
+    disjuncts(ev, act, ctx, 0, &mut ds);
+    let mut member = vec![false; model.actions.len()];
+    for (e, c) in &ds {
+        let mut any = false;
+        for (i, ma) in model.actions.iter().enumerate() {
+            if std::ptr::eq(*e, ma.e) && same_ctx(ev, c, &ma.ctx) {
+                member[i] = true;
+                any = true;
+            }
+        }
+        if !any {
+            return None;
+        }
+    }
+    Some(member)
+}
+
 fn same_ctx(ev: &Evaluator, a: &C, b: &C) -> bool {
     let (mut a, mut b) = (a.clone(), b.clone());
     loop {
@@ -4417,13 +4703,15 @@ pub(crate) struct LiveBits {
     marked: Vec<(u32, u32, u32)>,
     /// with `real`: the states the steps so far lead to (for the search, which finds the classes)
     pub(crate) seen: Filter,
+    /// an evaluation failed in a state expanded so far (`Liveness::known`)
+    failed: bool,
 }
 impl LiveBits {
     pub(crate) fn new(plan: LivePlan, real: bool) -> LiveBits {
         let n = plan.atoms.len();
         // (`need` has an entry per action of the model)
         let lg = LiveGraph { e_start: vec![0], state_cache: vec![Tri::default(); n], edge_cache: vec![Tri::default(); n], ..LiveGraph::new(plan.need.len()) };
-        LiveBits { plan, real, lg, row: vec![], to: vec![], act: vec![], aux: vec![], srow: vec![], step_rows: vec![], first: vec![], marked: vec![], seen: Filter::default() }
+        LiveBits { plan, real, lg, row: vec![], to: vec![], act: vec![], aux: vec![], srow: vec![], step_rows: vec![], first: vec![], marked: vec![], seen: Filter::default(), failed: false }
     }
     /// The number of states expanded so far.
     pub(crate) fn done(&self) -> usize {
@@ -4439,6 +4727,7 @@ impl LiveBits {
             // (an evaluation that failed is one the check makes again, if it asks: 0)
             self.lg.state_cache[id].push(if self.row[k] == 3 { 0 } else { self.row[k] });
         }
+        self.failed |= self.row.contains(&3) || self.srow.contains(&3);
         let (real, e0) = (self.real, self.lg.e_to.len());
         let (to, act, aux, marked) = (&self.to[..], &self.act[..], &self.aux[..], &mut self.marked);
         marked.clear();
@@ -4531,6 +4820,7 @@ impl LiveBits {
                 }
                 if c == 2 {
                     en = 0;
+                    self.failed = true;
                 } else if en != 0 {
                     en = 2;
                 }
@@ -4729,21 +5019,7 @@ impl PreparedLiveness {
                             plan.vs.len() - 1
                         }
                     };
-                    let mut ds = vec![];
-                    disjuncts(ev, act, &a.ctx, 0, &mut ds);
-                    let mut member = vec![false; model.actions.len()];
-                    for (e, c) in &ds {
-                        let mut any = false;
-                        for (i, ma) in model.actions.iter().enumerate() {
-                            if std::ptr::eq(*e, ma.e) && same_ctx(ev, c, &ma.ctx) {
-                                member[i] = true;
-                                any = true;
-                            }
-                        }
-                        if !any {
-                            return None;
-                        }
-                    }
+                    let member = members(model, act, &a.ctx)?;
                     plan.derived.push(Derived { en, angle: en + 1, member, v: vi });
                 }
             }
@@ -4758,15 +5034,15 @@ impl PreparedLiveness {
 
     /// `check_upto` for a search that did not keep its states, on the graph of the states it has
     /// expanded.
-    pub(crate) fn check_bits<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, bits: &mut LiveBits) -> R<Option<CheckResult>> {
-        self.check_graph(model, checker, 0, Some(bits), true)
+    pub(crate) fn check_bits<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, bits: &mut LiveBits, announce: &mut dyn FnMut()) -> R<Option<CheckResult>> {
+        self.check_graph(model, checker, 0, Some(bits), true, Some(announce))
     }
 
     /// Checks the graph recorded in `checker` (states, successors, initial states). Nothing is carried
     /// over from an earlier call: simulation calls this with a new graph every time.
     pub fn check<'a>(&mut self, model: &'a Model, checker: &Checker<'a>) -> R<Option<CheckResult>> {
         self.kept = LiveGraph::default();
-        let r = self.check_graph(model, checker, checker.states.len(), None, false);
+        let r = self.check_graph(model, checker, checker.states.len(), None, false, Some(&mut || {}));
         self.kept = LiveGraph::default();
         r
     }
@@ -4775,13 +5051,24 @@ impl PreparedLiveness {
     /// call with more states added (the search expands states in the order of their numbers, and an
     /// expanded state's successors do not change).
     /// A predicate that cannot be evaluated is reported as TLC reports it, from where its search
-    /// stops at it (`Liveness::first_failure`, `Checker::live_failed`).
-    pub fn check_upto<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, limit: usize) -> R<Option<CheckResult>> {
-        self.check_graph(model, checker, limit, None, true)
+    /// stops at it (`Liveness::first_failure`, `Checker::live_failed`). `announce` is called when the
+    /// properties are checked, not before: TLC never gets to that check after such an error.
+    pub fn check_upto<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, limit: usize, announce: &mut dyn FnMut()) -> R<Option<CheckResult>> {
+        self.check_graph(model, checker, limit, None, true, Some(announce))
+    }
+    /// The search ended with another result when it had expanded `limit` states (the graph of `bits`
+    /// without the states): the error TLC meets in a temporal formula before that, if any. It
+    /// evaluates the formulas when it has expanded a state, before it expands the next one.
+    pub(crate) fn error_before<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, limit: usize, bits: Option<&mut LiveBits>) -> Option<CheckResult> {
+        match self.check_graph(model, checker, limit, bits, true, None) {
+            Ok(Some(r)) => Some(r),
+            _ => None,
+        }
     }
     /// The check of `check_upto`, or with `bits` of `check_bits`. `searched`: the graph is that of a
-    /// breadth-first search.
-    fn check_graph<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, limit: usize, mut bits: Option<&mut LiveBits>, searched: bool) -> R<Option<CheckResult>> {
+    /// breadth-first search. `verdict`: the properties are checked (after a call of it), not only
+    /// evaluated as TLC's search evaluates them.
+    fn check_graph<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, limit: usize, mut bits: Option<&mut LiveBits>, searched: bool, verdict: Option<&mut dyn FnMut()>) -> R<Option<CheckResult>> {
         if self.groups.is_empty() {
             return Ok(None);
         }
@@ -4797,6 +5084,7 @@ impl PreparedLiveness {
                 live.step_slot = bits.plan.slot.clone();
                 live.step_w = bits.plan.width();
                 live.lg = std::mem::take(&mut bits.lg);
+                live.known = !bits.failed;
                 // (the table of a predicate that an earlier check had to evaluate itself)
                 live.lg.fit();
             }
@@ -4808,13 +5096,17 @@ impl PreparedLiveness {
         // (built once for both; a tableau that cannot be built is reported by the check of its group, as before)
         let mut tabs: Vec<Option<Tableau>> = if searched { self.groups.iter().map(|g| live.build_tableau(&g.tf).ok()).collect() } else { vec![] };
         let mut found = Ok(None);
-        if searched && tabs.iter().all(|t| t.is_some()) {
-            let built: Vec<Tableau> = tabs.iter_mut().map(|t| t.take().unwrap()).collect();
-            found = live.all_particles(&built).map(|_| None);
-            tabs = built.into_iter().map(Some).collect();
+        if searched {
+            found = live.as_searched(&self.groups, &tabs).map(|_| None);
         }
         // (an error TLC meets while it searches comes before any verdict)
-        let groups = if found.is_ok() { &self.groups[..] } else { &[] };
+        let groups = match verdict {
+            Some(announce) if found.is_ok() => {
+                announce();
+                &self.groups[..]
+            }
+            _ => &[],
+        };
         for (i, g) in groups.iter().enumerate() {
             match live.check_group(i, &g.tf, &g.pems, tabs.get_mut(i).and_then(|t| t.take())) {
                 Ok(None) => {}
@@ -4824,19 +5116,15 @@ impl PreparedLiveness {
                 }
             }
         }
-        if searched && found.is_ok() {
-            if let Err(e) = live.angle_steps(&self.groups) {
-                found = Err(e);
-            }
-        }
         if searched && matches!(&found, Err(e) if evaluation_failed(e)) {
             if let Err(e) = std::mem::replace(&mut found, Ok(None)) {
+                live.failed.borrow_mut().take();
                 let at = live.first_failure(&self.groups);
                 // (without the states: they are found again, and the states reached are those of the edges)
                 let reached = |s: usize| live.lg.e_to[..live.lg.e_start[s + 1] as usize].iter().max().map_or(0, |&t| t as usize + 1);
                 found = Ok(Some(match at {
-                    Some((init, s, e)) => checker.live_failed(&e, init, Some(s), live.again.as_mut().map(|memo| (memo, if init { 0 } else { reached(s) }))),
-                    None => checker.live_failed(&e, false, None, None),
+                    Some((init, s, e, stack)) => checker.live_failed(&e, init, Some(s), live.again.as_mut().map(|memo| (memo, if init { 0 } else { reached(s) })), stack),
+                    None => checker.live_failed(&e, false, None, None, None),
                 }));
             }
         }

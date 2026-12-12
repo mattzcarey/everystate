@@ -353,9 +353,12 @@ with `-json` the same text in an array `warnings` of the result.
 
 Exit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 150 parse error,
 151 config error. An expression that cannot be evaluated gives TLC's status for it: 75 in most places,
-255 or 14 (`Assert`) where TLC gives those. As in TLC, an invariant or property that is constant is
-decided before the search: TRUE is not checked, anything else is a config error (151), and a property
-that holds of every behaviour is refused with 77.
+255 or 14 (`Assert`) where TLC gives those. A predicate of a temporal property that cannot be
+evaluated in a state the search has reached stops the check where it stops TLC's search, before a
+deadlock or a violation found later, also when checking the property would not need that value (a
+condition of fairness only where the check asks for it). As in TLC, an invariant or property that is
+constant is decided before the search: TRUE is not checked, anything else is a config error (151),
+and a property that holds of every behaviour is refused with 77.
 
 `-coverage N` (TLC: a report every N minutes and at the end) prints TLC's report once, at the end,
 where TLC prints its last one: a line for the initial predicate and one for each action,
@@ -393,7 +396,7 @@ Checked against it:
 
 - [tlaplus/Examples](https://github.com/tlaplus/Examples), models up to 5 s: 122 of 122 match on
   result and exact state counts.
-- TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 391 of 414 match.
+- TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 392 of 414 match.
 - pstack `statechart` corpus: 33 of 33 outputs byte-identical.
 - [FuzzTLA](https://github.com/tlaplus/model-checker-hardening): in a campaign of 3000 random modules, run with both checkers, everystate agrees with TLC on all 2996 that FuzzTLA compares. FuzzTLA leaves out the 4 where TLC crashes: both checkers crash on 2, and on the other 2 TLC reports an extra error and exits 255 where everystate exits 12 (a known difference). See CONFORMANCE.md.
 

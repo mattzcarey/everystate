@@ -1228,6 +1228,35 @@ Init == msgs = {} /\\ x = 0 /\\ y = 0
 Next == \\/ {[a |-> x]} \\in msgs /\\ y' = 1 /\\ UNCHANGED <<msgs, x>>
         \\/ x < 3 /\\ x' = x + 1 /\\ UNCHANGED <<msgs, y>>
         \\/ msgs = {} /\\ x = 3 /\\ msgs' = {[a |-> 7]} /\\ UNCHANGED <<x, y>>`) },
+  // a predicate of a temporal property that cannot be evaluated where x = 2: TLC evaluates the predicates
+  // as it searches and stops there, whether the check of the graph would ask for that value or not, and
+  // before a violation or a deadlock it finds later
+  ...[['not-asked', 'Loop', 'Cut', ''], ['before-violation', 'Spec', 'Never', 'CHECK_DEADLOCK FALSE\n'], ['before-deadlock', 'Spec', 'Holds', ''],
+    ['before-safety-part', 'Spec', 'Early', 'CHECK_DEADLOCK FALSE\n']].map(([n, spec, prop, extra]) => ({
+    name: 'temporal-error-' + n, cfg: `SPECIFICATION ${spec}\nPROPERTY ${prop}\n${extra}`, tla: m('LiveErr', 'Naturals', `VARIABLE x
+Init == x = 0
+Next == x < 3 /\\ x' = x + 1
+Loop == Init /\\ [][Next \\/ (x = 3 /\\ x' = 0)]_x /\\ WF_x(Next \\/ (x = 3 /\\ x' = 0))
+Spec == Init /\\ [][Next]_x
+Bad(p) == IF x = 2 THEN 1 \\in "a" ELSE p
+Holds == <>[](Bad(x = 3)) \\/ []<>(x = 0)
+Cut == <>[](Bad(TRUE)) \\/ []<>(x = 2)
+Never == <>(Bad(x = 5))
+Early == [](x = 3 => [](x = 1)) /\\ (<>[](Bad(x = 3)) \\/ []<>(x # 9))`) })),
+  // the same with a predicate that fails only in the initial state, which TLC evaluates when it has
+  // expanded it (here the check had nothing to ask of it)
+  { name: 'temporal-error-initial-state', cfg: 'SPECIFICATION Spec\nPROPERTY Prop0\nCHECK_DEADLOCK FALSE\n', tla: m('LiveErrInit', 'Naturals, TLC, FiniteSets', `VARIABLES vx, vy
+vars == <<vx, vy>>
+MkX(n) == [a |-> n, t |-> <<n, {n}>>, f |-> [i \\in 0..n |-> i]]
+MkY(n) == {<<i, "k">> : i \\in 1..n}
+x == vx.a
+y == Cardinality(vy)
+Init == vx \\in {MkX(v) : v \\in {0}} /\\ vy = MkY(0)
+A0 == x < 1 /\\ vx' = MkX((x + y) % 2) /\\ vy' = MkY(y)
+Next == A0
+Bad(p) == IF x = 0 /\\ y = 0 THEN 1 \\in "a" ELSE p
+Spec == Init /\\ [][Next]_vars
+Prop0 == (<>[](Bad(y = 0)) \\/ []<>(y = 0)) /\\ (<>(x < 2))`) },
   // more than 65,536 actions (the existential split into one action per value, as TLC does): the units of
   // the step cache of the 65,537th action and of the first had the same number, so a state took the
   // successors cached for the other action

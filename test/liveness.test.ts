@@ -282,19 +282,19 @@ test('Padded Half Says: a predicate with an effect is evaluated when the check a
   assert.equal(scrub(check('Padded', cfg + 'CONSTRAINT NoLimit\n').stdout), scrub(one.stdout));
   assert.equal(scrub(check('Padded', cfg, ['-workers', '3'], PAR).stdout), scrub(one.stdout));
 });
-// A predicate or a comparison that has no value (see the module). TLC evaluates every predicate in every
-// state and stops at the first failure; here a failure is noticed when the check asks for the value, with
-// the states or without them, and is then reported from where TLC's search stops. The statuses below are
-// the ones on which the two agree (null: they do not: the check never asks), and TLC finds the
-// counterexample of ByPc Never (3 states and back).
-const MARKED: [string, string, number | null][] = [['Spec', 'Never', 13], ['Spec', 'Round', 13], ['Spec', 'Early', 13], ['Spec', 'Table', 255],
-  ['Weak', 'Never', 255], ['Weak', 'Round', 255], ['Weak', 'Table', 255], ['Weak', 'Early', null], ['Strong', 'Never', 255], ['Strong', 'Round', 255], ['Strong', 'Table', 255], ['Strong', 'Early', null],
+// A predicate or a comparison that has no value (see the module). TLC evaluates the predicates as it
+// searches and stops at the first failure; here what TLC evaluates is evaluated too before the check
+// (`Liveness::as_searched`), with the states or without them, and a failure is reported from where TLC's
+// search stops. The statuses are the ones Java TLC 2026.11.06 gives, but for ByPc Never, where TLC
+// finds the counterexample (3 states and back) and then cannot print it.
+const MARKED: [string, string, number][] = [['Spec', 'Never', 13], ['Spec', 'Round', 13], ['Spec', 'Early', 13], ['Spec', 'Table', 255],
+  ['Weak', 'Never', 255], ['Weak', 'Round', 255], ['Weak', 'Table', 255], ['Weak', 'Early', 255], ['Strong', 'Never', 255], ['Strong', 'Round', 255], ['Strong', 'Table', 255], ['Strong', 'Early', 255],
   ['ByPc', 'Never', 13], ['ByPc', 'Round', 0], ['ByPc', 'Early', 0], ['ByPc', 'Table', 255]];
 for (const [spec, prop, status] of MARKED) {
   test(`Marked ${spec} ${prop}: a value that cannot be had, without the states as with them`, () => {
     const cfg = `SPECIFICATION ${spec}\nPROPERTY ${prop}\n`;
     const one = check('Marked', cfg);
-    if (status !== null) assert.equal(one.status, status, one.stdout);
+    assert.equal(one.status, status, one.stdout);
     const kept = check('Marked', cfg + 'CONSTRAINT NoLimit\n');
     assert.equal(kept.status, one.status);
     assert.equal(scrub(kept.stdout), scrub(one.stdout));
@@ -402,5 +402,65 @@ test('Printed: a predicate that prints is evaluated in the order of the states',
     assert.equal(r.status, 0, r.stdout);
     assert.match(r.stdout, /^14 states generated, 9 distinct states found, 0 states left on queue\.$/m);
     assert.deepEqual(printed(r), order, r.stdout);
+  }
+});
+
+// A predicate of a temporal property that cannot be evaluated where x = 2 (Fails.tla). TLC evaluates the
+// predicates as it searches, all of them in every state it has expanded, and stops at the first that
+// fails: whether the check of the graph would ask for that value or not, and before a deadlock or a
+// violation it finds later. It prints the nested expressions before the error when it finds them again
+// (not when the steps of the state are already in the graph of an earlier branch, as for Nine before
+// Cut). Output of Java TLC 2026.11.06, with one worker: the exit status, the behaviour up to x = 2 (up
+// to x = 1 for Never), the counts and the first of the nested expressions. The same with 4 workers, with
+// -lncheck final and with the states kept. (Before, the result was 0, 11, 12 or 13 here, after the
+// whole search.)
+const FAILS: [string, string, string | null][] = [
+  ['Loop', 'Holds', 'Line 14, column 15 to line 14, column 24'],
+  ['Spec', 'Holds', 'Line 14, column 15 to line 14, column 24'],
+  ['Loop', 'Cut', 'Line 16, column 13 to line 16, column 21'],
+  ['Spec', 'Cut\nCHECK_DEADLOCK FALSE', 'Line 16, column 13 to line 16, column 21'],
+  ['Spec', 'Never\nCHECK_DEADLOCK FALSE', 'Line 17, column 13 to line 17, column 22'],
+  ['Loop', 'Cut\nPROPERTY Nine', 'Line 16, column 13 to line 16, column 21'],
+  ['Loop', 'Nine\nPROPERTY Cut', null],
+  ['Loop', 'Step', 'Line 21, column 15 to line 21, column 25'],
+  ['Loop', 'Two', null],
+  ['Spec', 'Early\nCHECK_DEADLOCK FALSE', null],
+];
+for (const [spec, prop, first] of FAILS) {
+  test(`Fails ${spec} ${prop.replace(/\nCHECK_DEADLOCK FALSE/, '').replace(/\n/g, ' ')}: the search stops at a predicate that cannot be evaluated`, () => {
+    const cfg = `SPECIFICATION ${spec}\nPROPERTY ${prop}\n`;
+    const one = check('Fails', cfg);
+    assert.equal(one.status, 255, one.stdout);
+    const never = prop.startsWith('Never');
+    assert.match(one.stdout, never ? /^3 states generated, 3 distinct states found, 1 states left on queue\.$/m : /^4 states generated, 4 distinct states found, 1 states left on queue\.$/m);
+    assert.equal((one.stdout.match(/^State \d+: </gm) ?? []).length, never ? 2 : 3);
+    assert.match(one.stdout, never ? /\nx = 1\n\n3 states/ : /\nx = 2\n\n4 states/);
+    // (and no line of a check of the graph: TLC does not get to it)
+    assert.doesNotMatch(one.stdout, /^(Progress|Checking)/m);
+    if (first) {
+      assert.match(one.stdout, new RegExp(`Error: The error occurred when TLC was evaluating the nested\nexpressions at the following positions:\n0\\. ${first} in Fails\n1\\. Line 12, column 11 to line 12, column 40 in Fails\n2\\. Line 12, column 25 to line 12, column 33 in Fails\n\n\nError: TLC threw an unexpected exception\\.`));
+    } else {
+      assert.doesNotMatch(one.stdout, /nested/);
+    }
+    for (const [args, env] of [[['-workers', '4'], PAR], [['-lncheck', 'final'], {}], [['-workers', '4', '-lncheck', 'final'], PAR]] as [string[], Record<string, string>][]) {
+      const r = check('Fails', cfg, args, env);
+      assert.equal(r.status, 255, args.join(' '));
+      assert.equal(scrub(r.stdout), scrub(one.stdout), args.join(' '));
+    }
+    const kept = check('Fails', cfg + 'CONSTRAINT NoLimit\n');
+    assert.equal(kept.status, 255);
+    assert.equal(scrub(kept.stdout), scrub(one.stdout));
+  });
+}
+
+// Loaded.tla: with workers, a periodic check reads states the parallel search holds as values (not yet
+// rows); the check built the next state of a step in the one it had kept, which could be one of those,
+// and so changed a state of the search (a counterexample that does not exist). Java TLC: no error.
+test('Loaded: a periodic check during a parallel search does not change the states it reads', () => {
+  const cfg = 'CONSTANT N = 6\nSPECIFICATION Spec\nPROPERTY Spread\n';
+  for (const workers of ['1', '3']) {
+    const r = check('Loaded', cfg, ['-workers', workers], { ...PAR, ...OFTEN });
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /^2497 states generated, 576 distinct states found, 0 states left on queue\.$/m);
   }
 });
