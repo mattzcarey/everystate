@@ -13,6 +13,30 @@ must report the same generated and distinct state counts for a row to count.
 Earlier measurements, the optimisation notes and the design notes that went with them are in
 [docs/history/performance.md](docs/history/performance.md); their raw runs are in `bench/history/`.
 
+## everystate 0.4.11 against manyan and tla-ts (2026-12-12)
+
+The interpreters closest to everystate, run again model by model with everystate 0.4.11 (main at fce90c9, with the fix that finds the initial states again in one pass, for EWD840), on the models and with the commands of the next section. manyan and tla-ts are the same builds as there. Wall-clock seconds, best of 3; every run reported TLC's distinct count.
+
+| Model | everystate 1 | manyan 1 | tla-ts 1 | everystate 4 | manyan 4 | tla-ts 4 |
+|---|---:|---:|---:|---:|---:|---:|
+| Queue | 0.07 | 0.07 | 0.32 | 0.07 | 0.07 | 0.27 |
+| GameOfLife | 1.17 | 4.03 | 1.42 | 0.47 | 1.27 | 1.37 |
+| Philosophers | 0.22 | 0.57 | 0.57 | 0.17 | 0.22 | 0.52 |
+| Commit | 0.62 | 2.38 | 1.27 | 0.42 | 0.72 | 1.42 |
+| MCbtree | 1.12 | fails | fails | 0.57 | fails | fails |
+| MCBakery | 1.88 | 4.24 | 2.68 | 1.17 | 1.42 | 2.68 |
+| MCLamportMutex | 5.44 | 7.70 | 3.78 | 1.88 | 2.28 | 3.53 |
+| PaxosCommit | 21.84 | 41.97 | 22.67 | 7.60 | 10.85 | 24.39 |
+| EWD840 with liveness (N=7) | 1.42 | 3.23 | 3.58 | 0.77 | 1.32 | 3.48 |
+| Philosophers (Count=7) | 29.20 | 91.79 | 46.32 | 12.04 | 24.80 | 47.95 |
+
+- With one worker everystate is the fastest of the three on every model but LamportMutex, where tla-ts is faster (3.78 s against 5.44 s). It is level with manyan on Queue and with tla-ts on PaxosCommit (within noise).
+- With four workers it is the fastest of the three on every model, level with manyan on Queue.
+- Against 2026-12-10 everystate is faster on GameOfLife (1.93 → 1.17 s), Bakery (3.38 → 1.88 s), LamportMutex (8.55 → 5.44 s), PaxosCommit (26.4 → 21.8 s) and philo7 (42.0 → 29.2 s) with one worker. tla-ts took within 12 % of its times then, and manyan was faster than then, so the gain is not a lighter machine.
+- tlx and warpspec, which compile, were not run again; see the next section.
+
+Raw runs: [bench/2026-12-12](bench/2026-12-12/README.md).
+
 ## Against the checkers of the FuzzTLA list (2026-12-10)
 
 The checkers that tlaplus/model-checker-hardening ([issue 435](https://github.com/tlaplus/model-checker-hardening/issues/435)) runs FuzzTLA against, on 10 models from 44 thousand to 14 million distinct states, with everystate at main after [#176](https://github.com/mattzcarey/everystate/pull/176):
