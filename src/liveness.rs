@@ -4385,10 +4385,11 @@ fn fairness(atoms: &[Atom]) -> Vec<bool> {
 /// with v a tuple of variables? And those tuples, as lists of variables.
 fn from_steps(model: &Model, atoms: &[Atom]) -> (Vec<bool>, Vec<Vec<usize>>) {
     let mut vs: Vec<Vec<usize>> = vec![];
+    let mut index = ActionIndex::default();
     let by = atoms
         .iter()
         .map(|a| match &a.kind {
-            AtomKind::Angle(act, v) | AtomKind::EnabledAngle(act, v) if members(model, act, &a.ctx).is_some() => {
+            AtomKind::Angle(act, v) | AtomKind::EnabledAngle(act, v) if members(model, act, &a.ctx, &mut index).is_some() => {
                 let mut vars = vec![];
                 if !var_tuple(model.ev, v, &a.ctx, &mut vars, 0) {
                     return false;
@@ -4404,16 +4405,39 @@ fn from_steps(model: &Model, atoms: &[Atom]) -> (Vec<bool>, Vec<Vec<usize>>) {
     (by, vs)
 }
 
+/// The actions of the model by expression, and those of an expression by `ctx_key` once a disjunct
+/// has it, so that a disjunct is compared with the few actions that can be it and not with all of them.
+#[derive(Default)]
+struct ActionIndex {
+    by_e: Option<HashMap<usize, Vec<usize>>>,
+    by_ctx: HashMap<usize, HashMap<u64, Vec<usize>>>,
+}
+
 /// By action of the model: is it a disjunct of `act`? None when `act` is not a disjunction of them.
-fn members(model: &Model, act: N, ctx: &C) -> Option<Vec<bool>> {
+fn members(model: &Model, act: N, ctx: &C, index: &mut ActionIndex) -> Option<Vec<bool>> {
     let ev = model.ev;
     let mut ds = vec![];
     disjuncts(ev, act, ctx, 0, &mut ds);
     let mut member = vec![false; model.actions.len()];
+    let by_e = index.by_e.get_or_insert_with(|| {
+        let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, ma) in model.actions.iter().enumerate() {
+            m.entry(ma.e as *const Node as usize).or_default().push(i);
+        }
+        m
+    });
     for (e, c) in &ds {
         let mut any = false;
-        for (i, ma) in model.actions.iter().enumerate() {
-            if std::ptr::eq(*e, ma.e) && same_ctx(ev, c, &ma.ctx) {
+        let pe = *e as *const Node as usize;
+        let keyed = index.by_ctx.entry(pe).or_insert_with(|| {
+            let mut m: HashMap<u64, Vec<usize>> = HashMap::new();
+            for &i in by_e.get(&pe).map_or(&[][..], |v| &v[..]) {
+                m.entry(ctx_key(ev, &model.actions[i].ctx)).or_default().push(i);
+            }
+            m
+        });
+        for &i in keyed.get(&ctx_key(ev, c)).map_or(&[][..], |v| &v[..]) {
+            if same_ctx(ev, c, &model.actions[i].ctx) {
                 member[i] = true;
                 any = true;
             }
@@ -4452,6 +4476,41 @@ fn same_ctx(ev: &Evaluator, a: &C, b: &C) -> bool {
         a = x.next.clone();
         b = y.next.clone();
     }
+}
+
+/// A hash of what `same_ctx` compares: contexts it finds the same have the same key. (A number, a
+/// string, a Boolean or a model value equals only one value of its kind, and any other value counts
+/// as one; a binding that is not a value, or whose value cannot be had, is the same only as itself.)
+fn ctx_key(ev: &Evaluator, c: &C) -> u64 {
+    fn walk(ev: &Evaluator, c: &C, h: &mut std::collections::hash_map::DefaultHasher) {
+        use std::hash::Hash;
+        let mut cur = c.as_ref();
+        while let Some(x) = cur {
+            (x.name, x.env, x.let_head).hash(h);
+            walk(ev, &x.base, h);
+            let v = match &x.val {
+                Bind::Val(p) => ev.unthunk(p).ok(),
+                _ => None,
+            };
+            match v {
+                Some(Value::Int(i)) => (1u8, i).hash(h),
+                Some(Value::Str(s)) => (2u8, s.0).hash(h),
+                Some(Value::Bool(b)) => (3u8, b).hash(h),
+                Some(Value::Model(m)) => (6u8, m.0).hash(h),
+                Some(_) => 0u8.hash(h),
+                None => {
+                    (4u8, Rc::as_ptr(x) as usize).hash(h);
+                    return;
+                }
+            }
+            cur = x.next.as_ref();
+        }
+        5u8.hash(h);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ev.set_state(&StateData::blank(0), None);
+    walk(ev, c, &mut h);
+    std::hash::Hasher::finish(&h)
 }
 
 /// The variables of `e`, when it is a variable or a tuple of such expressions; false when it is not.
@@ -4982,6 +5041,7 @@ impl PreparedLiveness {
             return None;
         }
         let constrained = !model.constraints.is_empty() || !model.action_constraints.is_empty();
+        let mut index = ActionIndex::default();
         for (k, id) in in_states.iter().map(|id| (false, *id)).chain(in_steps.iter().map(|id| (true, *id))) {
             if plan.slot[id] != NO_SLOT || plan.derived.iter().any(|d| d.en == id || d.angle == id) {
                 continue;
@@ -5019,7 +5079,7 @@ impl PreparedLiveness {
                             plan.vs.len() - 1
                         }
                     };
-                    let member = members(model, act, &a.ctx)?;
+                    let member = members(model, act, &a.ctx, &mut index)?;
                     plan.derived.push(Derived { en, angle: en + 1, member, v: vi });
                 }
             }
