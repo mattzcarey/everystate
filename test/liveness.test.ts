@@ -516,3 +516,19 @@ test('ManyInits: a check with workers finds many initial states again in one pas
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /^90003 states generated, 90003 distinct states found, 0 states left on queue\.$/m);
 });
+
+// Revisit.tla (issue 226): 0 -> 1 -> 2 -> 1 with each action weakly fair, []<>(x = 0) violated. The lasso
+// is the fair one round 1 -> 2 -> 1: -json's loopTo counts from 0 and the text's "Back to state" from 1,
+// so both name the state x = 1, reached again by Back (a stutter at 2 would leave Back enabled for ever).
+for (const workers of ['1', '4']) {
+  test(`Revisit with ${workers} workers: the lasso goes back to x = 1 by Back`, () => {
+    const cfg = 'SPECIFICATION Spec\nPROPERTY Often\n';
+    const r = check('Revisit', cfg, ['-workers', workers, '-json'], PAR);
+    assert.equal(r.status, 13, r.stdout);
+    const { loopTo, trace } = JSON.parse(r.stdout) as { loopTo: number; trace: { action: string | null; state: { x: string } }[] };
+    assert.deepEqual([trace.map((t) => [t.action, t.state.x]), loopTo], [[[null, '0'], ['Start', '1'], ['Fwd', '2']], 1]);
+    const text = check('Revisit', cfg, ['-workers', workers], PAR);
+    assert.equal(text.status, 13, text.stdout);
+    assert.match(text.stdout, /\nState 3: <Fwd [^\n]*>\nx = 2\n\nBack to state 2: <Back line /);
+  });
+}
