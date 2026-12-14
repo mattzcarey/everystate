@@ -464,8 +464,8 @@ How the checkers differ:
 Results:
 - everystate is the fastest checker on MCbtree.
 - Among the interpreters it is the fastest on every model except two. It is level with manyan on Queue.
-- tla-ts is faster on LamportMutex (2.90 s against 4.45 s).
-- On EWD840 with its refinement property (`TD!Spec`), tla-ts and manyan are faster (5.8 s and 12.0 s against 21.7 s). The refinement property alone takes everystate 21.5 s. We are working on both.
+- tla-ts is faster on LamportMutex (2.90 s against 4.45 s). We are working on it.
+- On EWD840 with its refinement property (`TD!Spec`), tla-ts and manyan were faster than 0.4.12 (5.8 s and 12.0 s against 21.7 s). The next release checks it in 2.1 s (1.8 s with four workers; medians of 5 runs).
 - With four workers everystate is the fastest interpreter on every model except EWD840 with the refinement property, and is level with manyan on Queue.
 - The two compiling checkers are faster on most models. everystate is faster than tlx on MCbtree and Queue, and level with it on Philosophers and the 14M-state Philosophers.
 

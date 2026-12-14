@@ -532,3 +532,40 @@ for (const workers of ['1', '4']) {
     assert.match(text.stdout, /\nState 3: <Fwd [^\n]*>\nx = 2\n\nBack to state 2: <Back line /);
   });
 }
+
+// Refines.tla, a token ring after EWD 840 that refines RefinesAbs (termination detection), checked with
+// PROPERTY Refinement == Abs!Spec: an initial predicate, the action property [][Abs!Next]_Abs!vars and
+// the fairness of the instance, for which the states are kept. What the instance substitutes for
+// `detected` reads all four variables, so the memo of the action property knew few steps by the
+// variables, and none was asked while the states were kept: 21 s with N = 7 and one worker, where
+// remembering the value of the substitution takes about 2 s (`StepMemo::terms`). The violated properties
+// print what 0.4.12 printed.
+function refines(cfg: string, args: string[]) {
+  const dir = place('Refines', cfg);
+  fs.copyFileSync(path.join(here, 'liveness', 'RefinesAbs.tla'), path.join(dir, 'RefinesAbs.tla'));
+  const r = spawnSync(bin, [...args, 'Refines.tla'], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 });
+  fs.rmSync(dir, { recursive: true, force: true });
+  return r;
+}
+for (const workers of ['1', '4']) {
+  test(`Refines with ${workers} workers: a refinement costs about what its parts cost`, () => {
+    const t = Date.now();
+    const r = refines('CONSTANT N = 7\nSPECIFICATION Spec\nPROPERTY Refinement\nCHECK_DEADLOCK FALSE\n', ['-workers', workers]);
+    assert.ok(Date.now() - t < 10000, `took ${Date.now() - t} ms`);
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /^4615557 states generated, 172286 distinct states found, 0 states left on queue\.$/m);
+  });
+  test(`Refines with ${workers} workers: a step that changes only the substitution violates NoDetect`, () => {
+    const r = refines('CONSTANT N = 3\nSPECIFICATION Spec\nPROPERTY NoDetect\nCHECK_DEADLOCK FALSE\n', ['-workers', workers]);
+    assert.equal(r.status, 13, r.stdout);
+    assert.match(r.stdout, /Error: Action property NoDetect is violated\./);
+    assert.match(r.stdout, /\nState 4: <Pass\(1\) [^\n]*>\n\/\\ tpos = 0\n\/\\ active = \(0 :> FALSE @@ 1 :> FALSE @@ 2 :> FALSE\)\n\/\\ tcolor = "white"\n\/\\ color = \(0 :> "white" @@ 1 :> "white" @@ 2 :> "white"\)\n\n1585 states generated, 245 distinct states found, 19 states left on queue\./);
+  });
+  test(`Refines with ${workers} workers: the fairness of StopFair is violated`, () => {
+    const r = refines('CONSTANT N = 3\nSPECIFICATION Spec\nPROPERTY StopFair\nCHECK_DEADLOCK FALSE\n', ['-workers', workers]);
+    assert.equal(r.status, 13, r.stdout);
+    assert.match(r.stdout, /Error: Temporal property StopFair was violated\./);
+    assert.match(r.stdout, /\nState 3: <Send\(0\) [^\n]*>\n[^]*\nState 4: Stuttering\n/);
+    assert.match(r.stdout, /^2001 states generated, 302 distinct states found, 0 states left on queue\.$/m);
+  });
+}

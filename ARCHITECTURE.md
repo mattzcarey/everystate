@@ -717,6 +717,25 @@ together, taken by need, and at least 2^10 for each: `stepmemo::Room`). Every wo
 memos. A property without a memo is evaluated on every step, as on rows of values (`step_holds`). With debug assertions every known step is evaluated
 too, and must hold.
 
+A refinement property, `[][I!Next]_I!vars` of `I == INSTANCE Abstract` (also as a part of `I!Spec`),
+reads the variables of the instance, and what is substituted for one of them may read many variables
+of the model and take few values: EWD840's `terminationDetected` is a predicate of all four of its
+variables, so `TD!Next` read every variable in both states of a step, and its memo knew half of the
+steps of EWD840 with N = 7. Where what is substituted reads two variables or more, the memo has its
+value instead (`StepMemo::terms`, noted by `Reads::term`): it is evaluated in both states of each
+step asked about, once for all the steps from a state in the first (`give_terms`), and interned. Where
+it cannot be evaluated, the step is not known, and the property is evaluated as before (and reports
+the error if it meets it). The memo of `TD!Next` then knows all but 1,018 of the 4.5 million steps.
+And where the states are kept as rows of ids for temporal properties (the fairness of an instance
+is not made of actions of `Next`: "Liveness checking"), the search runs on values, and the property
+was evaluated on every step; there the memo of a property read through an instance (`on_values`) is
+asked all the same, with the values it reads interned (`Checker::memo_ids`, in `step_holds` and in
+`par::expand`). Other properties are evaluated there as before: interning the values of every step
+costs more than a cheap property saves, and nothing is interned while the memo is paused (it
+knows no step then, whatever the ids). EWD840 with N = 7 (172,286 states, 4,615,557 steps) and
+PROPERTY TDSpec (`TD!Spec`): 21.2 s to 1.9 s with one worker, 6.6 s to 1.7 s with four (PROPERTY
+Liveness alone takes 1.2 s); `test/liveness/Refines.tla` is that model.
+
 What that costs in memory: such a model is searched on ids like one without the property, where
 before #83 it was searched on values and kept its states as encodings. So it takes what the search on
 ids takes (every distinct value of a variable in the table of each thread that met it, and with
