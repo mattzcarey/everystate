@@ -214,8 +214,9 @@ fn zeroed_u32(n: usize) -> Box<[AtomicU32]> {
 const _: () = assert!(std::mem::align_of::<AtomicU64>() == std::mem::align_of::<u64>());
 const _: () = assert!(std::mem::align_of::<AtomicU32>() == std::mem::align_of::<u32>());
 impl FpSet {
+    /// (small: it doubles as it fills, and a model of a few states does not zero 768 KB for nothing)
     pub fn new() -> FpSet {
-        FpSet::with_capacity(1 << 16)
+        FpSet::with_capacity(1 << 10)
     }
     /// `cap` must be a power of two.
     pub fn with_capacity(cap: usize) -> FpSet {

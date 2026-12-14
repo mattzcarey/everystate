@@ -51,6 +51,23 @@ unsafe impl GlobalAlloc for Alloc {
 #[global_allocator]
 static GLOBAL: Alloc = Alloc;
 
+/// Ends the process once all output is out: standard output and error are flushed by the caller, and
+/// every file is written whole when it is written (`Host::write_file`, `append_file`). Nothing is torn
+/// down: no destructors (the state store is left to the OS), no exit handlers, and mimalloc does not
+/// give its memory back (`mi_process_done`).
+fn exit_now(code: i32) -> ! {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn _exit(code: i32) -> !;
+        }
+        // SAFETY: `_exit` ends the process; nothing is left to run
+        unsafe { _exit(code) }
+    }
+    #[cfg(not(unix))]
+    std::process::exit(code)
+}
+
 fn main() {
     let mut argv: Vec<String> = std::env::args().collect();
     let exe = argv.remove(0);
@@ -75,8 +92,8 @@ fn main() {
             let code = if java { everystate::run_java_shim(&argv, host) } else { everystate::run_cli(&argv, host, &[]) };
             use std::io::Write;
             let _ = std::io::stdout().flush();
-            // skip destructors: the state store is torn down by the OS
-            std::process::exit(code);
+            let _ = std::io::stderr().flush();
+            exit_now(code);
         })
         .expect("failed to start the worker thread");
     let _ = child.join();

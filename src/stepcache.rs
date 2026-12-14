@@ -27,11 +27,12 @@
 //! evaluation that failed, used the tree-walker (whose reads are not noted), whose changes could not be
 //! expressed, or that involves a value that cannot be interned.
 //!
-//! Memory: one table of a fixed number of slots in buckets of `WAYS` (set-associative: two entries used
-//! by every state whose hashes meet in a slot would otherwise replace each other on every state, and a
-//! replaced template takes all its leaves with it); a full bucket gives up its oldest leaf for a new
-//! entry. Every entry is charged its own size plus that of the changes it holds, and an entry that
-//! would take the table over its budget (EVERYSTATE_STEP_CACHE_MB, default 32) is not stored.
+//! Memory: one table of slots in buckets of `WAYS` (set-associative: two entries used by every state
+//! whose hashes meet in a slot would otherwise replace each other on every state, and a replaced
+//! template takes all its leaves with it), which starts small and grows up to a size set by the budget
+//! (`Table::new`); a full bucket gives up its oldest leaf for a new entry. Every entry is charged its
+//! own size plus that of the changes it holds, and an entry that would take the table over its budget
+//! (EVERYSTATE_STEP_CACHE_MB, default 32) is not stored.
 use crate::hashcons::{self as hc, Id, NOT_INTERNED};
 use crate::value::*;
 use std::cell::RefCell;
@@ -207,17 +208,22 @@ fn fresh() -> u64 {
     })
 }
 
-/// A direct-mapped memo of fixed size: (a u64, an id) -> a value; a newer value replaces the older one
-/// in its slot. (Slots are cells: a lookup is a load, with no borrow to check.)
+/// A direct-mapped memo: (a u64, an id) -> a value; a newer value replaces the older one in its slot.
+/// (Slots are cells: a lookup is a load, with no borrow to check.) It starts small and grows: a run
+/// that puts little in it does not pay for zeroing the largest size (see `Table::new`).
 pub struct Memo<T: Copy> {
-    slots: Box<[std::cell::Cell<(u64, Id, T)>]>,
-    mask: usize,
+    /// (replaced only by `grow`, which `put` calls, with no reference into the slots left)
+    slots: std::cell::UnsafeCell<Box<[std::cell::Cell<(u64, Id, T)>]>>,
+    mask: std::cell::Cell<usize>,
+    /// the values put so far, and the most slots the memo grows to
+    puts: std::cell::Cell<usize>,
+    max: usize,
 }
 /// A type whose all-zero bits are a value (`zeroed`).
 ///
 /// # Safety
 /// The all-zero bit pattern must be a valid value of the type.
-unsafe trait Zeroable {}
+pub(crate) unsafe trait Zeroable {}
 unsafe impl Zeroable for u32 {}
 unsafe impl Zeroable for u64 {}
 unsafe impl<T: Zeroable> Zeroable for std::cell::Cell<T> {}
@@ -252,23 +258,55 @@ fn zeroed<T: Zeroable>(n: usize) -> Box<[T]> {
         Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n))
     }
 }
-impl<T: Copy + Default> Memo<T> {
-    fn new(n: usize) -> Memo<T>
-    where
-        T: Zeroable,
-    {
+impl<T: Copy + Default + Zeroable> Memo<T> {
+    /// A memo of `n` slots that grows to at most `max` (powers of two).
+    fn new(n: usize, max: usize) -> Memo<T> {
+        let n = n.min(max);
         // (zeroed slots are empty: a key is never 0)
-        Memo { slots: zeroed(n), mask: n - 1 }
+        Memo { slots: std::cell::UnsafeCell::new(zeroed(n)), mask: std::cell::Cell::new(n - 1), puts: std::cell::Cell::new(0), max }
+    }
+    fn slots(&self) -> &[std::cell::Cell<(u64, Id, T)>] {
+        // SAFETY: the slots are replaced only by `grow`, from `put`, and no reference returned here
+        // outlives the call of `get`, `put` or `grow` that asked for it
+        unsafe { &*self.slots.get() }
+    }
+    #[inline(always)]
+    fn slot(&self, a: u64, b: Id) -> &std::cell::Cell<(u64, Id, T)> {
+        &self.slots()[(mix(a, b as u64) as usize) & self.mask.get()]
     }
     /// The value at (a, b); `a` is never 0 (an empty slot).
     #[inline]
     fn get(&self, a: u64, b: Id) -> Option<T> {
-        let s = self.slots[(mix(a, b as u64) as usize) & self.mask].get();
+        let s = self.slot(a, b).get();
         (s.0 == a && s.1 == b).then_some(s.2)
     }
     #[inline]
     fn put(&self, a: u64, b: Id, v: T) {
-        self.slots[(mix(a, b as u64) as usize) & self.mask].set((a, b, v));
+        let n = self.puts.get() + 1;
+        self.puts.set(n);
+        // more values put than twice the slots: what the memo holds is pushed out before it is found
+        // again, so it grows (four times larger), up to `max`
+        if n > 2 * (self.mask.get() + 1) && self.mask.get() + 1 < self.max {
+            self.grow();
+        }
+        self.slot(a, b).set((a, b, v));
+    }
+    #[cold]
+    #[inline(never)]
+    fn grow(&self) {
+        let n = ((self.mask.get() + 1) * 4).min(self.max);
+        let new: Box<[std::cell::Cell<(u64, Id, T)>]> = zeroed(n);
+        for s in self.slots().iter() {
+            let s = s.get();
+            if s.0 != 0 {
+                new[(mix(s.0, s.1 as u64) as usize) & (n - 1)].set(s);
+            }
+        }
+        // SAFETY: no reference into the old slots is left (see `slots`)
+        unsafe {
+            *self.slots.get() = new;
+        }
+        self.mask.set(n - 1);
     }
 }
 /// What a stored list of changes made of a given parent: (list, parent id) -> result id. Sound because
@@ -303,6 +341,8 @@ struct Bucket {
 pub struct Table {
     buckets: Box<[Bucket]>,
     mask: usize,
+    /// the most buckets the table grows to (`grow`)
+    max_buckets: usize,
     pub applied: Applied,
     /// the word of what a list of changes makes of a value (`delta_word`), as `Applied`
     pub words: Words,
@@ -321,21 +361,26 @@ pub struct Table {
 }
 
 impl Table {
+    /// The table and its memos start small and grow as they fill (`put`, `Memo::put`): zeroing them at
+    /// their largest size (about 7 MB) took most of the time and memory of a run of a small model.
     pub fn new(budget_bytes: usize) -> Table {
-        // about one slot per 512 bytes of budget; the slot array is part of the budget
+        // about one slot per 512 bytes of budget; the slot array is part of the budget, charged at the
+        // size it may grow to from the start (what is stored does not depend on how far it grew)
         let mut slots = (budget_bytes / 512).max(16 * WAYS);
         if !slots.is_power_of_two() {
             slots = slots.next_power_of_two() / 2;
         }
-        let v = zeroed::<Bucket>(slots / WAYS);
         let used = slots / WAYS * std::mem::size_of::<Bucket>();
+        // (256 buckets, 16 KB: a few hundred entries do not push each other out while the units warm up)
+        let start = (slots / WAYS).min(256);
         Table {
-            buckets: v,
-            mask: slots / WAYS - 1,
-            applied: Applied::new(1 << 18),
-            words: Words::new(1 << 15),
+            buckets: zeroed::<Bucket>(start),
+            mask: start - 1,
+            max_buckets: slots / WAYS,
+            applied: Applied::new(1 << 12, 1 << 18),
+            words: Words::new(1 << 10, 1 << 15),
             doms: RefCell::new(vec![(0, None); DOMS]),
-            located: Located::new(1 << 16),
+            located: Located::new(1 << 12, 1 << 16),
             used,
             budget: budget_bytes.max(used),
             peak: used,
@@ -343,6 +388,26 @@ impl Table {
             memo: Default::default(),
             lists: Default::default(),
         }
+    }
+    /// Four times the buckets (up to `max_buckets`), with the entries moved over: the entries of a bucket
+    /// go to buckets that only they go to, in the same order.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) {
+        let n = (self.buckets.len() * 4).min(self.max_buckets);
+        let mut new = zeroed::<Bucket>(n);
+        for b in self.buckets.iter_mut() {
+            for w in 0..WAYS {
+                if let Some(e) = b.e[w].take() {
+                    let nb = &mut new[(b.h[w] as usize) & (n - 1)];
+                    let free = (0..WAYS).find(|&v| nb.e[v].is_none()).expect("a bucket takes the entries of one bucket");
+                    nb.h[free] = b.h[w];
+                    nb.e[free] = Some(e);
+                }
+            }
+        }
+        self.buckets = new;
+        self.mask = n - 1;
     }
     /// The slot whose hash is `h`.
     #[inline]
@@ -355,6 +420,10 @@ impl Table {
         self.slot(h).map(|b| &b.2)
     }
     pub fn put(&mut self, h: u64, e: Entry) {
+        // (as many entries stored as half the slots: grow before buckets fill up and give up entries)
+        if self.n.stored as usize * 2 >= self.buckets.len() * WAYS && self.buckets.len() < self.max_buckets {
+            self.grow();
+        }
         let size = entry_size(&e);
         let b = &self.buckets[(h as usize) & self.mask];
         // the way it goes to: the entry with the same hash, else an empty way, else the oldest leaf (a

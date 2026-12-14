@@ -81,7 +81,7 @@ the string table and the settings as well as for the memory.
 
 | file | owns |
 |---|---|
-| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). |
+| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block) It ends the process with `_exit` once standard output and error are flushed (`exit_now`): files are written whole when they are written (`Host::write_file`), and nothing is torn down. |
 | `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. The modules are private, so the compiler reports code nothing uses; the crate exports only what `main.rs` calls. Code only the parallel search uses is left out of the wasm32 build (`cfg`), and code only `wasm.rs` uses out of the native one, so `cargo check` is clean on both and with `--features sqlite`. |
 | `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. The graph merged on one variable (`projected_graph`), which `-dump projected:VAR` writes and the `graph` option of the JavaScript API returns. Every option has an arm of its own in `run_cli`; one of TLC's that would change the result and is not implemented goes to `ignored`, which is a warning line, or the member `warnings` of the `-json` result (`Reporter::json`, which prints every such result). |
 | `src/host.rs` | The `Host` trait (files, environment, processes, printing, clock), `NullHost` and `NativeHost`. |
@@ -610,7 +610,13 @@ The table is 4-way set-associative (64-byte buckets with the hashes inline; a fu
 oldest leaf, never a template, whose leaves depend on it) with a fixed budget (`EVERYSTATE_STEP_CACHE_MB`,
 default 32, per worker). Each entry is charged what it holds; one over 4 KB or over the budget is not
 stored, nor is an evaluation that read a value of more than 512 bytes (`vsize`: such a key rarely recurs). The
-memos are arrays of cells from zeroed memory, so pages no state touches cost nothing.
+memos are arrays of cells from zeroed memory. The table and the memos start small (256 buckets, 2^12 slots
+for `Applied` and `Located`, 2^10 for `Words`) and grow four times larger, with what they hold moved over,
+once the table has stored as many entries as half its slots or a memo has been given twice as many values
+as it has slots, up to the sizes they used to have from the start (the budget's slots, 2^18, 2^16, 2^15:
+about 7 MB). The table's slots are charged to the budget at their largest number from the start, so what
+is stored does not depend on how far the table grew. Zeroing the 7 MB was most of the instructions of a
+run of a small model, and 6 MB of its 20 MB.
 
 Policy (`unit_run`, `UnitStat`, `Meas` in `compile.rs`): whether the cache pays is measured per unit, on
 the whole time per expanded state. A unit warms up for 256 evaluations (dropped if nothing could be stored
