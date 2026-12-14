@@ -14,6 +14,10 @@ if (argv[0] === 'pcal') {
   console.error('everystate: the pcal command needs the native binary; from JavaScript, translatePlusCal() of this package translates the text of a module.');
   process.exit(1);
 }
+if (argv[0] === 'test' && argv.length > 1) {
+  console.error('everystate: the test command needs the native binary; from JavaScript, checkSuite() of this package runs a suite in the WebAssembly build.');
+  process.exit(2);
+}
 const conformMode = argv[0] === 'conform' && argv.length > 1;
 if (conformMode) argv.shift();
 const opts = {};

@@ -77,13 +77,32 @@ in Bun) and bring back the first two points. A native program that runs several 
 has all three; each check should get a process of its own. To change that, a check needs an owner for
 the string table and the settings as well as for the memory.
 
+`everystate test` (`suite.rs`), the runner of a suite of checks, keeps to that: it reads no TLA+ and
+starts the binary itself (`current_exe`) once per check with the normal command line, as a user would
+type it (`ARGS [-config CFG] SPEC`, the config left out when it is the default one), standard output
+and standard error going to one log file. So the log is byte for byte what the command prints, apart
+from the times, and the single-spec command does not know it is in a suite. The runner decides only
+which check starts when: longest first by the wall time a history file recorded for the same check
+(directory, spec, config, options), at most `--jobs` at a time, and only while the memory the running
+checks are expected to need (recorded peak RSS plus a fifth, else 64 MB; on Linux at least what
+`/proc/PID/status` shows now) and the next one's fit in the budget (`--mem`, else 3/4 of the smaller
+of the cgroup's `memory.max` and `MemAvailable`; none outside Linux). It never chooses `-workers`: the
+banner prints the worker count, and each worker builds its own model. On Unix a thread per child waits
+for it with `wait4`, whose `ru_maxrss` is the child's peak RSS (declared with `extern "C"`, as `main.rs`
+declares mimalloc's entry points; there is no `libc` dependency); elsewhere the runner polls
+`try_wait` and reports no peak. SIGINT, SIGTERM and SIGHUP (Ctrl-C on Windows) set a flag; the runner
+then kills the running checks and ends with 3. The module is native only: the WebAssembly build does
+not have it, and `wasm/everystate.mjs` (`checkSuite`) runs a suite there by compiling the module once
+and giving each check a fresh instance in a worker thread.
+
 ## Source files
 
 | file | owns |
 |---|---|
-| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block) It ends the process with `_exit` once standard output and error are flushed (`exit_now`): files are written whole when they are written (`Host::write_file`), and nothing is torn down. |
+| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, hands `everystate test ...` to `suite.rs` (a lone `test` is the spec test.tla), starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). It ends the process with `_exit` once standard output and error are flushed (`exit_now`): files are written whole when they are written (`Host::write_file`), and nothing is torn down. |
 | `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. The modules are private, so the compiler reports code nothing uses; the crate exports only what `main.rs` calls. Code only the parallel search uses is left out of the wasm32 build (`cfg`), and code only `wasm.rs` uses out of the native one, so `cargo check` is clean on both and with `--features sqlite`. |
 | `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. The graph merged on one variable (`projected_graph`), which `-dump projected:VAR` writes and the `graph` option of the JavaScript API returns. Every option has an arm of its own in `run_cli`; one of TLC's that would change the result and is not implemented goes to `ignored`, which is a warning line, or the member `warnings` of the `-json` result (`Reporter::json`, which prints every such result). |
+| `src/suite.rs` | `everystate test`: finds the checks (paths, patterns, a JSON manifest read with `conform.rs`'s reader), starts one child process of the binary per check, orders them by a history file, admits them against a memory budget, applies the timeout, and writes a JSON line per check (outcome from the exit status, the error line of the log), a summary line and a JUnit file. Native only (see "One check per process"). |
 | `src/host.rs` | The `Host` trait (files, environment, processes, printing, clock), `NullHost` and `NativeHost`. |
 | `src/lexer.rs` | Tokens for one source file, as SANY reads them: after a backslash the longest word SANY knows (`\inS` is `\in` and `S`), else the backslash alone (set difference). |
 | `src/parser.rs` | Recursive descent with precedence climbing and column-sensitive junction lists. Reports SANY's precedence conflicts. After `{` or `[`, names and `\in` decide the form as SANY's lookahead does (`bound_ahead`: `{x \in S : P}` or a first element `x \in S`; a function constructor and nothing else), so no expression is parsed twice. Proofs are parsed and dropped. A label is not a node: it is recorded on the node it labels (`Node::wraps`). Nor are parentheses: an expression keeps its own position inside them and where the outermost one opens (`Node::paren`), and an expression whose first operand is in parentheses begins at that parenthesis, as in SANY (TLC locates the action `(A) /\ B` there). |
@@ -113,7 +132,7 @@ the string table and the settings as well as for the memory.
 | `src/tshash.rs` | The node identifiers of `-dump dot`, kept bit-identical to the earlier TypeScript engine. |
 | `src/pcal/` | Port of the Java PlusCal translator, class by class (`tokenize`, `parse`, `symtab`, `explode`, `gen`, `trans`); output is byte-identical, including layout and checksums. |
 | `src/wasm.rs` | The exported WebAssembly functions (`es_check`, `es_check_stored`, `es_check_graph`, `es_simulate`, `es_conform`, `es_pcal`), and the state store's SQL run by JavaScript (`JsSql`). |
-| `wasm/everystate.mjs`, `.d.ts` | The JavaScript API over the module; every call runs in a fresh instance (see "One check per process"), and `checkAsync` in a worker thread that is handed the compiled module. A call the engine does not return from gives a result of status `error` made by the wrapper: a stack overflow when the JavaScript stack ran out (by the engine's message) or the module's own 64 MiB stack did (a trap for an address out of bounds: the stack is the bottom of the memory), a trap otherwise (`unreachable`: no memory, or a panic); any other exception passes through. Addresses from the module are read unsigned (`>>> 0`): above 2 GiB they arrive negative. `wasm/cli.mjs` is the command built on it (JSON output only); its exit status is the field `exit` of what the module returns (`wasm.rs`, `with_exit`: `cli::exit_of`, `setup_error_json`, `conform::Report::exit_code`), never a table in JavaScript. `wasm/everystate.wasm` is a tracked build output of `wasm/build.sh`. |
+| `wasm/everystate.mjs`, `.d.ts` | The JavaScript API over the module; every call runs in a fresh instance (see "One check per process"), and `checkAsync` in a worker thread that is handed the compiled module. `checkSuite` runs a suite from files: `everystate test --format jsonl` with the native binary when there is one, else each check in a worker thread with a fresh instance of the module compiled once (the outcome from the field `exit`). A call the engine does not return from gives a result of status `error` made by the wrapper: a stack overflow when the JavaScript stack ran out (by the engine's message) or the module's own 64 MiB stack did (a trap for an address out of bounds: the stack is the bottom of the memory), a trap otherwise (`unreachable`: no memory, or a panic); any other exception passes through. Addresses from the module are read unsigned (`>>> 0`): above 2 GiB they arrive negative. `wasm/cli.mjs` is the command built on it (JSON output only); its exit status is the field `exit` of what the module returns (`wasm.rs`, `with_exit`: `cli::exit_of`, `setup_error_json`, `conform::Report::exit_code`), never a table in JavaScript. `wasm/everystate.wasm` is a tracked build output of `wasm/build.sh`. |
 | `bin/everystate.mjs` | What npm installs as `everystate`: runs `native/<platform>-<arch>/everystate` (put there by the release workflow), or `EVERYSTATE_BINARY`, or falls back to `wasm/cli.mjs`, which has `-config`, `-deadlock` and `-json` and ends with 1 for any other option. |
 
 ## Labels and subexpression selectors
@@ -1610,7 +1629,7 @@ Read by the launcher and the scripts:
 ## Tests and gates
 
 `npm test` needs only the built binary and `wasm/everystate.wasm`: unit tests of the CLI, pretty-printer,
-PlusCal translator, simulation, conformance, liveness (`liveness.test.ts`, `lncheck.test.ts`), the coverage report (`coverage.test.ts`) and the WebAssembly API (`test/*.test.ts`), the
+PlusCal translator, simulation, conformance, liveness (`liveness.test.ts`, `lncheck.test.ts`), the coverage report (`coverage.test.ts`), the suite runner and `checkSuite` (`suite.test.ts`) and the WebAssembly API (`test/*.test.ts`), the
 regression suite (`test/regress.test.ts`), the community-module fixtures (`test/community.mjs`) and the
 worker tests (`test/workers.mjs`). `test/store.test.ts` compares the state store with memory; its
 native half runs only when the binary was built with `--features sqlite` (CI builds that after the

@@ -248,3 +248,165 @@ export async function checkAsync(input, { stackSizeMb = 256 } = {}) {
     w.on('error', reject);
   });
 }
+
+// The command's exit statuses by outcome (src/suite.rs, `outcome_of_exit`).
+const OUTCOMES = { 0: 'ok', 10: 'assume', 11: 'deadlock', 12: 'safety', 13: 'liveness', 150: 'parse-error' };
+const outcomeOf = code => OUTCOMES[code] ?? `exit:${code}`;
+const expectOf = e => {
+  if (e === undefined || e === null) return 'ok';
+  if (typeof e === 'number') return outcomeOf(e);
+  const named = { ok: 0, assume: 10, assumption: 10, deadlock: 11, safety: 12, liveness: 13, 'parse-error': 150 }[e];
+  if (named !== undefined) return outcomeOf(named);
+  const n = /^(?:exit:)?(-?\d+)$/.exec(e);
+  if (!n) throw new TypeError(`everystate: unknown expected outcome ${JSON.stringify(e)} (ok, deadlock, safety, liveness, assume, parse-error or exit:N)`);
+  return outcomeOf(Number(n[1]));
+};
+
+/**
+ * Runs a suite of checks from files (Node only) and reports, for each, whether it ended as expected.
+ * A check is a path (a .tla file, checked with SPEC.cfg and every SPEC.*.cfg next to it; a .cfg file;
+ * a directory; with the native binary also a glob) or `{ spec, cfg?, args?, expect?, timeout? }`.
+ * With the native binary (`options.binary`, `EVERYSTATE_BINARY` or the one in the package) this is
+ * `everystate test`: each check is its own process, as the command runs it. Without one (or with
+ * `binary: false`) each check runs in the WebAssembly module, compiled once, in a fresh instance in a
+ * worker thread, `jobs` at a time; that has only `-deadlock`, and there is no log file.
+ * @returns {Promise<{results: object[], summary: object}>} the JSON lines of `everystate test`, in
+ *   the order of the checks; `summary.exit` is the command's exit status
+ */
+export async function checkSuite(checks, options = {}) {
+  const fs = await import('node:fs'), path = await import('node:path'), os = await import('node:os');
+  const exe = process.platform === 'win32' ? 'everystate.exe' : 'everystate';
+  let bin = options.binary ?? process.env.EVERYSTATE_BINARY;
+  if (bin === undefined) {
+    const own = (await import('node:url')).fileURLToPath(new URL(`../native/${process.platform}-${process.arch}/${exe}`, import.meta.url));
+    bin = fs.existsSync(own) ? own : false;
+  }
+  const jobs = options.jobs ?? (os.availableParallelism?.() ?? os.cpus().length);
+  if (bin) return suiteNative(bin, checks, { ...options, jobs });
+  return suiteWasm(checks, { ...options, jobs }, fs, path);
+}
+
+async function suiteNative(bin, checks, options) {
+  const { spawn } = await import('node:child_process');
+  const args = ['test', '--format', 'jsonl', '--jobs', String(options.jobs)];
+  if (options.timeout) args.push('--timeout', String(options.timeout));
+  if (options.mem) args.push('--mem', String(options.mem));
+  if (options.out) args.push('--out', options.out);
+  if (options.junit) args.push('--junit', options.junit);
+  if (options.history === false) args.push('--no-history');
+  else if (options.history) args.push('--history', options.history);
+  const listed = checks.filter(c => typeof c !== 'string');
+  for (const c of checks) if (typeof c === 'string') args.push(c);
+  if (listed.length) args.push('--manifest', '-');
+  const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.on('error', () => {});
+  child.stdin.end(listed.length ? JSON.stringify(listed) : '');
+  const parsed = [];
+  let out = '', err = '';
+  child.stdout.setEncoding('utf8').on('data', d => {
+    out += d;
+    for (let nl; (nl = out.indexOf('\n')) >= 0; out = out.slice(nl + 1)) {
+      const r = JSON.parse(out.slice(0, nl));
+      parsed.push(r);
+      if (r.type === 'check') options.onResult?.(r);
+    }
+  });
+  child.stderr.setEncoding('utf8').on('data', d => { err += d; });
+  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
+  const summary = parsed.find(r => r.type === 'summary');
+  if (!summary) throw new Error(`everystate test: ${err.trim() || `ended with status ${code}`}`);
+  const results = parsed.filter(r => r.type === 'check').sort((a, b) => a.n - b.n);
+  return { results, summary };
+}
+
+async function suiteWasm(checks, options, fs, path) {
+  const list = [];
+  const configsOf = tla => {
+    const dir = path.dirname(tla), stem = path.basename(tla, '.tla');
+    const names = fs.readdirSync(dir).filter(f => f.endsWith('.cfg') && (f === `${stem}.cfg` || f.startsWith(`${stem}.`))).sort();
+    return names.sort((a, b) => (b === `${stem}.cfg`) - (a === `${stem}.cfg`)).map(f => path.join(dir, f));
+  };
+  // a directory: every module in it and below with a config, as `everystate test` finds them (its
+  // configs come with the module, so a .cfg in it is not a check of its own)
+  const add = (p, named) => {
+    if (fs.existsSync(p) && fs.statSync(p).isDirectory()) {
+      for (const f of fs.readdirSync(p).sort()) {
+        const q = path.join(p, f);
+        if (!f.startsWith('.') && (f.endsWith('.tla') || fs.statSync(q).isDirectory())) add(q, false);
+      }
+    } else if (p.endsWith('.cfg')) {
+      list.push({ spec: path.join(path.dirname(p), path.basename(p).split('.')[0] + '.tla'), cfg: p });
+    } else if (p.endsWith('.tla')) {
+      const cfgs = configsOf(p);
+      if (!cfgs.length && named) list.push({ spec: p });
+      for (const cfg of cfgs) list.push({ spec: p, cfg });
+    } else if (named) throw new Error(`everystate: ${p}: the WebAssembly build takes .tla and .cfg files and directories`);
+  };
+  for (const c of checks) {
+    if (typeof c === 'string') add(c, true);
+    else {
+      const spec = c.spec.endsWith('.tla') ? c.spec : `${c.spec}.tla`, own = spec.slice(0, -4) + '.cfg';
+      list.push({ ...c, spec, cfg: c.cfg ?? (fs.existsSync(own) ? own : undefined) });
+    }
+  }
+  const module = load();
+  const { Worker } = await import('node:worker_threads');
+  // a fresh instance of the compiled module in a worker of its own, with a large stack (see checkAsync)
+  const code = `
+    import { parentPort, workerData } from 'node:worker_threads';
+    const { check, init, TlaError } = await import(workerData.url);
+    await init(workerData.module);
+    try { parentPort.postMessage({ result: check(workerData.input).result }); }
+    catch (e) { parentPort.postMessage(e instanceof TlaError ? { setup: { message: e.message, exit: e.exit } } : { crash: String(e?.message ?? e) }); }`;
+  const one = (c, n) => new Promise(resolve => {
+    const t0 = performance.now();
+    const expected = expectOf(c.expect);
+    const done = (got, exit, summary, distinct = null) => resolve({
+      type: 'check', n, spec: c.spec, cfg: c.cfg ?? null, args: c.args ?? [], expected, got, exit, pass: got === expected,
+      wall_ms: Math.round((performance.now() - t0) * 10) / 10, peak_rss_kb: null, distinct, summary, log: null,
+    });
+    const bad = (c.args ?? []).find(a => a !== '-deadlock');
+    if (bad) return done('error', null, `the WebAssembly build does not have the option ${bad}; it has -deadlock. The native binary has the others.`);
+    let input;
+    try {
+      const dir = path.dirname(path.resolve(c.spec)), root = path.basename(c.spec, '.tla');
+      const modules = {};
+      for (const f of fs.readdirSync(dir)) if (f.endsWith('.tla')) modules[f.slice(0, -4)] = fs.readFileSync(path.join(dir, f), 'utf8');
+      const config = fs.readFileSync(c.cfg ?? path.join(dir, `${root}.cfg`), 'utf8');
+      input = { root, modules, config, deadlock: !(c.args ?? []).includes('-deadlock') };
+    } catch (e) {
+      return done('error', null, e.message);
+    }
+    const w = new Worker(code, { eval: true, type: 'module', workerData: { url: import.meta.url, module, input }, resourceLimits: { stackSizeMb: 256 } });
+    const timeout = c.timeout ?? options.timeout;
+    const timer = timeout ? setTimeout(() => { w.terminate(); done('timeout', null, `stopped after ${timeout} s`); }, timeout * 1000) : null;
+    w.on('message', m => {
+      clearTimeout(timer);
+      w.terminate();
+      const r = m.result;
+      if (r) done(outcomeOf(r.exit), r.exit, r.message ?? (r.status === 'ok' ? `${r.generated} states generated, ${r.distinct} distinct states found, ${r.queue} states left on queue.` : `${r.status} ${r.name ?? ''}`.trim()), r.distinct ?? null);
+      else if (m.setup) done(outcomeOf(m.setup.exit), m.setup.exit, m.setup.message);
+      else done('error', null, m.crash);
+    });
+    w.on('error', e => { clearTimeout(timer); done('error', null, String(e?.message ?? e)); });
+  });
+  const t0 = performance.now();
+  const results = new Array(list.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < list.length) {
+      const i = next++;
+      results[i] = await one(list[i], i + 1);
+      options.onResult?.(results[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(options.jobs, list.length)) }, lane));
+  const passed = results.filter(r => r.pass).length, errors = results.filter(r => r.got === 'error').length;
+  const failed = results.length - passed - errors;
+  const summary = {
+    type: 'summary', checks: results.length, passed, failed, errors, not_run: 0, interrupted: false,
+    wall_ms: Math.round((performance.now() - t0) * 10) / 10, jobs: options.jobs, mem_budget_kb: null,
+    exit: errors ? 2 : failed ? 1 : 0, logs: null,
+  };
+  return { results, summary };
+}

@@ -105,6 +105,43 @@ everystate -json examples/Counter.tla
  "trace":[{"action":null,"state":{"n":"0"}},{"action":"Next","state":{"n":"1"}}, ...]}
 ```
 
+### A suite of checks
+
+`everystate test` runs many checks and reports, for each, whether it ended as expected:
+
+```sh
+everystate test specs/ 'models/**/*.tla' -- -deadlock
+everystate test suite.json --junit report.xml
+```
+
+A `.tla` file is checked with `SPEC.cfg` and every `SPEC.*.cfg` next to it; a directory, with every
+module in it that has such a config. A manifest lists the checks with what each should end in:
+
+```json
+[{"spec": "Charge.tla", "expect": "safety"},
+ {"spec": "Counter.tla", "cfg": "Counter.small.cfg", "args": ["-deadlock"], "timeout": 60}]
+```
+
+(`expect`: `ok` by default, `deadlock`, `safety`, `liveness`, `assume`, `parse-error` or `exit:N`.)
+Each check is its own `everystate` process with the usual command line, so its output (kept in a log
+file) is what that command prints, and a crash ends only that check. The longest checks start first
+when a history of earlier runs is there (`--history`, in the user's cache directory by default), as
+many at once as there are cores (`-j N`), while the memory they are expected to use fits in 3/4 of
+the cgroup's limit or of the available memory (`--mem 2G`); `--timeout SECS` stops a check. It never
+adds `-workers`. Output is one JSON line per check and a summary line (lines for people on a
+terminal, `--format human`):
+
+```json
+{"type":"check","n":1,"spec":"Charge.tla","cfg":"Charge.cfg","args":[],"expected":"safety","got":"safety","exit":12,"pass":true,
+ "wall_ms":5.1,"peak_rss_kb":20348,"distinct":10,"summary":"Error: Invariant ChargedAtMostOnce is violated.","log":"/tmp/everystate-test-.../001-Charge.log"}
+{"type":"summary","checks":2,"passed":2,"failed":0,"errors":0,"not_run":0,"interrupted":false,"wall_ms":9.8,"jobs":4,"mem_budget_kb":11872470,"exit":0,"logs":"/tmp/everystate-test-..."}
+```
+
+Exit status: 0 every check ended as expected, 1 one did not, 2 the suite could not be run, 3 interrupted.
+A lone `everystate test` is still the spec `test.tla`. From JavaScript, `checkSuite(checks, options)`
+runs the same with the package's native binary, or else each check in a fresh instance of the
+WebAssembly module (compiled once), in worker threads.
+
 ### From JavaScript (WebAssembly)
 
 The npm package also exports the engine compiled to WebAssembly:

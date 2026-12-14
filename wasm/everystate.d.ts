@@ -94,6 +94,86 @@ export function fmt(value: unknown): string;
 /** Under Node: runs `check` in a worker thread with a `stackSizeMb` call stack (default 256), on the module given to `init` if one was. */
 export function checkAsync(input: CheckInput, options?: { stackSizeMb?: number }): Promise<{ result: CheckResult; model: { vars: { name: string }[] }; graph?: ProjectedGraph }>;
 
+/** How a check ended: `ok`, `assume`, `deadlock`, `safety`, `liveness`, `parse-error`, `exit:N` (any
+ *  other exit status), or `timeout`, `signal:N`, `interrupted`, `error` (it could not be run). */
+export type SuiteOutcome = string;
+export interface SuiteCheck {
+  /** The .tla file. */
+  spec: string;
+  /** The configuration (default: the spec's own SPEC.cfg). */
+  cfg?: string;
+  /** Options of the command for this check, e.g. `['-deadlock']`. */
+  args?: string[];
+  /** Default `ok`. */
+  expect?: 'ok' | 'assume' | 'deadlock' | 'safety' | 'liveness' | 'parse-error' | `exit:${number}` | number;
+  /** Seconds. */
+  timeout?: number;
+}
+/** One JSON line of `everystate test`. */
+export interface SuiteResult {
+  type: 'check';
+  /** Position of the check in the suite (1-based). */
+  n: number;
+  spec: string;
+  cfg: string | null;
+  args: string[];
+  expected: SuiteOutcome;
+  got: SuiteOutcome;
+  /** Exit status of the check, null if it did not exit by itself. */
+  exit: number | null;
+  pass: boolean;
+  wall_ms: number;
+  /** Peak resident memory of the process (native, Linux and macOS). */
+  peak_rss_kb: number | null;
+  distinct: number | null;
+  /** The line that says how the check ended (the violation or the error, or the state counts). */
+  summary: string;
+  /** The file with all the check printed (native only). */
+  log: string | null;
+}
+export interface SuiteSummary {
+  type: 'summary';
+  checks: number;
+  passed: number;
+  failed: number;
+  /** Checks that could not be run. */
+  errors: number;
+  not_run: number;
+  interrupted: boolean;
+  wall_ms: number;
+  jobs: number;
+  mem_budget_kb: number | null;
+  /** The command's exit status: 0 all as expected, 1 not, 2 the suite could not be run, 3 interrupted. */
+  exit: number;
+  logs: string | null;
+}
+export interface SuiteOptions {
+  /** Checks run at once (default: the number of cores). */
+  jobs?: number;
+  /** Seconds after which a check is stopped. */
+  timeout?: number;
+  /** Native: memory budget of the running checks, e.g. `'2G'`. */
+  mem?: string;
+  /** Native: the directory for the logs. */
+  out?: string;
+  /** Native: also write a JUnit XML report. */
+  junit?: string;
+  /** Native: the history file, or false for none. */
+  history?: string | false;
+  /** The everystate binary; false: the WebAssembly build. Default: `EVERYSTATE_BINARY`, or the
+   *  package's native binary, or the WebAssembly build. */
+  binary?: string | false;
+  /** Called with each result as the check ends. */
+  onResult?: (result: SuiteResult) => void;
+}
+/**
+ * Runs a suite of checks from files (Node only): `everystate test` with the native binary (one
+ * process per check), else each check in a fresh instance of the WebAssembly module, compiled once.
+ * A string is a .tla file (with SPEC.cfg and every SPEC.*.cfg next to it), a .cfg file, a directory,
+ * or (native) a glob or a JSON manifest.
+ */
+export function checkSuite(checks: (string | SuiteCheck)[], options?: SuiteOptions): Promise<{ results: SuiteResult[]; summary: SuiteSummary }>;
+
 /** One recorded step of the real system. Other keys (timestamps, messages) are ignored. */
 export interface Observation {
   /** Name of the spec action that happened. Omit it to allow any action. */

@@ -82,6 +82,11 @@ fn main() {
         let _ = std::io::stdout().write_all(everystate::ppr_width(&input, width).as_bytes());
         return;
     }
+    // `everystate test ...`: the suite runner, which starts this binary once per check (a lone `test` is
+    // still the spec test.tla). It evaluates nothing, so it needs neither the big stack nor the host.
+    if !java && argv.len() > 1 && argv[0] == "test" {
+        std::process::exit(everystate::run_suite(&argv[1..]));
+    }
     // Evaluating deeply recursive TLA+ definitions needs far more stack than the main thread has.
     const STACK: usize = 1 << 30;
     let child = std::thread::Builder::new()

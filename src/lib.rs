@@ -30,6 +30,8 @@ mod stdlib;
 mod stepcache;
 mod stepmemo;
 mod store;
+#[cfg(not(target_arch = "wasm32"))]
+mod suite;
 mod tlcstrings;
 mod tshash;
 mod value;
@@ -43,3 +45,5 @@ pub use eval::set_stack_limit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::NativeHost;
 pub use pprint::ppr_width;
+#[cfg(not(target_arch = "wasm32"))]
+pub use suite::run as run_suite;
