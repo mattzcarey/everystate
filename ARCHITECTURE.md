@@ -374,7 +374,10 @@ incremental forms are not used.
 
 The fingerprint is 64 bits and states are identified by it alone (`FpSet`), as in TLC; the collision
 estimate printed at the end is TLC's formula. It depends only on the content of the state, so it is the
-same in every worker thread.
+same in every worker thread. `FpSet` is an open-addressing table of fingerprints, linear probing in one
+of 64 segments chosen by the top bits. It doubles when half full, or 3/4 full from 2^24 slots on
+(`full`), a segment at a time, giving back each old segment's memory as it goes (`release`, Linux),
+so the old and the new table are not in memory together.
 
 ## What TLC decides before the search
 
@@ -940,8 +943,9 @@ So unless something else will read the states, the search does not keep them (`C
   placeholder), its row of ids (`IdStore::release`), and in the parallel search the bytes or numbers of
   a level once every state of it is expanded (`Par::release`). What stays per state is its
   fingerprint in the set, the fingerprint again by state id (`fp_of`), its parent and its action. The
-  fingerprint set then stores no ids (`set_id` gives 0, which `FpSet` does not write, so the pages of
-  its id array are never touched).
+  fingerprint set then stores no ids (`set_id` gives 0, and `FpSet::keep_ids` leaves out the id array:
+  untouched, it took no memory, but the allocator zeroes memory it reuses, and with four workers the
+  128 MB array of a set of 10M fingerprints was resident to the end).
 - **The counterexample.** `trace_to` gives the placeholder for a released state, and `Checker::run`
   puts the states back at the end (`rebuild_trace`): the first initial state with the first state's
   fingerprint, then at each step the first successor by the step's action, inside the model, with the

@@ -180,21 +180,21 @@ pub struct ParConfig {
 /// A large set is cut in `SEGMENTS` segments of consecutive slots, by the top bits of the fingerprint
 /// (`segment`, the same whatever the size of the set), and a fingerprint is looked for in its segment
 /// only (probing wraps around inside it): threads that insert fingerprints of disjoint sets of segments
-/// do not meet (`insert_owned`, the parallel search's merge).
+/// do not meet (`insert_owned`, the parallel search's merge). The set doubles when it is `full`, a
+/// segment at a time: the memory of each segment of the old set is given back once its fingerprints
+/// are in the new one (`refill_segment`).
 pub struct FpSet {
     keys: Box<[AtomicU64]>, // 0 = empty
-    /// The id of each fingerprint's state. An id of 0 is what an untouched slot holds and is never
-    /// written, so a search that needs no ids (`Checker::lean` gives 0 for every state) leaves the
-    /// pages of this array untouched: they take no memory.
+    /// The id of each fingerprint's state, or nothing in a set that keeps no ids (`keep_ids`). An id of
+    /// 0 is what an untouched slot holds and is never written.
     ids: Box<[AtomicU32]>,
     size: AtomicUsize,
-    mask: usize,
-    /// slots per segment - 1, and per segment (a set of one segment: `mask` and 0)
+    /// slots per segment - 1, and per segment (a set of one segment: all its slots - 1, and 0)
     seg_mask: usize,
     seg_len: usize,
 }
 /// The segments of a set of at least `SEGMENTED` slots (a smaller one has one segment: a segment of
-/// 1024 slots or more, at most half full, is far from full however its share of the fingerprints
+/// 1024 slots or more in a set at most `full` is far from full however its share of the fingerprints
 /// falls).
 pub const SEGMENTS: usize = 64;
 const SEGMENTED: usize = SEGMENTS << 10;
@@ -213,6 +213,15 @@ fn zeroed_u32(n: usize) -> Box<[AtomicU32]> {
 // (an atomic can be more aligned than its integer, as AtomicU64 is on 32-bit x86; not on any target here)
 const _: () = assert!(std::mem::align_of::<AtomicU64>() == std::mem::align_of::<u64>());
 const _: () = assert!(std::mem::align_of::<AtomicU32>() == std::mem::align_of::<u32>());
+/// Whether a set of `cap` slots with `len` fingerprints must grow before it takes another: it is half
+/// full, or 3/4 full once it has `DENSE` slots. (A table that large misses the cache whatever its
+/// load, and the longer probes cost less than the memory: 10.3M fingerprints take 128 MB, not 256 MB.
+/// A smaller table filled to 3/4 made models of up to 1.7M states 3% slower.)
+#[inline(always)]
+fn full(len: usize, cap: usize) -> bool {
+    if cap < DENSE { len * 2 >= cap } else { len * 4 >= cap * 3 }
+}
+const DENSE: usize = 1 << 24;
 impl FpSet {
     /// (small: it doubles as it fills, and a model of a few states does not zero 768 KB for nothing)
     pub fn new() -> FpSet {
@@ -220,8 +229,26 @@ impl FpSet {
     }
     /// `cap` must be a power of two.
     pub fn with_capacity(cap: usize) -> FpSet {
+        FpSet::sized(cap, true)
+    }
+    fn sized(cap: usize, ids: bool) -> FpSet {
         let (seg_mask, seg_len) = Self::segs_for(cap);
-        FpSet { keys: zeroed_u64(cap), ids: zeroed_u32(cap), size: AtomicUsize::new(0), mask: cap - 1, seg_mask, seg_len }
+        let ids = if ids { zeroed_u32(cap) } else { Box::new([]) };
+        FpSet { keys: zeroed_u64(cap), ids, size: AtomicUsize::new(0), seg_mask, seg_len }
+    }
+    /// Whether the set stores the ids it is given, set before anything is inserted: a search that
+    /// never asks for them (`Checker::set_id` gives 0 for every state) has a set without (whose `get`
+    /// gives 0), which then never allocates an array that zeroing can make resident (the allocator
+    /// zeroes memory it reuses).
+    pub(crate) fn keep_ids(&mut self, ids: bool) {
+        debug_assert!(self.len() == 0);
+        if ids == self.ids.is_empty() {
+            *self = FpSet::sized(self.keys.len(), ids);
+        }
+    }
+    #[inline(always)]
+    fn id(&self, i: usize) -> u32 {
+        self.ids.get(i).map_or(0, |x| x.load(AtOrd::Relaxed))
     }
     fn segs_for(cap: usize) -> (usize, usize) {
         if cap >= SEGMENTED { (cap / SEGMENTS - 1, cap / SEGMENTS) } else { (cap - 1, 0) }
@@ -268,7 +295,7 @@ impl FpSet {
                 return None;
             }
             if k == fp {
-                return Some(self.ids[i].load(AtOrd::Relaxed));
+                return Some(self.id(i));
             }
             i = self.next(i);
         }
@@ -276,7 +303,7 @@ impl FpSet {
     /// Returns the existing id, or None after inserting `id`.
     #[inline]
     pub fn put(&mut self, fp: u64, id: u32) -> Option<u32> {
-        if *self.size.get_mut() * 2 >= self.keys.len() {
+        if full(*self.size.get_mut(), self.keys.len()) {
             self.grow();
         }
         let fp = Self::key(fp);
@@ -292,7 +319,7 @@ impl FpSet {
                 return None;
             }
             if k == fp {
-                return Some(*self.ids[i].get_mut());
+                return Some(self.id(i));
             }
             i = self.next(i);
         }
@@ -301,7 +328,7 @@ impl FpSet {
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub fn put_shared(&self, fp: u64, id: u32) -> Result<Option<u32>, ()> {
-        if self.size.load(AtOrd::Relaxed) * 2 >= self.keys.len() {
+        if full(self.size.load(AtOrd::Relaxed), self.keys.len()) {
             return match self.get(fp) {
                 Some(x) => Ok(Some(x)),
                 None => Err(()),
@@ -351,7 +378,7 @@ impl FpSet {
                 return None;
             }
             if k == fp {
-                return Some(self.ids[i].load(AtOrd::Relaxed));
+                return Some(self.id(i));
             }
             i = self.next(i);
         }
@@ -393,25 +420,43 @@ impl FpSet {
     /// Whether `more` insertions fit without growing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn room(&self, more: usize) -> bool {
-        (self.len() + more) * 2 < self.keys.len()
+        !full(self.len() + more, self.keys.len())
     }
     pub fn capacity(&self) -> usize {
         self.keys.len()
+    }
+    /// The capacity a set with `len` fingerprints must have to take `more` without growing (`room`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capacity_for(&self, more: usize) -> usize {
+        let mut cap = self.capacity();
+        while full(self.len() + more, cap) {
+            cap *= 2;
+        }
+        cap
     }
     /// A set of `cap` slots (a power of two, at least this one's, which is segmented) to be filled with
     /// this set's fingerprints by `refill_segment`, for every segment; it counts them already.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn empty_like(&self, cap: usize) -> FpSet {
         debug_assert!(self.segmented() && cap >= self.capacity() && cap.is_power_of_two());
-        let mut s = FpSet::with_capacity(cap);
+        let mut s = FpSet::sized(cap, !self.ids.is_empty());
         *s.size.get_mut() = self.len();
         s
     }
     /// Puts the fingerprints of segment `seg` of `old` into this set (larger, segmented: they go to the
-    /// same segment). Threads that fill different segments at once do not meet.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// same segment), and gives the memory of that segment of `old` back (`release`), so that a set
+    /// that grows is not in memory twice. Threads that fill different segments at once do not meet.
     pub(crate) fn refill_segment(&self, old: &FpSet, seg: usize) {
-        for j in seg * old.seg_len..(seg + 1) * old.seg_len {
+        let slots = seg * old.seg_len..(seg + 1) * old.seg_len;
+        self.refill(old, slots.clone());
+        release(&old.keys[slots.clone()]);
+        if !old.ids.is_empty() {
+            release(&old.ids[slots]);
+        }
+    }
+    /// Puts the fingerprints in `slots` of `old` into this set.
+    fn refill(&self, old: &FpSet, slots: std::ops::Range<usize>) {
+        for j in slots {
             let k = old.keys[j].load(AtOrd::Relaxed);
             if k == 0 {
                 continue;
@@ -420,7 +465,7 @@ impl FpSet {
             while self.keys[i].load(AtOrd::Relaxed) != 0 {
                 i = self.next(i);
             }
-            let id = old.ids[j].load(AtOrd::Relaxed);
+            let id = old.id(j);
             if id != 0 {
                 self.ids[i].store(id, AtOrd::Relaxed);
             }
@@ -428,28 +473,43 @@ impl FpSet {
         }
     }
     pub(crate) fn grow(&mut self) {
-        let cap = self.keys.len() * 2;
-        let ok = std::mem::replace(&mut self.keys, zeroed_u64(cap));
-        let oi = std::mem::replace(&mut self.ids, zeroed_u32(cap));
-        self.mask = cap - 1;
-        (self.seg_mask, self.seg_len) = Self::segs_for(cap);
-        for (j, k) in ok.iter().enumerate() {
-            let k = k.load(AtOrd::Relaxed);
-            if k == 0 {
-                continue;
+        let mut new = FpSet::sized(self.keys.len() * 2, !self.ids.is_empty());
+        *new.size.get_mut() = self.len();
+        if self.segmented() {
+            for seg in 0..SEGMENTS {
+                new.refill_segment(self, seg);
             }
-            let mut i = self.home(k);
-            while *self.keys[i].get_mut() != 0 {
-                i = self.next(i);
-            }
-            *self.keys[i].get_mut() = k;
-            let id = oi[j].load(AtOrd::Relaxed);
-            if id != 0 {
-                *self.ids[i].get_mut() = id;
-            }
+        } else {
+            new.refill(self, 0..self.keys.len());
+        }
+        *self = new;
+    }
+}
+/// Gives the memory of the whole pages inside `a` back to the system, where it can be told to (Linux);
+/// they read as zeros after. For a part of an array that nothing reads again.
+#[cfg(target_os = "linux")]
+fn release<T>(a: &[T]) {
+    extern "C" {
+        fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+        fn sysconf(name: i32) -> std::ffi::c_long;
+    }
+    const MADV_DONTNEED: i32 = 4;
+    const SC_PAGESIZE: i32 = 30;
+    static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: reads a constant of the system
+    let page = *PAGE.get_or_init(|| unsafe { sysconf(SC_PAGESIZE) }.max(1) as usize);
+    let (p, len) = (a.as_ptr() as usize, std::mem::size_of_val(a));
+    let (start, end) = (p.next_multiple_of(page), (p + len) / page * page);
+    if end > start {
+        // SAFETY: the pages are inside `a`, which is anonymous memory of this process; whoever reads them
+        // after reads zeros (and nobody does)
+        unsafe {
+            madvise(start as *mut std::ffi::c_void, end - start, MADV_DONTNEED);
         }
     }
 }
+#[cfg(not(target_os = "linux"))]
+fn release<T>(_: &[T]) {}
 
 // ---- state fingerprints ----
 // A state's fingerprint is `fp_finish` of the sum (mod 2^64) of one term per variable; a term mixes the
@@ -2048,8 +2108,13 @@ impl<'a> Checker<'a> {
     /// will ask the set for it.
     #[inline]
     pub(crate) fn set_id(&self) -> u32 {
+        if self.set_ids() { self.states.len() as u32 } else { 0 }
+    }
+    /// Whether the fingerprint set is given ids (`set_id`), and so keeps them (`FpSet::keep_ids`).
+    #[inline]
+    fn set_ids(&self) -> bool {
         // (a recorded graph names the state every step leads to)
-        if self.lean && !self.opts.record_graph { 0 } else { self.states.len() as u32 }
+        !self.lean || self.opts.record_graph
     }
     /// The level of state `i` (1: an initial state).
     pub fn level_of(&self, i: usize) -> u32 {
@@ -3244,6 +3309,7 @@ impl<'a> Checker<'a> {
             && self.ext.is_none()
             && self.tlog.is_none()
             && self.same_states_again();
+        self.fps.keep_ids(self.set_ids());
         if let Some(p) = &self.plans {
             // (workers that search on ids intern every state: they take this thread's verdicts as they are)
             p.spare(self.lean && !self.idmode && !(parallel && self.is_flat() && !self.opts.record_graph));

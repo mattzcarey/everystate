@@ -1699,10 +1699,7 @@ impl Engine {
         while !fps.segmented() {
             fps.grow();
         }
-        let mut cap = fps.capacity();
-        while (fps.len() + more) * 2 >= cap {
-            cap *= 2;
-        }
+        let cap = fps.capacity_for(more);
         if cap == fps.capacity() {
             return;
         }
