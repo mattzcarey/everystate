@@ -87,6 +87,8 @@ impl StateData {
             }
             old = std::mem::replace(&mut v[i], val);
         }
+        // a changed state is another state: what was computed from it before is not reused (`force_cell`)
+        self.id.set(next_state_id());
         drop(old);
     }
     /// Every listed variable is unassigned here and assigned in `src`.
@@ -109,6 +111,7 @@ impl StateData {
         for &i in idxs {
             d[i as usize] = s[i as usize].clone();
         }
+        self.id.set(next_state_id());
     }
     /// All of the first `n` variables are assigned.
     #[inline]
@@ -125,6 +128,7 @@ impl StateData {
             let v = unsafe { &mut *self.vals.get() };
             old = std::mem::replace(&mut v[i], Value::Undef);
         }
+        self.id.set(next_state_id());
         drop(old);
     }
     pub fn snapshot(&self, n: usize) -> Vec<Value> {
@@ -1323,20 +1327,25 @@ impl Evaluator {
                     self.pr_touch.set(self.pr_touch.get() + 1);
                     return Ok(v.borrow().clone());
                 }
-            } else if s == self.cur_id() && !self.init_mode.get() && self.prime_depth.get() == 0 {
+            } else if s == self.cur_id() && self.prime_depth.get() == 0 {
                 self.st_touch.set(self.st_touch.get() + 1);
                 return Ok(v.borrow().clone());
             }
         }
-        let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
+        let (s0, p0, id) = (self.st_touch.get(), self.pr_touch.get(), self.cur_id());
+        // (while the initial states are enumerated, TLC evaluates such a value at every use: one with an
+        // effect, as `PrintT` or `TLCSet`, or that reads a register or makes a random choice, is not kept)
+        let fx = if self.init_mode.get() { effects() } else { 0 };
         let val = if lazy { self.eval_lazy(e, ctx)? } else { self.eval(e, ctx)? };
         if self.pr_touch.get() == p0 {
             if self.st_touch.get() == s0 {
                 *v.borrow_mut() = val.clone();
                 st.set(ANY);
-            } else if !self.init_mode.get() && self.prime_depth.get() == 0 {
+            } else if self.prime_depth.get() == 0 && self.cur_id() == id && (!self.init_mode.get() || effects() == fx) {
+                // (the state may be one being built, changed in place, as while the initial states are
+                // enumerated: every change gives it a new id, so the value is kept until the next one)
                 *v.borrow_mut() = val.clone();
-                st.set(self.cur_id());
+                st.set(id);
             }
         } else {
             let m = self.pair_mark();

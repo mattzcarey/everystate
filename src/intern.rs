@@ -184,6 +184,21 @@ thread_local! {
     /// can hold a private id without the evaluation that uses it making a string, and private ids are
     /// ordered as this worker met their strings, not as the sequential search will.
     static MADE_PRIVATE: Cell<bool> = const { Cell::new(false) };
+    /// How many effects or order-dependent reads (`worker_impure`, printing) this thread has met.
+    static EFFECTS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The number of effects or order-dependent reads met on this thread so far (see `note_effect`).
+#[inline]
+pub fn effects() -> u64 {
+    EFFECTS.with(|c| c.get())
+}
+/// Counts an effect, or a read of something that is not a function of the state (`effects`): while the
+/// initial states are enumerated, a value whose evaluation met one is computed again at every use, as
+/// in TLC (`Evaluator::force_cell`).
+#[inline]
+pub fn note_effect() {
+    EFFECTS.with(|c| c.set(c.get() + 1));
 }
 
 /// Marks the current thread as a parallel worker.
@@ -201,6 +216,7 @@ pub fn is_worker() -> bool {
 /// state being expanded is handed back to the sequential search. Always false on the main thread.
 #[inline]
 pub fn worker_impure(what: &'static str) -> bool {
+    note_effect();
     if !is_worker() {
         return false;
     }

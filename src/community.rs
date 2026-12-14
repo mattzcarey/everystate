@@ -71,6 +71,7 @@ fn read_text(ev: &Evaluator, path: &str) -> R<String> {
     }
 }
 fn host_write(r: Result<(), String>) -> R<()> {
+    crate::intern::note_effect();
     match r {
         Ok(()) => Ok(()),
         Err(e) => fail(e),
@@ -86,6 +87,7 @@ fn no_such_file(e: &str) -> Option<&str> {
 }
 /// CSVWrite and CSVWriteRecord append with java.nio's Files.write, which does not make the directory.
 fn csv_append(ev: &Evaluator, method: &str, path: &str, text: &str) -> R<()> {
+    crate::intern::note_effect();
     match ev.host.borrow().append_file(path, text.as_bytes()) {
         Ok(()) => Ok(()),
         Err(e) => java_err(method, no_such_file(&e).unwrap_or(&e)),
@@ -1045,6 +1047,7 @@ fn exec_result(exit: i64, stdout: &str, stderr: &str) -> Value {
     make_record(&js_names(&["exitValue", "stdout", "stderr"]), vec![Value::Int(exit), mk_str(stdout), mk_str(stderr)])
 }
 fn run_process(ev: &Evaluator, _op: &str, command: &[String], env: Option<&[(String, String)]>) -> R<Value> {
+    crate::intern::note_effect();
     let h = ev.host.borrow().clone();
     match h.exec(command, env) {
         Ok((code, out, err)) => Ok(exec_result(code as i64, &out, &err)),
@@ -2290,6 +2293,7 @@ pub fn overrides() -> Vec<Ov> {
             bytes = gzip(&bytes);
         }
         // (a java.io.FileOutputStream: the directory is not made)
+        crate::intern::note_effect();
         if let Err(e) = ev.host.borrow().write_file(&path, &bytes) {
             return java_err("public static final tlc2.value.IValue tlc2.overrides.IOUtils.ioSerialize(tlc2.value.IValue,tlc2.value.impl.StringValue,tlc2.value.impl.BoolValue) throws java.io.IOException", &e);
         }
@@ -2340,6 +2344,7 @@ pub fn overrides() -> Vec<Ov> {
             if !o.is_empty() && !has("CREATE") && !has("CREATE_NEW") && !exists {
                 return Err(format!("java.nio.file.NoSuchFileException: {}", file));
             }
+            crate::intern::note_effect();
             let done = if has("APPEND") { h.append_file(&file, payload.as_bytes()) } else { h.write_file(&file, payload.as_bytes()) };
             // (Files.write does not make the directory)
             done.map_err(|e| match no_such_file(&e) {

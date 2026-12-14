@@ -191,6 +191,43 @@ export const cases = [
   // issue 31: an argument that reads the next state, passed down a chain of definitions, was recomputed at
   // every use (exponential in the depth). The test fails by timing out.
   { name: 'issue31-primed-argument-chain', file: 'Issue31.tla', cfg: 'SPECIFICATION Spec\nPROPERTY PropPrimed\nCHECK_DEADLOCK FALSE\n' },
+  // issue 228: while the initial states are enumerated, an argument or LET value that reads the state was
+  // computed again at every use (exponential in the depth of a chain; these fail by timing out). Count reads
+  // its argument three times: 40 and 45 deep, n = Len(x); z doubles the states (2 * 2 = 4 initial states,
+  // each its own successor: 8 generated). Each a(k) uses a(k-1) twice: y = x * 2^40 % 7 = 2 * x % 7, as
+  // 2^3 % 7 = 1 (3 initial states, 6 generated).
+  { name: 'issue228-init-argument-chain', cfg: INV0, tla: m('ArgChain', 'Naturals, Sequences', `VARIABLES x, n, z
+RECURSIVE Count(_)
+Count(s) == IF s = <<>> THEN 0 ELSE 1 + Count(SubSeq(s, 2, Len(s)))
+Init == x \\in {[i \\in 1..40 |-> i], [i \\in 1..45 |-> i]} /\\ n = Count(x) /\\ z \\in 1..2
+Next == UNCHANGED <<x, n, z>>
+Inv == n = Len(x)`) },
+  { name: 'issue228-init-let-chain', cfg: INV0, tla: m('LetChain', 'Naturals', `VARIABLES x, y
+Init == x \\in 1..3 /\\
+   LET a0 == x
+      ${Array.from({ length: 40 }, (_, k) => `a${k + 1} == (a${k} + a${k}) % 7`).join('\n      ')}
+   IN y = a40
+Next == UNCHANGED <<x, y>>
+Inv == y = (2 * x) % 7`) },
+  // ... and such a value must not be kept once the state has changed: `a` is bound before `x` is assigned
+  // and read once for each value of `x`, so y = x in each of the 3 initial states (a value kept from x = 1
+  // violates Inv); with a LET and filtered sets, x \in {1, 3, 4}, y = x + 1, and z = 2 only when x > 1:
+  // 1 + 2 + 2 = 5 initial states
+  { name: 'issue228-init-argument-after-assignment', cfg: INV0, tla: m('StaleArg', 'Naturals', `VARIABLES x, y
+Op(a) == x \\in 1..3 /\\ y = a
+Init == Op(x)
+Next == UNCHANGED <<x, y>>
+Inv == y = x`) },
+  { name: 'issue228-init-let-after-assignment', cfg: INV0, tla: m('StaleLet', 'Naturals', `VARIABLES x, y, z
+Init == LET a == x + 1 IN x \\in {v \\in 1..4 : v # 2} /\\ y \\in {w \\in 1..10 : w = a} /\\ z \\in 1..2 /\\ (z = 2 => a > 2)
+Next == UNCHANGED <<x, y, z>>
+Inv == y = x + 1`) },
+  // ... nor one that met an effect or read a register: TLC evaluates it again at every use there, so the
+  // second `a` sees the register TLCSet changed (y[3] = y[1] + 5)
+  { name: 'issue228-init-let-register', cfg: INV0, tla: m('InitRegister', 'Naturals, TLC', `VARIABLES x, y
+Init == x \\in 1..3 /\\ TLCSet(1, 0) /\\ LET a == TLCGet(1) + x IN y = <<a, TLCSet(1, 5), a>>
+Next == UNCHANGED <<x, y>>
+Inv == y[3] = y[1] + 5`) },
   ...['P1', 'P2', 'P3'].map(p => ({ name: 'step-predicate-' + p, file: 'StepPair.tla', cfg: `SPECIFICATION Spec\nPROPERTY ${p}\nCHECK_DEADLOCK FALSE\n` })),
   { name: 'step-predicate-action-constraint', file: 'StepPair.tla', cfg: 'SPECIFICATION Spec\nACTION_CONSTRAINT C1\nCHECK_DEADLOCK FALSE\n' },
   // labels and subexpression selectors (TLA+ version 2), and three uses that SANY rejects

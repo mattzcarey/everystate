@@ -1586,12 +1586,20 @@ Where a rule was learned from a bug, the bug is named.
 2. **A cached value is valid for one state, identified by state id.** Thunks and LET cells
    (`force_cell`) record, with the value, whether computing it read the state (`st_touch`, `pr_touch`
    counters compared before and after): no read means constant (`ANY`), otherwise the value is tied to
-   `cur.id` and is not reused in init mode or under a prime. Anything that reads the state without going
+   `cur.id` and is not reused under a prime. A state changed in place (`StateData::set`, `clear`,
+   `fill`, as the initial state being built is by every assignment and every undoing of one) takes a new
+   id, so such a value is reused while the state has not changed and never after; a value whose
+   evaluation saw the id change is not kept, nor, in init mode, one whose evaluation met an effect or an
+   order-dependent read (`intern::note_effect`: printing, file writes, processes and every `worker_impure` site), since TLC
+   evaluates those again at every use there. Before, nothing was reused in init mode, and a chain of
+   arguments or LET definitions each reading the one before twice was exponential in its depth there
+   (issue 228). Anything that reads the state without going
    through the variable lookup must bump the counter (rule 1 is the case that was missed; `TLCGet`,
    `Trace` and `CounterExample` do it in `stdlib.rs`). `LazyFcn` memoises recursive functions under the same test.
    `[f EXCEPT ![k] = v]` on one that is not enumerated shares the memo of `f`, which holds because in the body
    the name stays bound to `f` (`LazyFcn::origin`), as in TLC: the EXCEPT is looked up first and never recorded.
-   State buffers are reused during enumeration, so never key a cache on a buffer's address.
+   State buffers are reused during enumeration, so never key a cache on a buffer's address, and never
+   write a state's values except through those methods.
 
 3. **String order is TLC's interning order** (see "String order"). Breaking it does not crash; it changes
    which element CHOOSE picks and the order of successors, so traces and sometimes counts differ from TLC.

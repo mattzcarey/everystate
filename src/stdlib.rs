@@ -133,6 +133,7 @@ pub fn global_defs() -> OrdMap {
 }
 
 fn print(s: &str) {
+    crate::intern::note_effect();
     crate::eval::ev().host.borrow().print(&format!("{}\n", s));
 }
 /// Interns record field names in the order V8's insertion sort first compares them inside makeRecord
