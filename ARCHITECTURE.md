@@ -339,7 +339,14 @@ Consequences:
   its place in the order depends on the order of exploration. The parallel workers must not decide it:
   the string table is process-wide, a worker that meets a new string uses a private id and hands the
   state back to the sequential search (`worker_impure`). The compiler does not compile an action that
-  can create a string.
+  can create a string. A private id never leaves its worker: once a worker has made one, everything it
+  evaluates goes back until it is replaced at the end of the level (`MADE_PRIVATE`, `take_impure`), even
+  an evaluation that makes no string, since a memo (of a recursive function, a lazy thunk) can hand it a
+  private id, and private ids are ordered as that worker met their strings, not as the sequential search
+  will. Nothing made with one is remembered (constant definitions, `Nums`, `Enc`), `codec::new_code`
+  marks the evaluation that writes one, the worker takes the table's id once the sequential search has
+  made the string, and private ids are numbered across threads, so that one that reached another
+  thread would be no string there rather than another one.
 - Fingerprints must not depend on ids: strings are hashed by content (`str_hash`).
 
 ## Fingerprints
@@ -806,7 +813,11 @@ handed back and the sequential loop re-expands it. (A model that reads `Trace` g
 at all: see "Trace, CounterExample and the postconditions".) Workers start when the search does, load the
 specification while the first levels run on one thread, and take the main thread's measurements of which
 units pay (`Plans::verdicts`, `adopt`). A level goes to them when it has at least 512 states, or 64
-(`EVERYSTATE_PAR_MIN`) once the search has run for 50 ms.
+(`EVERYSTATE_PAR_MIN`) once the search has run for 50 ms. What is printed must not depend on the clock,
+so what stops the workers at a level they have only because of the time (`Par::stop`: a state handed
+back the third time, a value that cannot be passed on, workers that cannot start, `Trace`) is not said:
+from then on only levels of 512 states go to them, and the line "The search continues with 1 worker
+instead of N: ..." is printed when the reason holds at one of those (`Par::give_up`).
 
 The initial states are found by the main thread and checked by the workers (`Par::init`,
 `expand_init`). An enumeration that takes the main thread more than 50 ms (at once with
@@ -1108,8 +1119,8 @@ behaviour says which behaviour that is (`Evaluator::trace_at`, `TraceAt` in `eva
 - **What it reads** is `TraceLog`: every numbered state with its parent, appended where the search
   numbers a state (`Checker::log_state`). It exists only for a model that can reach `Trace`
   (`compile::reads_trace`, `Checker::tlog`). Such a model keeps its states, is searched on values
-  (not `idmode`) and by one worker (`Par::ready` gives up, with a note): the search on ids and the
-  workers number states they never build. The search stops if a state was numbered without
+  (not `idmode`) and by one worker (`Par::ready` gives up, with a note at the first level of 512
+  states): the search on ids and the workers number states they never build. The search stops if a state was numbered without
   `log_state`, since every later `Trace` would be another state's.
 - `Trace` calls `worker_impure` and counts as a read of the state (rule 2); TLCExt is not a pure
   module, so nothing that reads it is compiled, cached or remembered by `StepMemo`.

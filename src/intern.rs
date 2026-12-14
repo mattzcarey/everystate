@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -83,19 +83,23 @@ impl Drop for InConst {
     }
 }
 
-/// Ids from here on are private to one worker thread: a string that worker made and the table does not have.
+/// Ids from here on are private to one worker thread: a string that worker made and the table does not
+/// have. They are numbered across all threads (`NEXT_PROVISIONAL`), so an id that reached another thread
+/// by mistake is found in no list there instead of standing for another string.
 pub(crate) const PROVISIONAL: u32 = 0x4000_0000;
+static NEXT_PROVISIONAL: AtomicU32 = AtomicU32::new(PROVISIONAL);
 
 #[derive(Default)]
 struct StrCache {
     map: HashMap<Rc<str>, u32>,
     items: Vec<Option<Rc<str>>>,
-    provisional: Vec<Rc<str>>,
+    /// this worker's private ids and their strings, by id
+    provisional: Vec<(u32, Rc<str>)>,
 }
 impl StrCache {
+    /// Called for a string not in `map`, or whose entry there is a private id.
     #[cold]
     fn slow_id(&mut self, s: &str) -> u32 {
-        let r: Rc<str> = Rc::from(s);
         let i = {
             let mut g = GLOBAL_STRS.lock().unwrap_or_else(|e| e.into_inner());
             let g = g.get_or_insert_with(GlobalStrs::default);
@@ -104,10 +108,18 @@ impl StrCache {
                 None if is_worker() => {
                     // A worker must not decide the position of a new string in the global order: the
                     // state being evaluated goes back to the sequential search, which interns the string
-                    // in its turn. Until then the worker computes with a private id.
+                    // in its turn. Until then the worker computes with a private id, the same one each
+                    // time, and each evaluation that meets it goes back too: its states would carry the
+                    // id to threads that do not know it (`codec::new_code`).
                     worker_impure("a string first created during the search");
-                    let i = PROVISIONAL + self.provisional.len() as u32;
-                    self.provisional.push(r.clone());
+                    MADE_PRIVATE.with(|c| c.set(true));
+                    if let Some(&i) = self.map.get(s) {
+                        return i;
+                    }
+                    let i = NEXT_PROVISIONAL.fetch_add(1, Relaxed);
+                    assert!(i < u32::MAX, "too many strings made by the workers");
+                    let r: Rc<str> = Rc::from(s);
+                    self.provisional.push((i, r.clone()));
                     self.map.insert(r, i);
                     return i;
                 }
@@ -123,6 +135,8 @@ impl StrCache {
                 }
             }
         };
+        // (a private id this worker used for the string is replaced: the table has it now)
+        let r: Rc<str> = Rc::from(s);
         self.put(i, r.clone());
         self.map.insert(r, i);
         i
@@ -137,7 +151,10 @@ impl StrCache {
     #[cold]
     fn slow_str(&mut self, i: u32) -> Rc<str> {
         if i >= PROVISIONAL {
-            return self.provisional[(i - PROVISIONAL) as usize].clone();
+            return match self.provisional.binary_search_by_key(&i, |p| p.0) {
+                Ok(k) => self.provisional[k].1.clone(),
+                Err(_) => panic!("string id {i:#x} is private to another thread"),
+            };
         }
         let r: Rc<str> = {
             let g = GLOBAL_STRS.lock().unwrap_or_else(|e| e.into_inner());
@@ -155,6 +172,12 @@ thread_local! {
     /// Set on the threads of parallel workers (see `worker_impure`).
     static WORKER: Cell<bool> = const { Cell::new(false) };
     static IMPURE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// Set once this worker has made a private string id (`StrCache::slow_id`). From then on everything
+    /// it evaluates goes back to the sequential search (`take_impure`), until it is replaced at the end
+    /// of the level: a value it remembered (the memo of a recursive function, a lazy thunk, `TLCCache`)
+    /// can hold a private id without the evaluation that uses it making a string, and private ids are
+    /// ordered as this worker met their strings, not as the sequential search will.
+    static MADE_PRIVATE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Marks the current thread as a parallel worker.
@@ -182,10 +205,17 @@ pub fn worker_impure(what: &'static str) -> bool {
     });
     true
 }
-/// The first reason recorded by `worker_impure` on this thread since the last call.
+/// Whether `worker_impure` recorded a reason on this thread since the last `take_impure`: what is being
+/// evaluated is to be thrown away, and nothing made by it is to be remembered.
+#[inline]
+pub fn impure_pending() -> bool {
+    IMPURE.with(|c| c.get().is_some()) || MADE_PRIVATE.with(|c| c.get())
+}
+/// The first reason recorded by `worker_impure` on this thread since the last call; always one on a
+/// worker that has made a private string id (`MADE_PRIVATE`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn take_impure() -> Option<&'static str> {
-    IMPURE.with(|c| c.take())
+    IMPURE.with(|c| c.take()).or_else(|| MADE_PRIVATE.with(|c| c.get()).then_some("a string first created during the search"))
 }
 /// What a builtin returns on a worker thread instead of performing an order-dependent effect.
 #[cold]
@@ -203,10 +233,10 @@ pub fn name_str(n: Name) -> Rc<str> {
 pub fn str_id(s: &str) -> StrId {
     STRS.with(|n| {
         let mut n = n.borrow_mut();
-        if let Some(&i) = n.map.get(s) {
-            return StrId(i);
+        match n.map.get(s) {
+            Some(&i) if i < PROVISIONAL => StrId(i),
+            _ => StrId(n.slow_id(s)),
         }
-        StrId(n.slow_id(s))
     })
 }
 /// 64-bit hash of the bytes of a string (FNV-1a, then a multiply-xorshift finalizer); never 0.
@@ -415,4 +445,56 @@ pub fn general<T>(r: R<T>) -> R<T> {
         }
         e
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker computes with a private id for a string the table does not have, and from then on goes
+    /// back to the sequential search with everything it evaluates, even what makes no string (a memo may
+    /// hand it the private id). Once the main thread has made the string, the worker uses the table's id:
+    /// its own would reach threads that know nothing of it (a crash), or that have a private id of that
+    /// number for another string.
+    #[test]
+    fn a_worker_gives_up_its_private_id_once_the_table_has_the_string() {
+        let worker = |s: &'static str| {
+            std::thread::spawn(move || {
+                set_worker(true);
+                let a = str_id(s);
+                let first = take_impure().is_some();
+                let b = str_id(s);
+                let again = take_impure().is_some();
+                let still = take_impure().is_some();
+                (a, first, b, again && still, str_of(a).to_string())
+            })
+            .join()
+            .unwrap()
+        };
+        let (a, first, b, again, text) = worker("intern-test-one");
+        assert!(a.0 >= PROVISIONAL && first && b == a && again && text == "intern-test-one");
+        // another worker's private ids are not this one's
+        let (c, ..) = worker("intern-test-two");
+        assert!(c.0 >= PROVISIONAL && c != a);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (back, made) = std::sync::mpsc::channel();
+        let w = std::thread::spawn(move || {
+            set_worker(true);
+            let p = str_id("intern-test-three");
+            take_impure();
+            tx.send(()).unwrap();
+            made.recv().unwrap();
+            let q = str_id("intern-test-three");
+            (p, q, take_impure(), std::panic::catch_unwind(|| str_of(c)).is_err())
+        });
+        rx.recv().unwrap();
+        let m = str_id("intern-test-three");
+        back.send(()).unwrap();
+        let (p, q, impure, foreign) = w.join().unwrap();
+        assert!(p.0 >= PROVISIONAL && m.0 < PROVISIONAL);
+        assert_eq!(q, m);
+        assert!(impure.is_some());
+        // a private id of another worker is no string here
+        assert!(foreign);
+    }
 }

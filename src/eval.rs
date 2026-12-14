@@ -1756,7 +1756,9 @@ impl Evaluator {
                 let v = self.eval(body, &None)?;
                 // (only a definition TLC takes for a constant is one, `def_constant`: reads that a delayed
                 // value will make later are not counted yet)
-                if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_constant(def) && self.kl.get() == 0 {
+                // (nor what a worker evaluates while the state goes back to the sequential search: it may hold
+                // a string id private to the worker, `intern::slow_id`)
+                if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_constant(def) && self.kl.get() == 0 && !impure_pending() {
                     *def.cache.borrow_mut() = Some(v.clone());
                 }
                 return Ok(v);
@@ -2810,9 +2812,9 @@ impl Evaluator {
                                 let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
                                 let _in_const = (top && late_waits() && crate::modules::def_level(def) == 0).then(InConst::enter);
                                 let v = self.eval_lazy(b, &c)?;
-                                if top && self.st_touch.get() == s0 && self.pr_touch.get() == p0 && self.kl.get() == 0 && crate::modules::def_constant(def) {
+                                if top && self.st_touch.get() == s0 && self.pr_touch.get() == p0 && self.kl.get() == 0 && crate::modules::def_constant(def) && !impure_pending() {
                                     // a constant: evaluate it completely once (TLC precomputes constant definitions),
-                                    // unless that fails
+                                    // unless that fails (not on a worker that has to go back: `impure_pending`)
                                     let mut w = v.clone();
                                     if let Value::LazyFcn(lf) = &v {
                                         match lf.force(self) {

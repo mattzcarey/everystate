@@ -109,8 +109,10 @@ fn put_str(out: &mut Vec<u8>, s: StrId) {
 }
 #[cold]
 fn new_code(id: u32) -> u32 {
-    // (a string only this worker has, with an id of its own: it is its own code, above all the others)
+    // (a string only this worker has, with an id of its own: it is its own code, above all the others.
+    // What it is written for must not leave the worker: the evaluation goes back to the sequential search.)
     if id >= PROVISIONAL {
+        crate::intern::worker_impure("a string first created during the search");
         return id;
     }
     let code = {

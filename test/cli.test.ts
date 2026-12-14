@@ -883,6 +883,75 @@ test('a specification that reads Trace is searched by one worker', async () => {
   four.done();
 });
 
+// A worker that makes a string the table does not have computes with an id of its own and hands the state
+// back; the sequential search then makes the string. The worker has to use the table's id from then on:
+// its own went into the values shared by number between the workers, and another worker that read it
+// crashed (index out of bounds), in about a third of the runs. (Not with -dump: that search is on values.)
+test('the workers use the id of the table for a string they made before the sequential search', async () => {
+  const body = "VARIABLES x, s\nInit == x = 0 /\\ s = {}\nNext == x < 12 /\\ \\E k \\in 1..3 : x' = x + k /\\ s' = s \\cup {ToString(x * 31 % 17) \\o \"z\"}";
+  const cfg = 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n';
+  const counts = (out: string) => /\d+ states generated, \d+ distinct states found, \d+ states left on queue\./.exec(out)?.[0];
+  const one = await p60(body, cfg);
+  assert.equal(one.status, 0, one.out);
+  for (let i = 0; i < 20; i++) {
+    const four = await p60(body, cfg, ['-workers', '4'], { EVERYSTATE_PAR_MIN: '1', EVERYSTATE_PAR_CHUNK: String(1 + i % 3) });
+    assert.equal(four.status, 0, four.out);
+    assert.equal(counts(four.out), counts(one.out));
+    four.done();
+  }
+  one.done();
+});
+
+// A worker that has made a string of its own goes back to the sequential search with everything else it
+// evaluates in the level, even what makes no string: the memo of a recursive function hands it its private
+// ids, which are in the order it met their strings, not in the sequential one. Here a worker that takes the
+// last chunks first (G's states, then H's) made "ggg" before "hhh"; the sequential search makes "hhh" first,
+// so CHOOSE picks it and no state has y = 1. With the memo the worker picked "ggg": 10 states too many.
+test('a worker that made a string of its own hands back what it evaluates after', async () => {
+  const body = [
+    'VARIABLES x, y',
+    'G[n \\in Nat] == IF n = 0 THEN "g" ELSE G[n-1] \\o "g"',
+    'H[n \\in Nat] == IF n = 0 THEN "h" ELSE H[n-1] \\o "h"',
+    'Slow(v) == \\A i \\in 1..3000 : i # v + 100000',
+    'Init == x \\in 0..3999 /\\ y = 0',
+    "Next == /\\ x' = x",
+    "        /\\ \\/ y = 0 /\\ y' = 7",
+    "           \\/ y = 1 /\\ y' = 8",
+    "           \\/ y = 7 /\\ y' = CASE x >= 3990 -> IF G[2] # \"x\" THEN 3 ELSE 0",
+    '                              []   x >= 3980 -> IF H[2] # "x" THEN 4 ELSE 0',
+    '                              []   x >= 3970 -> IF (CHOOSE e \\in {H[2], G[2]} : TRUE) = G[2] THEN 1 ELSE 2',
+    '                              []   OTHER     -> IF Slow(x) THEN 5 ELSE 0',
+  ].join('\n');
+  const cfg = 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n';
+  const one = await p60(body, cfg);
+  assert.equal(one.status, 0, one.out);
+  assert.ok(one.out.includes('12000 states generated, 12000 distinct states found'), one.out);
+  for (let i = 0; i < 4; i++) {
+    const four = await p60(body, cfg, ['-workers', '4'], { EVERYSTATE_PAR_CHUNK: '10' });
+    assert.equal(four.status, 0, four.out);
+    assert.ok(four.out.includes('12000 states generated, 12000 distinct states found'), four.out);
+    four.done();
+  }
+  one.done();
+});
+
+// Levels of fewer than 512 states go to the workers only once the search has run for 50 ms. What stops
+// them there is not said, so that the output does not depend on the clock: the note comes with the first
+// level of 512 states, here with Trace as the reason, and never in a run that has no such level, however
+// long it takes (200 levels of 100 states).
+test('the note that the search continues with one worker does not depend on the time', async () => {
+  const body = (w: number) => `VARIABLES x, y\nInit == x = 0 /\\ y \\in 0..${w - 1}\nNext == x < 200 /\\ x' = x + 1 /\\ y' = (y + x) % ${w}\nInv == Len(Trace) = x + 1`;
+  const cfg = 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n';
+  const note = 'The search continues with 1 worker instead of 4: the specification reads Trace.\n';
+  const narrow = await p60(body(100), cfg, ['-workers', '4']);
+  const wide = await p60(body(600), cfg, ['-workers', '4']);
+  assert.deepEqual([narrow.status, wide.status], [0, 0], narrow.out + wide.out);
+  assert.ok(narrow.out.includes('20100 distinct states found') && !narrow.out.includes(note), narrow.out);
+  assert.ok(wide.out.includes(note), wide.out);
+  narrow.done();
+  wide.done();
+});
+
 // Issue 49: SUBSET of more than 20 elements and a kSubset too large to enumerate are walked, not built. The
 // order is TLC's: subsets by size, those of one size by position in the base (for strings, the order TLC met
 // them in), the first bound variable fastest. What is expected here is what TLC 2026.11.06 prints for this

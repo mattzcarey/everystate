@@ -367,7 +367,10 @@ impl Nums {
             return None;
         }
         let x = dict.number(out);
-        self.note(x, id);
+        // (not remembered for a value with a string private to this worker: see `codec::new_code`)
+        if !impure_pending() {
+            self.note(x, id);
+        }
         Some(x)
     }
 }
@@ -1526,8 +1529,11 @@ impl Enc {
         if !ser_var(&crate::hashcons::value(x), out, tmp) {
             return false;
         }
-        let bytes = out[mark..].to_vec();
-        self.note(x, &bytes);
+        // (not remembered for a value with a string private to this worker: see `codec::new_code`)
+        if !impure_pending() {
+            let bytes = out[mark..].to_vec();
+            self.note(x, &bytes);
+        }
         true
     }
 }
@@ -1851,8 +1857,13 @@ pub struct Par {
     dict: Arc<Dict>,
     t0: f64,
     off: bool,
-    /// how often a level went back to the sequential search because of an order-dependent operator
-    strikes: u32,
+    /// the workers have the level being searched only because the search has run for 50 ms (`ready`),
+    /// and whether something stopped them at such a level (`stop`)
+    timed: bool,
+    timed_off: bool,
+    /// how often a level went back to the sequential search because of an order-dependent operator: one
+    /// that goes to the workers whatever the time, and one they had because of it (`timed`)
+    strikes: [u32; 2],
     /// for EVERYSTATE_PAR_DEBUG: levels and states searched by the workers, and why they stopped
     stats: (u64, u64, Option<String>),
     /// milliseconds: before the first parallel level, in the workers, in the merge
@@ -1922,7 +1933,7 @@ pub fn prepare(ck: &mut Checker) {
             // (the workers load the specification while the first levels are searched sequentially)
             let busy: Vec<Arc<Busy>> = (0..cfg.workers).map(|_| Arc::default()).collect();
             let starting = Engine::spawn(&cfg, flags_of(ck), &busy).ok();
-            ck.par = Some(Box::new(Par { cfg, engine: None, starting, store: vec![], next: None, de: RefCell::new(De::default()), rows: RowMemo::default(), dict: Arc::new(Dict::new()), t0, off: false, strikes: 0, stats: (0, 0, None), times: (0.0, 0.0, 0.0), busy }));
+            ck.par = Some(Box::new(Par { cfg, engine: None, starting, store: vec![], next: None, de: RefCell::new(De::default()), rows: RowMemo::default(), dict: Arc::new(Dict::new()), t0, off: false, timed: false, timed_off: false, strikes: [0, 0], stats: (0, 0, None), times: (0.0, 0.0, 0.0), busy }));
             ck.level_end = ck.head;
         }
     }
@@ -1984,7 +1995,7 @@ pub fn finish(ck: &mut Checker) {
             let main = cpu(std::path::Path::new("/proc/thread-self/schedstat"));
             let all: f64 = std::fs::read_dir("/proc/self/task").map(|d| d.flatten().map(|e| cpu(&e.path().join("schedstat"))).sum()).unwrap_or(0.0);
             eprintln!("par cpu: {:.0} ms main thread, {:.0} ms other threads", main, all - main);
-            eprintln!("par: {} levels, {} of {} states expanded by workers, {} handed back{}", par.stats.0, par.stats.1, ck.head, par.strikes, par.stats.2.as_ref().map_or(String::new(), |w| format!("; stopped: {}", w)));
+            eprintln!("par: {} levels, {} of {} states expanded by workers, {} handed back{}", par.stats.0, par.stats.1, ck.head, par.strikes[0] + par.strikes[1], par.stats.2.as_ref().map_or(String::new(), |w| format!("; stopped: {}", w)));
             eprintln!("par times: {:.0} ms before, {:.0} ms workers, {:.0} ms merge, {:.0} ms total", par.times.0, par.times.1, par.times.2, ck.ev.host.borrow().now_ms() - par.t0);
             if par.stats.0 > 0 {
                 for b in &par.busy {
@@ -2199,15 +2210,33 @@ impl Par {
         events.note(&format!("The search continues with 1 worker instead of {}: {}.", self.cfg.workers, why));
     }
 
+    /// The workers cannot go on, because of `why`: `give_up`, unless they have this level only because the
+    /// search has run for 50 ms (`timed`). Then nothing is said, since what is printed must not depend on
+    /// the clock: from here on only the levels that go to the workers whatever the time do (at least
+    /// `BIG_LEVEL` states, or `EVERYSTATE_PAR_MIN`), and if the reason holds there it is given there.
+    fn stop(&mut self, ck: &mut Checker, events: &mut dyn Events, why: &str) {
+        if !self.timed {
+            return self.give_up(ck, events, why);
+        }
+        self.timed_off = true;
+        self.stats.2 = Some(format!("{} (said at a level of {} states or more, if one comes)", why, BIG_LEVEL));
+        self.engine = None;
+        self.starting = None;
+        self.next = None;
+        self.materialize(ck, ck.head);
+    }
+
     /// A worker met a state that only the sequential search may expand (an operator whose effect depends
     /// on the order of exploration, a value that cannot be passed on). The sequential search finishes
     /// this level from that state on, which keeps every such effect in its sequential order; the next
     /// level goes to the workers again. They are replaced, because the abandoned evaluation may have left
-    /// something behind in their evaluators. The third time is the last.
+    /// something behind in their evaluators. The third time is the last (counted apart for the levels the
+    /// workers have because of the clock, see `stop`).
     fn strike(&mut self, ck: &mut Checker, events: &mut dyn Events, why: &str) {
-        self.strikes += 1;
-        if self.strikes >= 3 {
-            return self.give_up(ck, events, why);
+        let k = &mut self.strikes[self.timed as usize];
+        *k += 1;
+        if *k >= 3 {
+            return self.stop(ck, events, why);
         }
         self.engine = None;
         self.next = None;
@@ -2216,16 +2245,18 @@ impl Par {
 
     /// Whether `n` states are worth handing to the workers; starts them when they are. (Starting them
     /// takes a few milliseconds; a level of `BIG_LEVEL` states takes longer than that on one thread.)
+    /// A smaller level goes to them once the search has run for 50 ms (`timed`).
     fn ready(&mut self, ck: &mut Checker, events: &mut dyn Events, n: usize) -> bool {
         if !self.off && crate::eval::WORKERS.load(Ordering::Relaxed) < 2 {
             self.give_up(ck, events, "the specification reads TLCGet(\"config\")");
         }
-        if self.off || n < self.cfg.min_frontier || !(self.cfg.eager || n >= BIG_LEVEL || ck.ev.host.borrow().now_ms() - self.t0 >= 50.0) {
+        self.timed = !(self.cfg.eager || n >= BIG_LEVEL);
+        if self.off || n < self.cfg.min_frontier || (self.timed && (self.timed_off || ck.ev.host.borrow().now_ms() - self.t0 < 50.0)) {
             return false;
         }
         if ck.reads_trace() {
             // (its value is the order of the search, and it may be asked for in any state)
-            self.give_up(ck, events, "the specification reads Trace");
+            self.stop(ck, events, "the specification reads Trace");
             return false;
         }
         if self.engine.is_none() {
@@ -2241,7 +2272,7 @@ impl Par {
             match started {
                 Ok(e) => self.engine = Some(e),
                 Err(why) => {
-                    self.give_up(ck, events, &why);
+                    self.stop(ck, events, &why);
                     return false;
                 }
             }
@@ -2262,7 +2293,7 @@ impl Par {
         let mut f = Batch::new(0);
         for s in cands {
             if !ser_state(s, nvars, &mut f.bytes) {
-                self.give_up(ck, events, UNSENDABLE);
+                self.stop(ck, events, UNSENDABLE);
                 return 0;
             }
             f.offs.push(f.bytes.len());
@@ -2283,7 +2314,9 @@ impl Par {
     }
 
     fn init_enum(&mut self, ck: &mut Checker, events: &mut dyn Events) -> bool {
-        if !self.ready(ck, events, usize::MAX) {
+        // (unless the workers start at once, the enumeration comes to them because it took 50 ms: as a
+        // level that is not large)
+        if !self.ready(ck, events, if self.cfg.eager { usize::MAX } else { self.cfg.min_frontier }) {
             return false;
         }
         let t1 = ck.ev.host.borrow().now_ms();
@@ -2491,7 +2524,7 @@ impl Par {
                 let mut f = Batch::new(a);
                 for i in a..b {
                     if !ser_state(&ck.state_at(i), nvars, &mut f.bytes) {
-                        self.give_up(ck, events, UNSENDABLE);
+                        self.stop(ck, events, UNSENDABLE);
                         return false;
                     }
                     f.offs.push(f.bytes.len());
