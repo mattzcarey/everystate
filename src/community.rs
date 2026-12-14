@@ -1621,6 +1621,136 @@ fn cbor_bytes(ev: &Evaluator, v: &Value) -> R<Vec<u8>> {
     }
 }
 
+thread_local! {
+    /// The TLA+ definitions the overrides replace (`apply_overrides`), for `or_definition`.
+    static DEFS: std::cell::RefCell<std::collections::HashMap<(&'static str, &'static str), &'static crate::modules::Def>> = Default::default();
+}
+/// The operators whose overrides are `or_definition`s.
+const FROM_DEFINITION: [(&str, &str); 5] = [
+    ("VectorClocks", "IsCausalOrder"),
+    ("Bitwise", "^^"),
+    ("SequencesExt", "SubSeqs"),
+    ("SequencesExt", "IndexFirstSubSeq"),
+    ("SequencesExt", "ReplaceSubSeqAt"),
+];
+pub fn keep_definition(module: &'static str, op: &'static str, d: &'static crate::modules::Def) {
+    if FROM_DEFINITION.contains(&(module, op)) {
+        DEFS.with(|m| m.borrow_mut().insert((module, op), d));
+    }
+}
+/// Whether `d` is one of the operators `or_definition` computes: its application is a call of a
+/// definition in TLC, which counts towards the depth at which the evaluator stops a recursion.
+pub fn from_definition(d: &crate::modules::Def) -> bool {
+    DEFS.with(|m| m.borrow().values().any(|x| std::ptr::eq(*x, d)))
+}
+
+/// An operator that TLC evaluates from its TLA+ definition, computed natively where `f` can: `f`
+/// answers `None` for an input it does not handle, and every such input, and every one on which
+/// something fails (an argument, an operator argument, a comparison), is given to the definition
+/// itself, which then evaluates it from the start. So the value, the error and the expressions
+/// TLC lists for it are those of the definition. An argument with an effect (Print) may be
+/// evaluated again then, and `f` leaves an operator argument with one to the definition, which may
+/// apply it more often than `f` would. The arguments are thunks (`lazy`), forced by `f` in any
+/// order. `f` runs one call deeper, as the definition's body does, and near the depth at which the
+/// evaluator stops a recursion the definition is evaluated instead.
+fn or_definition(ev: &Evaluator, module: &'static str, op: &'static str, a: &[Value], f: impl FnOnce(&Evaluator, &[Value]) -> R<Option<Value>>) -> R<Value> {
+    let depth = ev.call_depth.get();
+    if depth < 6000 - 16 {
+        let mark = ev.trace_stack.borrow().len();
+        ev.call_depth.set(depth + 1);
+        let r = f(ev, a);
+        ev.call_depth.set(depth);
+        if let Ok(Some(v)) = r {
+            return Ok(v);
+        }
+        ev.trace_stack.borrow_mut().truncate(mark);
+    }
+    let d = DEFS.with(|m| m.borrow().get(&(module, op)).copied()).expect("definition of an override");
+    ev.apply_body(d, a)
+}
+
+/// The elements of a sequence as one kind of value TLC compares without failing: integers, or
+/// strings (`kind` 1 or 2; 0 while there is none). Two sequences of one kind compare, and so do
+/// sets of them.
+fn simple_kind(s: &[Value], kind: &mut u8) -> bool {
+    for x in s {
+        let k = match x {
+            Value::Int(_) => 1,
+            Value::Str(_) => 2,
+            _ => return false,
+        };
+        if *kind != 0 && *kind != k {
+            return false;
+        }
+        *kind = k;
+    }
+    true
+}
+
+/// The characters of a string whose length (Len, UTF-16 units) is its number of characters (SubSeq),
+/// as for every string without characters outside the Basic Multilingual Plane.
+fn bmp_chars(s: StrId) -> Option<Vec<char>> {
+    let c: Vec<char> = str_of(s).chars().collect();
+    c.iter().all(|x| (*x as u32) < 0x10000).then_some(c)
+}
+
+/// A sequence or a string, cut and pasted as Sequences' SubSeq and \o do.
+enum Seqish {
+    T(Rc<TupleV>),
+    S(Vec<char>),
+}
+impl Seqish {
+    fn of(v: &Value) -> Option<Seqish> {
+        match v {
+            Value::Tuple(t) => Some(Seqish::T(t.clone())),
+            Value::Str(s) => bmp_chars(*s).map(Seqish::S),
+            _ => None,
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Seqish::T(t) => t.len(),
+            Seqish::S(c) => c.len(),
+        }
+    }
+    /// Positions lo..hi (from 0), as SubSeq(s, lo + 1, hi) gives them.
+    fn sub(&self, lo: usize, hi: usize) -> Value {
+        match self {
+            Seqish::T(t) => tuple_of(if lo < hi { t[lo..hi].to_vec() } else { vec![] }),
+            Seqish::S(c) => mk_str(&if lo < hi { c[lo..hi].iter().collect::<String>() } else { String::new() }),
+        }
+    }
+}
+
+/// The vector clock of IsCausalOrder: a function from nodes (all integers or all strings: kind 1 or
+/// 2, 0 for none) to integers, as its kind and (key, value) sorted by key.
+type Clock = (u8, Vec<(i64, i64)>);
+fn vector_clock(v: &Value) -> Option<Clock> {
+    if !is_fcn(v) {
+        return None;
+    }
+    let (dom, vals) = (domain_elems(v).ok()?, fcn_values(v).ok()?);
+    let mut kind = 0u8;
+    let mut out = Vec::with_capacity(vals.len());
+    for (d, x) in dom.iter().zip(vals.iter()) {
+        let (k, key) = match d {
+            Value::Int(i) => (1, *i),
+            Value::Str(s) => (2, s.0 as i64),
+            _ => return None,
+        };
+        if kind != 0 && kind != k {
+            return None;
+        }
+        kind = k;
+        match x {
+            Value::Int(n) => out.push((key, *n)),
+            _ => return None,
+        }
+    }
+    out.sort_unstable();
+    Some((kind, out))
+}
+
 pub fn overrides() -> Vec<Ov> {
     let mut v: Vec<Ov> = vec![];
     // FoldBag(op, base, bag): op(accumulator, element), once per copy, elements in normalized domain order.
@@ -2261,6 +2391,160 @@ pub fn overrides() -> Vec<Ov> {
             c.push(java_format_in("public static tlc2.value.impl.Value tlc2.overrides.IOUtils.ioEnvExecTemplate(tlc2.value.impl.Value,tlc2.value.impl.Value,tlc2.value.impl.Value) throws java.io.IOException,java.lang.InterruptedException", x, &params)?);
         }
         run_process(ev, "IOEnvExecTemplate", &c, Some(&env))
+    }));
+    // The operators below are TLA+ definitions in TLC (no Java override), computed natively where
+    // their inputs are ones `or_definition` describes.
+    //
+    // IsCausalOrder(log, clock(_)): for the clocks vj of an earlier entry and vi of a later one, filled
+    // with 0 to the union D of their domains, happenedBefore(vj, vi) \/ concurrent(vj, vi), which is
+    // \E d \in D : vj[d] < vi[d] (if no vj[d] < vi[d], happenedBefore fails, and concurrent needs one).
+    // The clock of an entry is asked for once, when the definition first asks for it: log[i]'s before
+    // log[j]'s for the pair (i, j), in the definition's order of pairs.
+    v.push(("VectorClocks", "IsCausalOrder", 0b10, true, |ev, a| {
+        or_definition(ev, "VectorClocks", "IsCausalOrder", a, |ev, a| {
+            let Value::Tuple(log) = ev.unthunk(&a[0])? else { return Ok(None) };
+            // (an operator with an effect is left to the definition, which applies it more often)
+            if log.len() > 1 && !crate::compile::op_same_again(&a[1]) {
+                return Ok(None);
+            }
+            let mut clocks: Vec<Option<Clock>> = vec![None; log.len()];
+            for i in 1..log.len() {
+                for j in 0..i {
+                    for k in [i, j] {
+                        if clocks[k].is_none() {
+                            // (clock(log[k]) is a call in the definition, one deeper than its body;
+                            // `apply_op` does not count one)
+                            let d = ev.call_depth.get();
+                            ev.call_depth.set(d + 1);
+                            let c = ev.apply_op(&a[1], std::slice::from_ref(&log[k]));
+                            ev.call_depth.set(d);
+                            match vector_clock(&c?) {
+                                Some(c) => clocks[k] = Some(c),
+                                None => return Ok(None),
+                            }
+                        }
+                    }
+                    let ((ki, vi), (kj, vj)) = (clocks[i].as_ref().unwrap(), clocks[j].as_ref().unwrap());
+                    // (nodes of two kinds in D: the definition's error)
+                    if *ki != 0 && *kj != 0 && ki != kj {
+                        return Ok(None);
+                    }
+                    // merge the two sorted clocks; a node missing from one is 0 there
+                    let (mut p, mut q, mut less) = (0, 0, false);
+                    while !less && (p < vi.len() || q < vj.len()) {
+                        let (x, y) = if q == vj.len() || p < vi.len() && vi[p].0 < vj[q].0 {
+                            p += 1;
+                            (vi[p - 1].1, 0)
+                        } else if p == vi.len() || vj[q].0 < vi[p].0 {
+                            q += 1;
+                            (0, vj[q - 1].1)
+                        } else {
+                            p += 1;
+                            q += 1;
+                            (vi[p - 1].1, vj[q - 1].1)
+                        };
+                        less = y < x;
+                    }
+                    if !less {
+                        return Ok(Some(Value::Bool(false)));
+                    }
+                }
+            }
+            Ok(Some(Value::Bool(true)))
+        })
+    }));
+    // x ^^ y == IF x >= y THEN Xor(x, y, 0, x) ELSE Xor(y, x, 0, y), and Xor is the native override.
+    v.push(("Bitwise", "^^", 0, true, |ev, a| {
+        or_definition(ev, "Bitwise", "^^", a, |ev, a| match (ev.unthunk(&a[0])?, ev.unthunk(&a[1])?) {
+            (Value::Int(x), Value::Int(y)) => Ok(Some(Value::Int(x ^ y))),
+            _ => Ok(None),
+        })
+    }));
+    // SubSeqs(s) == { SubSeq(s, i+1, j) : i, j \in 0..Len(s) }
+    v.push(("SequencesExt", "SubSeqs", 0, true, |ev, a| {
+        or_definition(ev, "SequencesExt", "SubSeqs", a, |ev, a| {
+            let s = ev.unthunk(&a[0])?;
+            if let Value::Tuple(t) = &s {
+                if !simple_kind(t, &mut 0) {
+                    return Ok(None);
+                }
+            }
+            let Some(s) = Seqish::of(&s) else { return Ok(None) };
+            // (TLC varies i fastest: the strings are made in its order)
+            let n = s.len();
+            let mut out = Vec::with_capacity((n + 1) * (n + 1));
+            for j in 0..=n {
+                for i in 0..=n {
+                    out.push(s.sub(i, j));
+                }
+            }
+            Ok(Some(set_as_made(out)))
+        })
+    }));
+    // IndexFirstSubSeq(s, t): the position in t of the first occurrence of s (the CHOOSE picks the
+    // shortest prefix of t that has s in it). Without one the CHOOSE fails, in the definition. (Of
+    // strings, the definition makes every substring of the prefixes it tries, which have their
+    // place in TLC's order of strings: it is left to the definition.)
+    v.push(("SequencesExt", "IndexFirstSubSeq", 0, true, |ev, a| {
+        or_definition(ev, "SequencesExt", "IndexFirstSubSeq", a, |ev, a| {
+            let (t, s) = (ev.unthunk(&a[1])?, ev.unthunk(&a[0])?);
+            let found = match (&s, &t) {
+                (Value::Tuple(x), Value::Tuple(y)) => {
+                    let mut kind = 0;
+                    if !simple_kind(x, &mut kind) || !simple_kind(y, &mut kind) {
+                        return Ok(None);
+                    }
+                    // (of one kind, integers or strings, which compare without failing)
+                    let eq = |p: &Value, q: &Value| matches!(val_eq(p, q), Ok(true));
+                    (x.len() <= y.len()).then(|| (0..=y.len() - x.len()).find(|&st| x.iter().zip(&y[st..]).all(|(p, q)| eq(p, q)))).flatten()
+                }
+                _ => return Ok(None),
+            };
+            Ok(found.map(|st| Value::Int(st as i64 + 1)))
+        })
+    }));
+    // ReplaceSubSeqAt(i, r, s, t) ==
+    //   LET prefix == SubSeq(t, 1, i - 1)  suffix == SubSeq(t, i + Len(s), Len(t))  IN prefix \o r \o suffix
+    // in the definition's order: t and i, the prefix, r, prefix \o r, s, the suffix, the whole (a
+    // string made is new to TLC's order of strings, `intern`, when it is made).
+    v.push(("SequencesExt", "ReplaceSubSeqAt", 0, true, |ev, a| {
+        or_definition(ev, "SequencesExt", "ReplaceSubSeqAt", a, |ev, a| {
+            let in_int = |x: i64| (-2147483648..=2147483647).contains(&x);
+            let t = ev.unthunk(&a[3])?;
+            let Some(ts) = Seqish::of(&t) else { return Ok(None) };
+            let Value::Int(i) = ev.unthunk(&a[0])? else { return Ok(None) };
+            let lt = ts.len() as i64;
+            // (a bound outside the sequence, or out of TLC's integers, is the definition's error)
+            let end = i - 1;
+            if !in_int(end) || end >= 1 && end > lt {
+                return Ok(None);
+            }
+            let prefix = ts.sub(0, end.max(0) as usize);
+            let pr = match (&prefix, &ev.unthunk(&a[1])?) {
+                (Value::Tuple(p), Value::Tuple(r)) => tuple_of(p.iter().chain(r.iter()).cloned().collect()),
+                (Value::Str(p), Value::Str(r)) => mk_str(&format!("{}{}", str_of(*p), str_of(*r))),
+                _ => return Ok(None),
+            };
+            let s = ev.unthunk(&a[2])?;
+            let ls = match &s {
+                Value::Tuple(x) => x.len(),
+                Value::Str(x) => match bmp_chars(*x) {
+                    Some(c) => c.len(),
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            };
+            let from = i + ls as i64;
+            if !in_int(from) || from <= lt && from < 1 {
+                return Ok(None);
+            }
+            let suffix = if from > lt { ts.sub(0, 0) } else { ts.sub(from as usize - 1, lt as usize) };
+            Ok(Some(match (pr, suffix) {
+                (Value::Tuple(p), Value::Tuple(q)) => tuple_of(p.iter().chain(q.iter()).cloned().collect()),
+                (Value::Str(p), Value::Str(q)) => mk_str(&format!("{}{}", str_of(p), str_of(q))),
+                _ => return Ok(None),
+            }))
+        })
     }));
     let _ = Ordering::Equal;
     v

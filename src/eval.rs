@@ -1671,9 +1671,30 @@ impl Evaluator {
         }
     }
 
+    /// The body of operator `def` (of a module, outside any instance) with its parameters bound to
+    /// `args` as they are (values, thunks of the arguments, operators), as `apply_def` evaluates it.
+    /// A native override gives an input it does not handle to the definition through this.
+    pub(crate) fn apply_body(&self, def: &'static Def, args: &[Value]) -> R<Value> {
+        let mut c: C = None;
+        for (p, a) in def.params.iter().zip(args) {
+            c = cons(p.name, a.clone(), &c);
+        }
+        let cd = self.call_depth.get() + 1;
+        self.call_depth.set(cd);
+        let r = check_stack().and_then(|_| self.eval(def.body.get().unwrap(), &c));
+        self.call_depth.set(cd - 1);
+        r
+    }
+
     fn apply_def(&self, def: &'static Def, n: N, args: &'static [Node], ctx: &C) -> R<Value> {
         let def = def.resolved();
         if let Some(bi) = def.builtin.get() {
+            // (an operator computed natively where TLC evaluates its definition is a call, as in
+            // the definition's path below: `community::or_definition`)
+            if bi.lazy && self.call_depth.get() >= 6000 && crate::community::from_definition(def) {
+                let msg = format!("Evaluation of {} exceeded the maximum recursion depth; the definition is probably non-terminating.", def.name);
+                return Err(Box::new(Fail::Tla(TlaError { msg, loc: Some(n.loc), module: n.module_str(), kind: "deep", in_fcn: false })));
+            }
             let na = args.len();
             if bi.arith != 0 && na == 2 {
                 // integer arithmetic and comparison without the argument buffer and the indirect call

@@ -100,7 +100,7 @@ the string table and the settings as well as for the memory.
 | `src/stepcache.rs` | The step cache: its set-associative table of templates and leaves keyed on value ids, the entry format (successors as ids, or as changes with their words), and the memos of changes applied (`Applied`, `Words`, `Located`). |
 | `src/stepmemo.rs` | Action properties, invariants and state constraints in a search on ids: which variables a predicate reads (`Reads`), the conjuncts of an invariant, and the memo of the value combinations a predicate was found to hold for (`StepMemo`). See "The flat path". |
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
-| `src/community.rs` | The remaining CommunityModules operators (Json, CSV, IOUtils, CBOR, SVG, GraphViz, graphs, ...), in Rust, with TLC's FP64 fingerprint of a value for `DotDiGraph` (`Fp64`; the polynomial is that of `-fp`, `FP_INDEX`). Host access goes through `ev.host`. |
+| `src/community.rs` | The remaining CommunityModules operators (Json, CSV, IOUtils, CBOR, SVG, GraphViz, graphs, ...), and some that TLC evaluates from their TLA+ definitions (`or_definition`), in Rust, with TLC's FP64 fingerprint of a value for `DotDiGraph` (`Fp64`; the polynomial is that of `-fp`, `FP_INDEX`). Host access goes through `ev.host`. |
 | `src/checker.rs` | `Checker`: fingerprint set, initial states, the sequential search loop (on rows of ids in the flat case: `IdStore`, `successors_ids`), invariants, constraints, symmetry, traces, the recorded state graph (`Steps`). |
 | `src/codec.rs` | States and values as bytes (`ser_var`, `ser_state`, `De`): how states cross threads and how the state store keeps them. A string is written as a code, its number among the strings written so far in the process (`put_str`): its id is a place among all the tokens TLC interns and would take two or three bytes. |
 | `src/store.rs` | The state store: the provider interface (`StateStore`), the search's side of it (`Stored`: records, chunks), and the SQL providers (`sql`: the schema, the statements, the SQLite file of `-store sqlite:FILE`). See "The state store". |
@@ -1666,6 +1666,19 @@ A module TLC implements in Java (or that should be fast) is implemented in Rust:
   and gets a native override: add a tuple `(module, operator, operator-argument mask, lazy, function)` to
   `overrides()` in `stdlib.rs` (hot operators) or `community.rs`. `apply_overrides` replaces the
   definition when the module is loaded. Without an override the TLA+ definition is evaluated.
+- **An operator TLC evaluates from its TLA+ definition** (no Java override in TLC) can be computed natively
+  only where the result is certainly the definition's: its override is `lazy` and wraps the work in
+  `community::or_definition`, answering `None` for any input it does not handle. Every such input, and
+  every one on which something fails (an argument, an operator argument, a comparison), is given to the
+  definition itself (`Evaluator::apply_body`, the trace of nested expressions cut back), so values,
+  errors and their texts stay the definition's. The override forces its arguments in the order the
+  definition does, makes the strings the definition makes in the same order (they take their place in
+  TLC's order of strings when made), calls an operator argument only if `compile::op_same_again` says it
+  has no effect, and leaves to the definition any input whose comparisons TLC might reject (elements or
+  nodes of two kinds). Its application and its calls of an operator argument count towards the depth at
+  which the evaluator stops a recursion as the definition's calls do (`apply_def`, `from_definition`). `VectorClocks!IsCausalOrder`, `Bitwise!^^` and `SequencesExt!SubSeqs`,
+  `IndexFirstSubSeq` and `ReplaceSubSeqAt` are done this way; `test/community/NativeDefsFixture.tla`
+  compares them with copies of their definitions.
 - **A new bundled module**: put `Name.tla` in `lib/` and run `node scripts/export-lib.mjs` (no argument)
   to regenerate `src/bundled.rs`.
 

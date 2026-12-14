@@ -1124,40 +1124,47 @@ pub(crate) fn same_again(n: N) -> bool {
 /// `same_again` of `n` where `ctx` gives its local names their meaning: the definitions of a LET
 /// around it and the arguments of the operators it is inside of are looked at too.
 pub(crate) fn same_again_in(n: N, ctx: &C) -> bool {
-    fn value(v: &Value, seen: &mut HashSet<usize>, met: &mut HashSet<usize>) -> bool {
-        match v {
-            Value::Thunk(lz) => met.insert(Rc::as_ptr(lz) as usize) && (impure(lz.e, seen) || context(&lz.ctx, seen, met)),
-            Value::Closure(c) => met.insert(Rc::as_ptr(c) as usize) && (impure(c.body, seen) || context(&c.ctx, seen, met)),
-            Value::DefRef(d) => impure_def(d.def, seen) || context(&d.base, seen, met),
-            Value::LazyFcn(f) => met.insert(Rc::as_ptr(f) as usize) && (impure(f.node, seen) || context(&f.ctx, seen, met)),
-            _ => false,
-        }
-    }
-    fn context(ctx: &C, seen: &mut HashSet<usize>, met: &mut HashSet<usize>) -> bool {
-        let mut c = ctx.as_ref();
-        while let Some(x) = c {
-            if !met.insert(Rc::as_ptr(x) as usize) {
-                return false;
-            }
-            let hit = match &x.val {
-                Bind::Val(v) => value(v, seen, met),
-                Bind::LetLazy { body, .. } => impure(body, seen),
-                Bind::LetOp(d) => impure(&d.body, seen),
-                // (as a LET with an instance inside the expression)
-                Bind::LetInst(_) => true,
-            };
-            if hit || context(&x.base, seen, met) {
-                return true;
-            }
-            c = x.next.as_ref();
-        }
-        false
-    }
     AGAIN.with(|a| a.set(true));
     let (mut seen, mut met) = (HashSet::new(), HashSet::new());
-    let r = !(impure(n, &mut seen) || context(ctx, &mut seen, &mut met));
+    let r = !(impure(n, &mut seen) || impure_context(ctx, &mut seen, &mut met));
     AGAIN.with(|a| a.set(false));
     r
+}
+/// `same_again` of applying the operator `v` (an operator argument: a LAMBDA, a definition) to values.
+pub(crate) fn op_same_again(v: &Value) -> bool {
+    AGAIN.with(|a| a.set(true));
+    let r = !impure_value(v, &mut HashSet::new(), &mut HashSet::new());
+    AGAIN.with(|a| a.set(false));
+    r
+}
+fn impure_value(v: &Value, seen: &mut HashSet<usize>, met: &mut HashSet<usize>) -> bool {
+    match v {
+        Value::Thunk(lz) => met.insert(Rc::as_ptr(lz) as usize) && (impure(lz.e, seen) || impure_context(&lz.ctx, seen, met)),
+        Value::Closure(c) => met.insert(Rc::as_ptr(c) as usize) && (impure(c.body, seen) || impure_context(&c.ctx, seen, met)),
+        Value::DefRef(d) => impure_def(d.def, seen) || impure_context(&d.base, seen, met),
+        Value::LazyFcn(f) => met.insert(Rc::as_ptr(f) as usize) && (impure(f.node, seen) || impure_context(&f.ctx, seen, met)),
+        _ => false,
+    }
+}
+fn impure_context(ctx: &C, seen: &mut HashSet<usize>, met: &mut HashSet<usize>) -> bool {
+    let mut c = ctx.as_ref();
+    while let Some(x) = c {
+        if !met.insert(Rc::as_ptr(x) as usize) {
+            return false;
+        }
+        let hit = match &x.val {
+            Bind::Val(v) => impure_value(v, seen, met),
+            Bind::LetLazy { body, .. } => impure(body, seen),
+            Bind::LetOp(d) => impure(&d.body, seen),
+            // (as a LET with an instance inside the expression)
+            Bind::LetInst(_) => true,
+        };
+        if hit || impure_context(&x.base, seen, met) {
+            return true;
+        }
+        c = x.next.as_ref();
+    }
+    false
 }
 
 /// `same_again` of a builtin operator.

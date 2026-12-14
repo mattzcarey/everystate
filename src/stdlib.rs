@@ -1604,9 +1604,25 @@ fn overrides() -> Vec<Ov> {
             x => return arg_err(0, "Quantify", "set", x),
         };
         let mut n = 0;
-        for x in s.elems()? {
+        let mut test = |x: &Value| -> R<()> {
             if expect_bool(ev.apply_op(&a[1], std::slice::from_ref(x))?, 1, "Quantify", "boolean-valued operator", &a[1])? {
                 n += 1;
+            }
+            Ok(())
+        };
+        match &s.k {
+            // (an interval is gone through without making its elements, a vector of 32 MB for
+            // 1..2000000; `elems` counts it first, and so does this)
+            SetK::Interval(lo, hi) => {
+                s.counted()?;
+                for i in *lo..=*hi {
+                    test(&Value::Int(i))?;
+                }
+            }
+            _ => {
+                for x in s.elems()? {
+                    test(x)?;
+                }
             }
         }
         Ok(Value::Int(n))
@@ -2093,6 +2109,7 @@ pub fn apply_overrides(loader: &Loader) {
         if let Some(m) = loader.modules.get(&name(mname)) {
             if let Some(Sym::Def(d)) = m.syms.get(name(op)) {
                 d.builtin.set(Some(leak(Builtin { f: BFn::Native(f), ops, lazy, raw: false, arith: 0 })));
+                crate::community::keep_definition(mname, op, d);
                 if mname == "FiniteSetsExt" && (op == "Max" || op == "Min") {
                     let (loc, module) = crate::model::body_loc(Sym::Def(d));
                     CHOOSE_AT.with(|c| c.borrow_mut().insert(op, crate::model::loc_str(&loc, &module)));
