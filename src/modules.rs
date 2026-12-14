@@ -121,7 +121,7 @@ impl Sym {
 /// Insertion-ordered map (JS Map semantics: re-setting a key keeps its position).
 #[derive(Default, Clone)]
 pub struct OrdMap {
-    idx: HashMap<Name, usize>,
+    idx: FxHashMap<Name, usize>,
     pub items: Vec<(Name, Sym)>,
 }
 impl OrdMap {
@@ -158,7 +158,7 @@ pub struct ModuleInfo {
     /// The names the module's own text introduces, with the position (line, column) where that ends:
     /// SANY reads a module from top to bottom, and a name can be used only after its declaration, its
     /// definition or a RECURSIVE declaration of it.
-    pub usable: HashMap<Name, (u32, u32)>,
+    pub usable: FxHashMap<Name, (u32, u32)>,
 }
 
 pub type SourceResolver = Box<dyn Fn(&str) -> Option<String>>;

@@ -6,6 +6,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+/// The interners' tables, the lexer's keywords and the loader's name tables hash with the Fx hash of
+/// `codec`: much cheaper than SipHash on short keys, but no defence against keys chosen to collide
+/// (HashDoS), which does not matter here, since the keys come from the user's own spec files.
+pub type FxHashMap<K, V> = HashMap<K, V, crate::codec::FxBuild>;
+pub type FxHashSet<K> = std::collections::HashSet<K, crate::codec::FxBuild>;
+
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct Name(pub u32);
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -13,7 +19,7 @@ pub struct StrId(pub u32);
 
 #[derive(Default)]
 struct Interner {
-    map: HashMap<Rc<str>, u32>,
+    map: FxHashMap<Rc<str>, u32>,
     items: Vec<Rc<str>>,
 }
 impl Interner {
@@ -35,7 +41,7 @@ impl Interner {
 /// and thread.
 #[derive(Default)]
 struct GlobalStrs {
-    map: HashMap<Arc<str>, u32>,
+    map: FxHashMap<Arc<str>, u32>,
     items: Vec<Arc<str>>,
 }
 impl GlobalStrs {
@@ -91,7 +97,7 @@ static NEXT_PROVISIONAL: AtomicU32 = AtomicU32::new(PROVISIONAL);
 
 #[derive(Default)]
 struct StrCache {
-    map: HashMap<Rc<str>, u32>,
+    map: FxHashMap<Rc<str>, u32>,
     items: Vec<Option<Rc<str>>>,
     /// this worker's private ids and their strings, by id
     provisional: Vec<(u32, Rc<str>)>,

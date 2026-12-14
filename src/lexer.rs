@@ -44,6 +44,19 @@ const SYMBOLS: &[&str] = &[
     "'",
 ];
 
+/// The symbols that start with the ASCII character `c`, longest first.
+fn symbols_from(c: u8) -> &'static [&'static str] {
+    static BY_BYTE: std::sync::OnceLock<Vec<Vec<&'static str>>> = std::sync::OnceLock::new();
+    BY_BYTE.get_or_init(|| {
+        let mut v = vec![vec![]; 128];
+        for s in SYMBOLS {
+            v[s.as_bytes()[0] as usize].push(*s);
+        }
+        v
+    })[c as usize]
+        .as_slice()
+}
+
 // The words SANY reads after a backslash (tla+.jj). It takes the longest one that the source starts
 // with, so `\inS` is `\in` then `S` and `\intersectS` is `\intersect`; with none, the backslash alone
 // is set difference and the letters are the next token.
@@ -117,25 +130,21 @@ fn unicode(c: char) -> Option<&'static str> {
     })
 }
 
-fn is_digit(c: char) -> bool {
+fn is_digit(c: u8) -> bool {
     c.is_ascii_digit()
 }
-fn is_id_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+fn is_id_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
 }
 
-fn starts_with(src: &[char], i: usize, s: &str) -> bool {
-    let mut k = i;
-    for ch in s.chars() {
-        if k >= src.len() || src[k] != ch {
-            return false;
-        }
-        k += 1;
-    }
-    true
+fn starts_with(src: &[u8], i: usize, s: &str) -> bool {
+    src.get(i..).is_some_and(|r| r.starts_with(s.as_bytes()))
 }
 
 /// `intern`: whether the token images are interned as strings, as TLC does.
+///
+/// The lexer reads bytes: every character it tells apart is ASCII, and a byte of a UTF-8 character
+/// that is not is never ASCII. Columns count characters, as before, through `col` below.
 pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
     let expanded;
     let src_str: &str = if src0.contains('\t') {
@@ -169,30 +178,51 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
     } else {
         src0
     };
-    let src: Vec<char> = src_str.chars().collect();
+    let src: &[u8] = src_str.as_bytes();
     let n = src.len();
-    let at = |i: usize| -> char { if i < n { src[i] } else { '\0' } };
+    let at = |i: usize| -> u8 { if i < n { src[i] } else { 0 } };
+    // The number of characters before each byte, only for a source that is not all ASCII (where
+    // positions in bytes are positions in characters).
+    let chars_before: Vec<u32> = if src_str.is_ascii() {
+        vec![]
+    } else {
+        let mut v = Vec::with_capacity(n + 1);
+        let mut k = 0u32;
+        for b in src {
+            v.push(k);
+            k += (b & 0xC0 != 0x80) as u32;
+        }
+        v.push(k);
+        v
+    };
+    let ch = |b: usize| -> usize { if chars_before.is_empty() { b } else { chars_before[b] as usize } };
     let mut toks: Vec<Tok> = Vec::with_capacity(n / 4 + 8);
     let mut i = 0usize;
     let mut line: u32 = 1;
     let mut line_start = 0usize;
+    // the column of byte `b` of the current line, counting characters from 0
+    macro_rules! col {
+        ($b:expr) => {
+            (ch($b) - ch(line_start)) as u32
+        };
+    }
     // Skip any prelude before the first module header.
     {
         let mut k = 0;
         'outer: while k < n {
-            if src[k] == '-' {
+            if src[k] == b'-' {
                 let s = k;
-                while k < n && src[k] == '-' {
+                while k < n && src[k] == b'-' {
                     k += 1;
                 }
                 if k - s >= 4 {
                     let mut j = k;
-                    while j < n && (src[j] == ' ' || src[j] == '\t') {
+                    while j < n && (src[j] == b' ' || src[j] == b'\t') {
                         j += 1;
                     }
-                    if starts_with(&src, j, "MODULE") && !is_id_char(at(j + 6)) {
-                        for (q, ch) in src.iter().enumerate().take(s) {
-                            if *ch == '\n' {
+                    if starts_with(src, j, "MODULE") && !is_id_char(at(j + 6)) {
+                        for (q, c) in src.iter().enumerate().take(s) {
+                            if *c == b'\n' {
                                 line += 1;
                                 line_start = q + 1;
                             }
@@ -206,7 +236,7 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
             }
         }
     }
-    let kw: std::collections::HashSet<&str> = KEYWORDS.iter().copied().collect();
+    let kw: FxHashSet<&str> = KEYWORDS.iter().copied().collect();
     let mut seps = 0;
     // modules open: SANY reads nothing after the end of the first one
     let mut open = 0;
@@ -216,45 +246,44 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
         ($t:expr, $v:expr, $start:expr, $end:expr, $num:expr) => {
             if intern && !std::mem::take(&mut header) {
                 // TLC interns the image of every token (TLC_NOTES 1.1)
-                let image: String = src[$start..$end].iter().collect();
-                str_id(&image);
+                str_id(&src_str[$start..$end]);
             }
-            toks.push(Tok { t: $t, v: Rc::from($v), line, col: ($start - line_start + 1) as u32, ec: ($end - line_start) as u32, n: $num, stop: false })
+            toks.push(Tok { t: $t, v: Rc::from($v), line, col: col!($start) + 1, ec: col!($end), n: $num, stop: false })
         };
     }
 
     while i < n {
         let c = src[i];
-        if c == '\n' {
+        if c == b'\n' {
             i += 1;
             line += 1;
             line_start = i;
             continue;
         }
-        if c == ' ' || c == '\t' || c == '\r' || c == '\x0c' {
+        if c == b' ' || c == b'\t' || c == b'\r' || c == b'\x0c' {
             i += 1;
             continue;
         }
         // comments
-        if c == '\\' && at(i + 1) == '*' {
-            while i < n && src[i] != '\n' {
+        if c == b'\\' && at(i + 1) == b'*' {
+            while i < n && src[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        if c == '(' && at(i + 1) == '*' {
+        if c == b'(' && at(i + 1) == b'*' {
             let mut depth = 1;
             i += 2;
             while i < n && depth > 0 {
                 let d = src[i];
-                if d == '\n' {
+                if d == b'\n' {
                     line += 1;
                     line_start = i + 1;
                     i += 1;
-                } else if d == '(' && at(i + 1) == '*' {
+                } else if d == b'(' && at(i + 1) == b'*' {
                     depth += 1;
                     i += 2;
-                } else if d == '*' && at(i + 1) == ')' {
+                } else if d == b'*' && at(i + 1) == b')' {
                     depth -= 1;
                     i += 2;
                 } else {
@@ -264,18 +293,17 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
             continue;
         }
         let start = i;
-        if c == '-' && starts_with(&src, i, "----") {
-            while i < n && src[i] == '-' {
+        if c == b'-' && starts_with(src, i, "----") {
+            while i < n && src[i] == b'-' {
                 i += 1;
             }
             let mut j = i;
-            while j < n && (src[j] == ' ' || src[j] == '\t') {
+            while j < n && (src[j] == b' ' || src[j] == b'\t') {
                 j += 1;
             }
-            if starts_with(&src, j, "MODULE") && !is_id_char(at(j + 6)) {
+            if starts_with(src, j, "MODULE") && !is_id_char(at(j + 6)) {
                 if intern {
-                    let image: String = src[start..j + 6].iter().collect();
-                    str_id(&image);
+                    str_id(&src_str[start..j + 6]);
                 }
                 header = true;
                 push!(T::Sep, "----", start, i, 0);
@@ -290,8 +318,8 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
             }
             continue;
         }
-        if c == '=' && starts_with(&src, i, "====") {
-            while i < n && src[i] == '=' {
+        if c == b'=' && starts_with(src, i, "====") {
+            while i < n && src[i] == b'=' {
                 i += 1;
             }
             push!(T::End, "====", start, i, 0);
@@ -301,38 +329,44 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
             }
             continue;
         }
-        if c == '"' {
+        if c == b'"' {
             i += 1;
             let mut s = String::new();
-            while i < n && src[i] != '"' {
-                if src[i] == '\n' {
+            // the start of the characters not yet copied to `s`
+            let mut run = i;
+            while i < n && src[i] != b'"' {
+                if src[i] == b'\n' {
                     break;
-                } else if src[i] == '\\' {
+                } else if src[i] == b'\\' {
+                    s.push_str(&src_str[run..i]);
                     let e = at(i + 1);
-                    s.push(match e {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        'f' => '\x0c',
-                        _ => e,
-                    });
+                    match e {
+                        b'n' => s.push('\n'),
+                        b't' => s.push('\t'),
+                        b'r' => s.push('\r'),
+                        b'f' => s.push('\x0c'),
+                        _ if e < 0x80 => s.push(e as char),
+                        // a character that is not ASCII stands for itself: it starts the next run
+                        _ => {}
+                    }
                     i += 2;
+                    run = if e < 0x80 { i } else { i - 1 };
                 } else {
-                    s.push(src[i]);
                     i += 1;
                 }
             }
             // the line or the file ends inside the string (after a backslash, `i` is past the end)
-            if i >= n || src[i] != '"' {
+            if i >= n || src[i] != b'"' {
                 let i = i.min(n);
                 return Err(Box::new(Fail::Tla(TlaError {
                     msg: "Unterminated string".into(),
-                    loc: Some([line, (start - line_start + 1) as u32, line, (i - line_start) as u32]),
+                    loc: Some([line, col!(start) + 1, line, col!(i)]),
                     module: Some(module_name.to_string()),
                     kind: "parse",
                     in_fcn: false,
                 })));
             }
+            s.push_str(&src_str[run..i]);
             i += 1;
             push!(T::Str, s.as_str(), start, i, 0);
             continue;
@@ -341,19 +375,19 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
             while i < n && is_id_char(src[i]) {
                 i += 1;
             }
-            let mut word: String = src[start..i].iter().collect();
-            if word.chars().all(is_digit) {
-                if at(i) == '.' && is_digit(at(i + 1)) {
+            let word: &str = &src_str[start..i];
+            if word.bytes().all(is_digit) {
+                if at(i) == b'.' && is_digit(at(i + 1)) {
                     i += 1;
                     while i < n && is_digit(src[i]) {
                         i += 1;
                     }
-                    word = src[start..i].iter().collect();
+                    let word = &src_str[start..i];
                     let f: f64 = word.parse().unwrap_or(0.0);
-                    push!(T::Num, word.as_str(), start, i, f as i64);
+                    push!(T::Num, word, start, i, f as i64);
                 } else {
                     let v: i64 = word.parse().unwrap_or(i64::MAX);
-                    push!(T::Num, word.as_str(), start, i, v);
+                    push!(T::Num, word, start, i, v);
                 }
                 continue;
             }
@@ -366,43 +400,40 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
                 push!(T::Op, "_", start, i, 0);
                 continue;
             }
-            let t = if kw.contains(word.as_str()) { T::Kw } else { T::Id };
-            push!(t, word.as_str(), start, i, 0);
+            let t = if kw.contains(word) { T::Kw } else { T::Id };
+            push!(t, word, start, i, 0);
             continue;
         }
-        if c == '\\' {
+        if c == b'\\' {
             let nx = at(i + 1);
-            if nx == '/' {
+            if nx == b'/' {
                 i += 2;
                 push!(T::Op, "\\/", start, i, 0);
                 continue;
             }
             // the longest token SANY can read here: a numeral, a backslash word or the backslash alone
-            let word = BACKSLASH_WORDS.iter().filter(|w| starts_with(&src, i + 1, w)).map(|w| w.len()).max().unwrap_or(0);
-            if matches!(nx, 'b' | 'B' | 'o' | 'O' | 'h' | 'H') {
+            let word = BACKSLASH_WORDS.iter().filter(|w| starts_with(src, i + 1, w)).map(|w| w.len()).max().unwrap_or(0);
+            if matches!(nx, b'b' | b'B' | b'o' | b'O' | b'h' | b'H') {
                 let radix = match nx {
-                    'b' | 'B' => 2,
-                    'o' | 'O' => 8,
+                    b'b' | b'B' => 2,
+                    b'o' | b'O' => 8,
                     _ => 16,
                 };
                 let mut j = i + 2;
-                while j < n && src[j].is_digit(radix) {
+                while j < n && (src[j] as char).is_digit(radix) {
                     j += 1;
                 }
                 if j > i + 2 && j - i - 1 > word {
-                    let digits: String = src[i + 2..j].iter().collect();
-                    let v = i64::from_str_radix(&digits, radix).unwrap_or(i64::MAX);
+                    let v = i64::from_str_radix(&src_str[i + 2..j], radix).unwrap_or(i64::MAX);
                     i = j;
                     // (the image as written: TLC names a numeral it refuses by it)
-                    let image: String = src[start..i].iter().collect();
-                    push!(T::Num, image.as_str(), start, i, v);
+                    push!(T::Num, &src_str[start..i], start, i, v);
                     continue;
                 }
             }
             if word > 0 {
                 i += 1 + word;
-                let w: String = src[start..i].iter().collect();
-                push!(T::Op, canon(&w), start, i, 0);
+                push!(T::Op, canon(&src_str[start..i]), start, i, 0);
                 continue;
             }
             i += 1;
@@ -410,10 +441,10 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
             continue;
         }
         // proof step tokens: <1>, <1>2., <*>, <+>
-        if c == '<' {
+        if c == b'<' {
             let mut j = i + 1;
             let mut ok = false;
-            if at(j) == '*' || at(j) == '+' {
+            if at(j) == b'*' || at(j) == b'+' {
                 j += 1;
                 ok = true;
             } else if is_digit(at(j)) {
@@ -422,40 +453,34 @@ pub fn lex(src0: &str, module_name: &str, intern: bool) -> R<Vec<Tok>> {
                 }
                 ok = true;
             }
-            if ok && at(j) == '>' {
+            if ok && at(j) == b'>' {
                 j += 1;
                 while is_id_char(at(j)) {
                     j += 1;
                 }
-                while at(j) == '.' {
+                while at(j) == b'.' {
                     j += 1;
                 }
-                let s: String = src[i..j].iter().collect();
                 i = j;
-                push!(T::Step, s.as_str(), start, i, 0);
+                push!(T::Step, &src_str[start..i], start, i, 0);
                 continue;
             }
         }
-        let mut matched = false;
-        for s in SYMBOLS {
-            if s.starts_with(c) && starts_with(&src, i, s) {
-                i += s.chars().count();
+        if c < 0x80 {
+            if let Some(s) = symbols_from(c).iter().find(|s| starts_with(src, i, s)) {
+                i += s.len();
                 push!(T::Op, canon(s), start, i, 0);
-                matched = true;
-                break;
+                continue;
             }
-        }
-        if matched {
-            continue;
-        }
-        if let Some(u) = unicode(c) {
             i += 1;
-            push!(T::Op, u, start, i, 0);
+            push!(T::Bad, &src_str[start..i], start, i, 0);
             continue;
         }
-        i += 1;
-        let s: String = c.to_string();
-        push!(T::Bad, s.as_str(), start, i, 0);
+        // a character that is not ASCII
+        let u = src_str[i..].chars().next().unwrap();
+        i += u.len_utf8();
+        let v = unicode(u).unwrap_or(&src_str[start..i]);
+        push!(if unicode(u).is_some() { T::Op } else { T::Bad }, v, start, i, 0);
     }
     toks.push(Tok { t: T::Eof, v: Rc::from("<EOF>"), line, col: 0, ec: 0, n: 0, stop: false });
     Ok(toks)
