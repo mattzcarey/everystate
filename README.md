@@ -440,32 +440,34 @@ Checked against it:
 
 ## Speed
 
-Wall-clock seconds for the whole process, 1 worker, best of 3, on a shared 4-core Linux machine. everystate (0.4.11), manyan and tla-ts were run together on 2026-12-12; the other columns are from 2026-12-10. Every checker that finishes a model reports TLC's distinct count; "fails" means it does not run the model.
+Wall-clock seconds for the whole process, 1 worker, best of 3, on a 4-core Linux machine, all run together on 2026-12-14 with everystate 0.4.12. The TLC column is from 2026-12-10 (Java TLC was not run again). Every checker that finishes a model reports TLC's distinct count; "fails" means it does not run the model.
 
 | Model | Distinct states | everystate | manyan | tla-ts | tlc-rs | tla-rs | TLC | tlx | warpspec |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Queue | 44,044 | 0.07 | 0.07 | 0.32 | 0.17 | 0.52 | 0.92 | 0.12 | 0.17 |
-| GameOfLife | 65,536 | 1.17 | 4.03 | 1.42 | 33.97 | fails | 13.12 | 0.32 | 0.21 |
-| Philosophers | 128,889 | 0.22 | 0.57 | 0.57 | 1.27 | 12.26 | 2.23 | 0.21 | 0.42 |
-| Commit | 282,251 | 0.62 | 2.38 | 1.27 | 6.75 | 27.04 | 7.35 | 0.47 | 0.72 |
-| MCbtree | 374,727 | 1.12 | fails | fails | fails | fails | 36.57 | 2.32 | fails |
-| MCBakery | 655,200 | 1.88 | 4.24 | 2.68 | 11.57 | fails | 10.86 | 1.07 | 1.07 |
-| MCLamportMutex | 724,274 | 5.44 | 7.70 | 3.78 | 21.60 | 254.3 | 17.15 | 4.24 | 1.22 |
-| PaxosCommit | 1,321,761 | 21.84 | 41.97 | 22.67 | 190.0 | fails | 153.9 | 9.05 | 1.92 |
-| EWD840 with liveness | 172,286 | 1.42 | 3.23 | 3.58 | 16.32 | 34.70 | 17.29 | 1.27 | 0.57 |
-| Philosophers, 14M states | 14,267,241 | 29.20 | 91.79 | 46.32 | 208.5 | fails | 205.5 | 35.93 | 5.74 |
+| Queue | 44,044 | 0.04 | 0.04 | 0.18 | 0.11 | 0.33 | 0.92 | 0.06 | 0.13 |
+| GameOfLife | 65,536 | 0.91 | 3.69 | 0.97 | 22.54 | fails | 13.12 | 0.19 | 0.17 |
+| Philosophers | 128,889 | 0.14 | 0.40 | 0.36 | 0.81 | 8.60 | 2.23 | 0.13 | 0.37 |
+| Commit | 282,251 | 0.38 | 1.98 | 1.07 | 4.62 | 19.03 | 7.35 | 0.32 | 0.61 |
+| MCbtree | 374,727 | 0.96 | fails | fails | fails | fails | 36.57 | 1.91 | fails |
+| MCBakery | 655,200 | 1.58 | 3.59 | 2.12 | 8.03 | fails | 10.86 | 0.78 | 0.90 |
+| MCLamportMutex | 724,274 | 4.45 | 6.59 | 2.90 | 14.82 | 178.0 | 17.15 | 2.82 | 1.21 |
+| PaxosCommit | 1,321,761 | 16.31 | 35.19 | 19.59 | 133.9 | fails | 153.9 | 6.82 | 1.64 |
+| EWD840 with liveness | 172,286 | 1.16 | 2.75 | 2.70 | 11.65 | 25.57 | 17.29 | 0.92 | 0.42 |
+| EWD840 with liveness and refinement | 172,286 | 21.66 | 12.03 | 5.77 | 55.61 | fails | | 1.67 | 0.86 |
+| Philosophers, 14M states | 14,267,241 | 22.38 | 70.65 | 36.11 | 150.1 | fails | 205.5 | 23.15 | 5.20 |
 
 How the checkers differ:
 - everystate, [manyan](https://github.com/soasme/manyan), [tla-ts](https://github.com/aidenybai/tla-ts), [tlc-rs](https://github.com/samuraisatoshi/tlc-rs), [tla-rs](https://github.com/fabracht/tla-rs) and TLC interpret the model.
 - [tlx](https://github.com/tlaplus-x/tlx) compiles it to machine code as it runs.
-- [warpspec](https://github.com/praveenperera/warpspec) generates and compiles a Rust program per model. Its times leave out that build, which took 2 to 95 s per model.
+- [warpspec](https://github.com/praveenperera/warpspec) generates and compiles a Rust program per model. Its times leave out that build, which took 2 to 64 s per model.
 
 Results:
 - everystate is the fastest checker on MCbtree.
-- Among the interpreters it is the fastest on GameOfLife, Philosophers, Commit, Bakery, EWD840 and the 14M-state Philosophers. It is level with manyan on Queue and with tla-ts on PaxosCommit (21.8 s against 22.7 s).
-- tla-ts is faster on LamportMutex (3.78 s against 5.44 s). We are working on it.
-- With four workers everystate is the fastest interpreter on every model, level with manyan on Queue.
-- The two compiling checkers are faster on most models.
+- Among the interpreters it is the fastest on every model except two. It is level with manyan on Queue.
+- tla-ts is faster on LamportMutex (2.90 s against 4.45 s).
+- On EWD840 with its refinement property (`TD!Spec`), tla-ts and manyan are faster (5.8 s and 12.0 s against 21.7 s). The refinement property alone takes everystate 21.5 s. We are working on both.
+- With four workers everystate is the fastest interpreter on every model except EWD840 with the refinement property, and is level with manyan on Queue.
+- The two compiling checkers are faster on most models. everystate is faster than tlx on MCbtree and Queue, and level with it on Philosophers and the 14M-state Philosophers.
 
 everystate stays an interpreter so that it needs no compiler and runs in the browser through WebAssembly. Four-worker results, versions and the method are in [BENCHMARK.md](BENCHMARK.md).
 

@@ -13,6 +13,64 @@ must report the same generated and distinct state counts for a row to count.
 Earlier measurements, the optimisation notes and the design notes that went with them are in
 [docs/history/performance.md](docs/history/performance.md); their raw runs are in `bench/history/`.
 
+## everystate 0.4.12 against the checkers of the FuzzTLA list (2026-12-14)
+
+The checkers and models of the next-but-one section, all run again together with everystate 0.4.12 (main at e89e0c5). Java TLC was not run because its jar was not available. The versions, the exact model directories and the raw runs are in [bench/2026-12-14](bench/2026-12-14/README.md).
+
+Method: wall-clock seconds for the whole process, best of 3 runs (one run when the first took over 60 s). Checkers ran one after another, model by model, on a 4-core, 15 GB Linux VM with nothing else running (load average 0.5 to 3.5). Every run that finished reported TLC's distinct count. "fails" means a parse or evaluation error, a missing module, a timeout (600 s, or 900 s for philo7), or, for warpspec, running out of memory while generating its program. warpspec's per-model build was done beforehand and is not counted.
+
+EWD840 has two rows:
+- **Liveness only:** the model of the earlier runs.
+- **Liveness and TDSpec:** adds the refinement property `TD!Spec`, which its cfg in tlaplus/Examples also checks.
+
+One worker:
+
+| Model | Distinct states | everystate | manyan | tla-ts | tlc-rs | tla-rs | tlx | warpspec |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Queue | 44,044 | 0.04 | 0.04 | 0.18 | 0.11 | 0.33 | 0.06 | 0.13 |
+| GameOfLife | 65,536 | 0.91 | 3.69 | 0.97 | 22.54 | fails | 0.19 | 0.17 |
+| Philosophers | 128,889 | 0.14 | 0.40 | 0.36 | 0.81 | 8.60 | 0.13 | 0.37 |
+| Commit | 282,251 | 0.38 | 1.98 | 1.07 | 4.62 | 19.03 | 0.32 | 0.61 |
+| MCbtree | 374,727 | 0.96 | fails | fails | fails | fails | 1.91 | fails |
+| MCBakery | 655,200 | 1.58 | 3.59 | 2.12 | 8.03 | fails | 0.78 | 0.90 |
+| MCLamportMutex | 724,274 | 4.45 | 6.59 | 2.90 | 14.82 | 178.0 | 2.82 | 1.21 |
+| PaxosCommit | 1,321,761 | 16.31 | 35.19 | 19.59 | 133.9 | fails | 6.82 | 1.64 |
+| EWD840, Liveness (N=7) | 172,286 | 1.16 | 2.75 | 2.70 | 11.65 | 25.57 | 0.92 | 0.42 |
+| EWD840, Liveness and TDSpec | 172,286 | 21.66 | 12.03 | 5.77 | 55.61 | fails | 1.67 | 0.86 |
+| Philosophers (Count=7) | 14,267,241 | 22.38 | 70.65 | 36.11 | 150.1 | fails | 23.15 | 5.20 |
+
+Four workers (tla-rs has no worker option):
+
+| Model | everystate | manyan | tla-ts | tlc-rs | tlx | warpspec |
+|---|---:|---:|---:|---:|---:|---:|
+| Queue | 0.03 | 0.03 | 0.19 | 0.05 | 0.05 | 0.24 |
+| GameOfLife | 0.33 | 1.00 | 0.97 | 6.39 | 0.18 | 0.16 |
+| Philosophers | 0.08 | 0.12 | 0.36 | 0.24 | 0.08 | 0.68 |
+| Commit | 0.18 | 0.55 | 1.02 | 1.24 | 0.14 | 1.02 |
+| MCbtree | 0.43 | fails | fails | fails | 0.83 | fails |
+| MCBakery | 0.94 | 1.14 | 2.07 | 6.23 | 0.56 | 0.87 |
+| MCLamportMutex | 1.60 | 1.83 | 2.78 | 3.97 | 0.82 | 1.61 |
+| PaxosCommit | 5.42 | 9.06 | 19.41 | 34.30 | 1.88 | 1.85 |
+| EWD840, Liveness (N=7) | 0.60 | 1.02 | 2.54 | 11.54 | 0.38 | 0.28 |
+| EWD840, Liveness and TDSpec | 6.95 | 3.45 | 5.51 | 54.36 | 0.73 | 0.71 |
+| Philosophers (Count=7) | 9.46 | 20.55 | 37.31 | 35.62 | 7.14 | 3.05 |
+
+What it shows:
+- **Against the other interpreters (manyan, tla-ts, tlc-rs, tla-rs):**
+  - With one worker everystate is the fastest on every model except two. It is behind tla-ts on LamportMutex (4.45 s against 2.90 s). On EWD840 with TDSpec it is behind tla-ts and manyan (21.7 s against 5.8 s and 12.0 s). It is level with manyan on Queue.
+  - With four workers it is the fastest on every model except EWD840 with TDSpec (6.95 s against manyan's 3.45 s). It is level with manyan on Queue.
+- **The refinement property is the cause on EWD840.** TDSpec alone takes everystate 21.5 s, against 1.2 s for Liveness. A fix is in progress.
+- **tlx** is faster than everystate on most models. everystate is faster on MCbtree (0.96 s against 1.91 s) and Queue, and level on Philosophers (0.14 s against 0.13 s) and philo7 (22.4 s against 23.2 s).
+- **warpspec** is faster by 2 to 10 times on GameOfLife, Bakery, LamportMutex, PaxosCommit, EWD840 and philo7, leaving out its build. It is slower on Queue, Philosophers and Commit, and does not run MCbtree.
+- **Against everystate 0.4.11 (2026-12-12), one worker:**
+  - PaxosCommit 21.8 → 16.3 s
+  - philo7 29.2 → 22.4 s
+  - GameOfLife 1.17 → 0.91 s
+  - LamportMutex 5.44 → 4.45 s
+  - Commit 0.62 → 0.38 s
+
+  manyan and tla-ts were 10 to 25 % faster than on 2026-12-12 too, so part of this is a quieter machine.
+
 ## everystate 0.4.11 against manyan and tla-ts (2026-12-12)
 
 The interpreters closest to everystate, run again model by model with everystate 0.4.11 (main at fce90c9, with the fix that finds the initial states again in one pass, for EWD840), on the models and with the commands of the next section. manyan and tla-ts are the same builds as there. Wall-clock seconds, best of 3; every run reported TLC's distinct count.
