@@ -32,6 +32,7 @@ mod stepmemo;
 mod store;
 #[cfg(not(target_arch = "wasm32"))]
 mod suite;
+mod symmetry;
 mod tlcstrings;
 mod tshash;
 mod value;

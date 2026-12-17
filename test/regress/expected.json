@@ -404,6 +404,71 @@
   "generated": 2,
   "distinct": 2
  },
+ "symmetry-graphs": {
+  "exit": 0,
+  "generated": 937,
+  "distinct": 104
+ },
+ "symmetry-two-variables": {
+  "exit": 0,
+  "generated": 145,
+  "distinct": 16
+ },
+ "symmetry-nested": {
+  "exit": 0,
+  "generated": 154,
+  "distinct": 139
+ },
+ "symmetry-set-spelled-two-ways": {
+  "exit": 0,
+  "generated": 55,
+  "distinct": 3
+ },
+ "symmetry-mixed-values": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-elements": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-fields": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-keys": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-behind-a-tag": {
+  "exit": 0,
+  "generated": 145,
+  "distinct": 16
+ },
+ "symmetry-with-a-view": {
+  "exit": 0,
+  "generated": 2134,
+  "distinct": 237
+ },
+ "symmetry-generated-group": {
+  "exit": 0,
+  "generated": 1585,
+  "distinct": 176
+ },
+ "symmetry-not-one-to-one": {
+  "exit": 0,
+  "generated": 145,
+  "distinct": 16
+ },
+ "symmetry-mixed-after-a-placeholder": {
+  "exit": 75,
+  "generated": 919,
+  "distinct": 103
+ },
  "issue61-tlcfp-distinguishes-values": {
   "exit": 12,
   "generated": 2,

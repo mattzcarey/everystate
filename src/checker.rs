@@ -3,8 +3,8 @@ use crate::ast::{Node, Wrap, E, K, N};
 use crate::eval::*;
 use crate::intern::*;
 use crate::model::*;
+use crate::symmetry::Symmetry;
 use crate::value::*;
-use std::cmp::Ordering;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -532,7 +532,7 @@ pub(crate) fn var_term(i: usize, word: u64) -> u64 {
 pub(crate) fn fp_finish(sum: u64) -> u64 {
     mix64(sum ^ 0x243F_6A88_85A3_08D3)
 }
-fn fp_sum(vals: &[Value]) -> R<u64> {
+pub(crate) fn fp_sum(vals: &[Value]) -> R<u64> {
     let mut sum = 0u64;
     for (i, v) in vals.iter().enumerate() {
         sum = sum.wrapping_add(var_term(i, value_word(v)?));
@@ -879,49 +879,6 @@ impl Steps {
     }
 }
 
-/// Applies a model-value permutation; None when the value is unchanged.
-/// `m` is a dense table indexed by string id (identity where the entry equals the index or is missing).
-pub fn permute(v: &Value, m: &[u32]) -> R<Option<Value>> {
-    fn all(vs: &[Value], m: &[u32]) -> R<Option<Vec<Value>>> {
-        let mut out: Option<Vec<Value>> = None;
-        for (i, x) in vs.iter().enumerate() {
-            if let Some(y) = permute(x, m)? {
-                let o = out.get_or_insert_with(|| vs.to_vec());
-                o[i] = y;
-            }
-        }
-        Ok(out)
-    }
-    Ok(match v {
-        Value::Model(x) => match m.get(x.0 as usize) {
-            Some(y) if *y != x.0 => Some(Value::Model(StrId(*y))),
-            _ => None,
-        },
-        Value::Tuple(t) => all(t, m)?.map(|e| Value::Tuple(TupleV::rc(e))),
-        Value::Record(r) => all(&r.vals, m)?.map(|vals| Value::Record(Rc::new(RecordV::new(r.names.clone(), vals)))),
-        Value::Fcn(f) => {
-            let d = all(&f.dom, m)?;
-            let vs = all(&f.vals, m)?;
-            match (d, vs) {
-                (None, None) => None,
-                (None, Some(vals)) => Some(Value::Fcn(Rc::new(FcnV::new(f.dom.clone(), vals)))),
-                (Some(d), vs) => {
-                    let vals = vs.unwrap_or_else(|| f.vals.clone());
-                    Some(make_fcn_from_pairs(d.into_iter().zip(vals).collect())?)
-                }
-            }
-        }
-        Value::Set(s) => match &s.k {
-            SetK::Interval(..) => None,
-            _ => match all(s.elems()?, m)? {
-                None => None,
-                Some(e) => Some(mk_set(e)?),
-            },
-        },
-        _ => None,
-    })
-}
-
 pub struct Checker<'a> {
     pub model: &'a Model,
     pub ev: &'static Evaluator,
@@ -944,11 +901,7 @@ pub struct Checker<'a> {
     pub head: usize,
     pub depth: u32,
     nvars: usize,
-    /// the symmetry permutations as dense tables indexed by string id
-    perms: Vec<Vec<u32>>,
-    /// memo of `permute` for compound values: (value hash, permutation index) -> (value, its image)
-    /// (the key is a hash already: the table mixes it, and does not hash it again as a byte string)
-    perm_memo: std::cell::RefCell<std::collections::HashMap<(u64, u32), (Value, Option<Value>), crate::codec::FxBuild>>,
+    symmetry: Option<RefCell<Symmetry>>,
     pub(crate) outdeg: Vec<u64>,
     pub(crate) cur_level: u32,
     /// Also the placeholder in `states` for a state that the parallel search holds in serialized form
@@ -1134,19 +1087,7 @@ impl<'a> Checker<'a> {
             head: 0,
             depth: 0,
             nvars: model.vars.len(),
-            perm_memo: Default::default(),
-            perms: model.symmetry.as_ref().map_or(vec![], |sym| {
-                sym.iter()
-                    .map(|p| {
-                        let n = p.keys().map(|k| k.0 as usize + 1).max().unwrap_or(0);
-                        let mut t: Vec<u32> = (0..n as u32).collect();
-                        for (a, b) in p {
-                            t[a.0 as usize] = b.0;
-                        }
-                        t
-                    })
-                    .collect()
-            }),
+            symmetry: model.symmetry.as_deref().map(|perms| RefCell::new(Symmetry::new(perms))),
             outdeg: vec![],
             cur_level: 0,
             empty: StateData::blank(0),
@@ -1273,84 +1214,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `permute` with a memo: the same variable values (a set of messages, say) recur in many states, and
-    /// permuting and re-sorting them once per permutation is what symmetry reduction costs.
-    fn permute_memo(&self, v: &Value, p: &[u32], pi: u32) -> R<Option<Value>> {
-        if !matches!(v, Value::Tuple(_) | Value::Record(_) | Value::Fcn(_) | Value::Set(_)) {
-            return permute(v, p);
-        }
-        let mut h = Hasher::new();
-        h.value(v)?;
-        let key = (h.finish(), pi);
-        if let Some((orig, img)) = self.perm_memo.borrow().get(&key) {
-            // the hash only finds the entry; equality decides
-            if matches!(val_eq(orig, v), Ok(true)) {
-                return Ok(img.clone());
-            }
-        }
-        let img = permute(v, p)?;
-        let mut memo = self.perm_memo.borrow_mut();
-        // bounded: the images are extra copies of state values
-        if memo.len() >= 1 << 17 {
-            memo.clear();
-        }
-        memo.insert(key, (v.clone(), img.clone()));
-        Ok(img)
-    }
-
-    /// The values that identify a state: the VIEW value, or all variables, of the symmetry-canonical state.
+    /// The values that identify a state: the VIEW value, or all variables, of its least image under SYMMETRY.
     pub fn fingerprint_input(&self, s: &StateRef) -> R<Vec<Value>> {
         let m = self.model;
-        let mut canon: Option<Vec<Value>> = None;
-        if m.symmetry.is_some() {
-            let base = s.snapshot(self.nvars);
-            // Variables are compared cheapest first (by shallow size, which no permutation changes, so the
-            // order is the same for every state of an orbit): most permutations are decided on a small
-            // function and the big sets are never permuted. With a VIEW the declared order is kept.
-            let mut order: Vec<usize> = (0..base.len()).collect();
-            if m.view.is_none() {
-                let weight = |v: &Value| -> usize {
-                    match v {
-                        Value::Tuple(t) => t.len(),
-                        Value::Record(r) => r.vals.len(),
-                        Value::Fcn(f) => f.dom.len(),
-                        Value::Set(s) => match &s.k {
-                            SetK::Enum(e) => e.len(),
-                            _ => usize::MAX,
-                        },
-                        _ => 0,
-                    }
-                };
-                order.sort_by_key(|&i| weight(&base[i]));
-            }
-            let mut u: Vec<Value> = Vec::new();
-            for (pi, p) in self.perms.iter().enumerate() {
-                // Lexicographic comparison with the best candidate so far, variable by variable: most
-                // permutations lose early and the rest of the state is never permuted.
-                u.clear();
-                u.extend(base.iter().cloned());
-                let mut wins = false;
-                let mut lost = false;
-                for &i in &order {
-                    if let Some(x) = self.permute_memo(&base[i], p, pi as u32)? {
-                        u[i] = x;
-                    }
-                    if !wins {
-                        match compare(&u[i], &canon.as_ref().unwrap_or(&base)[i])? {
-                            Ordering::Greater => {
-                                lost = true;
-                                break;
-                            }
-                            Ordering::Less => wins = true,
-                            Ordering::Equal => {}
-                        }
-                    }
-                }
-                if wins && !lost {
-                    canon = Some(std::mem::take(&mut u));
-                }
-            }
-        }
+        let canon = match &self.symmetry {
+            Some(sym) => sym.borrow_mut().least_image(&s.snapshot(self.nvars), m.view.is_some())?,
+            None => None,
+        };
         if let Some(view) = &m.view {
             let t = match canon {
                 Some(c) => StateData::new(c),
@@ -1367,7 +1237,11 @@ impl<'a> Checker<'a> {
     }
 
     pub fn fingerprint(&self, s: &StateRef) -> R<u64> {
-        let sum = if self.model.symmetry.is_none() && self.model.view.is_none() { s.with(|vals| fp_sum(&vals[..self.nvars]))? } else { fp_sum(&self.fingerprint_input(s)?)? };
+        let sum = match (&self.model.view, &self.symmetry) {
+            (Some(_), _) => fp_sum(&self.fingerprint_input(s)?)?,
+            (None, Some(sym)) => s.with(|vals| sym.borrow_mut().orbit_sum(&vals[..self.nvars]))?,
+            (None, None) => s.with(|vals| fp_sum(&vals[..self.nvars]))?,
+        };
         Ok(fp_finish(sum))
     }
 
