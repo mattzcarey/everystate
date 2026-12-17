@@ -761,7 +761,9 @@ impl<'a> Reads<'a> {
             _ => d,
         };
         if d.builtin.get().is_some() {
-            return crate::compile::builtin_same_again(d).then(Vec::new);
+            // (through an instance too, `apply_def` evaluates what the configuration replaces a builtin by)
+            let constant = |o: &'static Def| crate::modules::def_level(o) == 0 && o.body.get().is_some_and(crate::compile::same_again);
+            return (crate::compile::builtin_same_again(d) && d.over.get().is_none_or(constant)).then(Vec::new);
         }
         if let Some(inst) = &d.inst {
             if inst.nparams > 0 {
