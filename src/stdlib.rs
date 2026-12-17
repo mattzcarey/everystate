@@ -1,6 +1,6 @@
 //! Native implementations of the TLA+ standard modules (port of stdlib.ts) and of the hot operators
 //! of the bundled community modules (subset of community.ts).
-use crate::ast::Param;
+use crate::ast::{Param, NOWHERE};
 use crate::eval::{Evaluator, RegKey};
 use crate::intern::*;
 use crate::modules::*;
@@ -93,7 +93,7 @@ impl MB {
                 _ => 0,
             };
         }
-        let params: Vec<Param> = (0..arity).map(|i| Param { name: name(&format!("p{}", i)), arity: if bi.ops & (1 << i) != 0 { 1 } else { 0 } }).collect();
+        let params: Vec<Param> = (0..arity).map(|i| Param { name: name(&format!("p{}", i)), arity: if bi.ops & (1 << i) != 0 { 1 } else { 0 }, loc: NOWHERE }).collect();
         let def = Def::new(name(n), params, None, self.name, [0; 4]);
         def.builtin.set(Some(leak(bi)));
         let def = leak(def);

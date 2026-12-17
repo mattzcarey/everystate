@@ -650,6 +650,80 @@ test('a name used before the module has it is an unknown operator, as in SANY', 
   fs.rmSync(dir, { recursive: true });
 });
 
+// SANY gives a name one meaning in a scope (issue 236). TLC's verdict for each module, and its text.
+test('a name that is in scope cannot be taken again, as in SANY', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-scopes-'));
+  const write = (name: string, body: string) => fs.writeFileSync(path.join(dir, name + '.tla'), `---- MODULE ${name} ----\n${body}\n====\n`);
+  write('Lib', 'LOCAL INSTANCE Sequences\nLOCAL Hid == 1\nShown == 2\nI == INSTANCE Naturals\nRECURSIVE Rec(_)\nLOCAL Rec(n) == n');
+  write('Graphs', 'Edge == 1');
+  write('Reals', 'EXTENDS Integers');
+  write('Again', 'LOCAL INSTANCE SequencesExt\nINSTANCE TLC');
+  fs.writeFileSync(path.join(dir, 'T.cfg'), 'INIT Init\nNEXT Next\n');
+  const run = (body: string) => {
+    write('T', `${body}\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x`);
+    return spawnSync(bin, ['T.tla'], { cwd: dir, encoding: 'utf8' });
+  };
+  const at = (line: number, from: number, to = from, module = 'T') => `line ${line}, col ${from} to line ${line}, col ${to} of module ${module}`;
+  const twice = (name: string, here: string, there: string) => `${here}\n\nMultiply-defined symbol '${name}': this definition or declaration conflicts \nwith the one at ${there}.`;
+  const already = (what: string, here: string) => `${here}\n\n${what} already defined or declared.`;
+  const S = at(2, 1, 8);
+  for (const [body, ...errors] of [
+    ['S == {1}\nOp(S) == S', twice('S', at(3, 4), S)],
+    ['S == {1}\nASSUME \\E S \\in {{2}} : S = {2}', twice('S', at(3, 11), S)],
+    ['S == {1}\nASSUME LET S == {2} IN S = {2}', already('Operator S', at(3, 12, 19))],
+    ['S == {1}\nA == LET S == S IN S\nS == {2}', already('Operator S', at(3, 10, 15)), already('Operator S', at(4, 1, 8))],
+    ['EXTENDS Naturals\na <= b == 1', already('Operator \\leq', at(3, 1, 11))],
+    ['S == {1}\nA == LET S[i \\in {}] == 1 IN 1', already("Function name `S'", at(3, 10, 25))],
+    ['S == {1}\nA == {<<i, S>> \\in {} : TRUE}\nB == {1 : S \\in {}}\nI(S) == INSTANCE Lib', twice('S', at(3, 12), S), twice('S', at(4, 11), S), twice('S', at(5, 3), S)],
+    ['S == {1}\nH(h(_)) == 1\nA == H(LAMBDA S : 1)', twice('S', at(4, 15), S)],
+    ['S == {1}\n---- MODULE In ----\nA(S) == 1\n====', twice('S', at(4, 3), S)],
+    ['CONSTANT c\nA == LET c == 1 IN c', already('Operator c', at(3, 10, 15)), twice('c', at(3, 10, 15), at(2, 10))],
+    ['A(i) == [i \\in {} |-> 1]', twice('i', at(2, 10), at(2, 3))],
+    ['A(A) == 1', already('Operator A', at(2, 1, 9))],
+    ['f[i \\in {}] == CHOOSE f \\in {} : TRUE', twice('f', at(2, 23), at(2, 1, 37))],
+    ['A == LET RECURSIVE r(_) a(r) == 1 r(i) == 1 IN 1', twice('r', at(2, 27), at(2, 20, 23))],
+    ['EXTENDS Lib\nA(Shown, I) == 1', twice('Shown', at(3, 3, 7), at(4, 1, 10, 'Lib')), twice('I', at(3, 10), at(5, 1, 22, 'Lib'))],
+    ['EXTENDS Lib\nRec(n) == 1', already('Operator Rec', at(3, 1, 11))],
+    ['INSTANCE Lib\nShown == 1', already('Operator Shown', at(3, 1, 10))],
+    ['EXTENDS Sequences\nLen(s) == 1', already('Operator Len', at(3, 1, 11))],
+    // (the user's own module, with the name of a bundled one)
+    ['EXTENDS Graphs\nEdge == 2', already('Operator Edge', at(3, 1, 9))],
+  ]) {
+    const r = run(body);
+    assert.ok(r.status === 150 && r.stdout.includes(`Semantic errors:\n\n*** Errors: ${errors.length}\n\n${errors.join('\n\n\n')}\n\n`), `${body}\n${r.stdout}`);
+  }
+  for (const body of [
+    // not in scope yet, or no longer
+    'A(x, B) == \\E A \\in {} : LET Init == 1 IN TRUE\nB == LET B == 1 IN B',
+    'A == LET a(b) == 1 b == 1 IN \\E i \\in {i \\in {} : TRUE}, j \\in {i : i \\in {}} : TRUE',
+    'A == LET a(r) == 1 RECURSIVE r(_) r(i) == r(i) IN 1',
+    'f[i \\in {f \\in {} : TRUE}] == 1',
+    '---- MODULE In ----\nA == 1\n====\nA == 2',
+    'A(Shown) == 1\nINSTANCE Lib',
+    // not brought by the other module
+    'EXTENDS Lib, FiniteSets, Bags\nA(Hid, Len, Nat, Sum, Print, Trace, _TLCTrace) == 1',
+    'INSTANCE Lib\nA(I) == 1',
+    'L == INSTANCE Lib\nA(Shown, Lib) == 1',
+    'EXTENDS Again\nA(Any) == 1',
+    'EXTENDS Reals\nInfinity == 1',
+    // not names: a field, a label, the operands of an operator symbol
+    'S == 1\nA == S :: [S |-> 1].S',
+    'H(h(_, _)) == 1\nA(_a, _b) == H(\\cup)',
+    'EXTENDS Naturals\nI(_ <= _) == INSTANCE Lib',
+    // SANY only warns
+    'I == 1\n---- MODULE In ----\nEXTENDS Lib\nI == INSTANCE Naturals\n====',
+    'Shown == 1\nINSTANCE Lib',
+    'EXTENDS Lib\nI == INSTANCE Naturals',
+  ]) {
+    const r = run(body);
+    assert.equal(r.status, 0, `${body}\n${r.stdout}`);
+  }
+  // Unlike TLC: the names of a module that grows from release to release are not held against a specification.
+  assert.equal(run('EXTENDS SequencesExt, TLCExt\nMax(Trace) == 1').status, 0);
+  fs.rmSync(dir, { recursive: true });
+});
+
 // Recursive operators are compiled as functions. The depth of the recursion is counted as the tree-walker
 // counts it, so that a definition that does not terminate is reported the same way under every setting
 // (TLC ends with a StackOverflowError of the Java machine), and one near the limit gets the same answer.

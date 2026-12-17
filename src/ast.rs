@@ -52,15 +52,21 @@ pub enum Res {
     Def(&'static Def),
 }
 
+/// The position of what is in no module's text.
+pub const NOWHERE: Loc = [0; 4];
+
 #[derive(Clone, Debug)]
 pub struct Param {
     pub name: Name,
     pub arity: usize,
+    pub loc: Loc,
 }
 
 pub struct Bound {
     pub names: Option<Vec<Name>>,
     pub tuple: Option<Vec<Name>>,
+    /// where each of the names is
+    pub locs: Box<[Loc]>,
     /// None only in a quantifier or CHOOSE over names alone (`\A x, y : P`): the parser refuses it elsewhere
     pub set: Option<Box<Node>>,
 }
@@ -103,9 +109,9 @@ pub struct DefNode {
     /// LET definitions: modules::let_closed (-1 not computed) and the value of a closed constant one
     pub closed: Cell<i8>,
     pub cval: std::cell::RefCell<Option<crate::value::Value>>,
-    /// LET definitions: the end (line, column) of the RECURSIVE declaration of the same LET that names
-    /// this operator, if there is one. From there on the name can be used before its definition.
-    pub rec: Option<(u32, u32)>,
+    /// LET definitions: the RECURSIVE declaration of this operator in the same LET, if there is one.
+    /// From there on the name can be used before its definition.
+    pub rec: Option<Param>,
 }
 
 pub struct InstSubst {
@@ -160,7 +166,7 @@ pub enum E {
     FnApp { f: Box<Node>, args: Vec<Node> },
     Dot { e: Box<Node>, field: StrId },
     Lambda { params: Vec<Param>, body: Box<Node> },
-    TQuant { names: Vec<Name>, body: Box<Node> },
+    TQuant { params: Vec<Param>, body: Box<Node> },
 }
 
 /// What a locally resolved name refers to, when that is a function definition or a zero-argument LET definition.
@@ -200,10 +206,10 @@ impl Node {
 
 pub enum Unit {
     /// (with where the declaration is: a name can be used only after it)
-    Variables(Vec<Name>, Loc),
+    Variables(Vec<Param>, Loc),
     Constants(Vec<Param>, Loc),
     /// RECURSIVE: the operators declared
-    Recursive(Vec<Name>, Loc),
+    Recursive(Vec<Param>, Loc),
     Def(DefNode),
     Instance(InstNode),
     Assume { name: Option<Name>, e: Node, loc: Loc, axiom: bool },
