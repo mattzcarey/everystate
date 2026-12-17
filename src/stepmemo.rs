@@ -581,6 +581,10 @@ impl<'a> Reads<'a> {
     /// `v`, what an instance substitutes for a variable, noted as a term (see `terms`): it is an
     /// expression on one state that reads two variables or more and gives the same every time.
     fn term(&mut self, v: &Value, primed: bool) -> bool {
+        // (a term is evaluated ahead of the property: a new string would get another place in their order)
+        if self.terms.is_some() && matches!(v, Value::Thunk(lz) if crate::compile::makes_string(lz.e, &lz.ctx)) {
+            return false;
+        }
         let (Some(terms), Value::Thunk(lz)) = (&self.terms, v) else { return false };
         if !terms.iter().any(|t| Rc::ptr_eq(&t.0, lz)) {
             let mut r = Reads::new(self.ev, self.out[0].len());

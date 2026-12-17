@@ -794,6 +794,36 @@
   "generated": 17,
   "distinct": 16
  },
+ "string-order-mapping-tostring": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-concat": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-tail": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-subseq": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-front": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-instance": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
  "string-order-no-module-named": {
   "exit": 0,
   "generated": 8,

@@ -335,6 +335,9 @@ Consequences:
 
 - Never intern a string speculatively or in a different order than the tree-walker would. Commit 3cf6732
   fixed the compiled evaluator doing exactly that for string arguments.
+- For the same reason the memo of an action property, which evaluates what an instance substitutes ahead of
+  the property (`StepMemo::terms`), does not do so where that may make a string (`compile::makes_string`,
+  which must list every such operator that is `same_again`).
 - A string first created during the search (`ToString`, concatenation) gets its id at that moment, so
   its place in the order depends on the order of exploration. The parallel workers must not decide it:
   the string table is process-wide, a worker that meets a new string uses a private id and hands the

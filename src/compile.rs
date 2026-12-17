@@ -1207,13 +1207,19 @@ pub(crate) fn reads_level(n: N, ctx: &C) -> bool {
 pub(crate) fn reads_tlc_state(n: N, ctx: &C) -> bool {
     reaches(n, ctx, TLC_STATE)
 }
+/// May evaluating `n` in `ctx` make a string, by one of the operators that are `same_again`? The text does
+/// not tell a sequence from a string, so an operator that takes either counts.
+pub(crate) fn makes_string(n: N, ctx: &C) -> bool {
+    reaches(n, ctx, STRING)
+}
 const TRACE: u8 = 0;
 const LEVEL_ONLY: u8 = 1;
 const TLC_STATE: u8 = 2;
+const STRING: u8 = 3;
 thread_local! {
     static LEVEL: std::cell::Cell<u8> = const { std::cell::Cell::new(TRACE) };
 }
-/// `reads_trace`, `reads_level` or `reads_tlc_state`, by `mode`.
+/// `reads_trace`, `reads_level`, `reads_tlc_state` or `makes_string`, by `mode`.
 fn reaches(n: N, ctx: &C, mode: u8) -> bool {
     fn def(d: &'static Def, seen: &mut HashSet<usize>) -> bool {
         let d = d.over.get().unwrap_or(d);
@@ -1225,6 +1231,12 @@ fn reaches(n: N, ctx: &C, mode: u8) -> bool {
             return match LEVEL.with(|l| l.get()) {
                 TRACE => (m.as_ref(), n.as_ref()) == ("TLCExt", "Trace"),
                 LEVEL_ONLY => (m.as_ref(), n.as_ref()) == ("TLC", "TLCGet"),
+                STRING => matches!(
+                    (m.as_ref(), n.as_ref()),
+                    ("TLC", "ToString")
+                        | ("Sequences", "\\o" | "Tail" | "SubSeq")
+                        | ("SequencesExt", "Front" | "LongestCommonPrefix" | "SubSeqs" | "IndexFirstSubSeq" | "ReplaceSubSeqAt" | "ReplaceFirstSubSeq" | "ReplaceAllSubSeqs")
+                ),
                 _ => matches!(
                     (m.as_ref(), n.as_ref()),
                     ("TLC", "TLCGet") | ("TLCExt", "Trace" | "CounterExample" | "PickSuccessor") | ("_TLCTrace" | "_JsonTrace", "_TLCState") | ("_Possible", "_Counts")
@@ -1232,7 +1244,9 @@ fn reaches(n: N, ctx: &C, mode: u8) -> bool {
             };
         }
         if let Some(inst) = &d.inst {
-            return def(inst.orig, seen) || inst.substs.iter().any(|s| node(s.e, seen));
+            // (an instance keeps the body that the configuration replaces, `expand_def_via`, and `def` does not follow it)
+            let unseen = LEVEL.with(|l| l.get()) == STRING && inst.orig.over.get().is_some_and(|o| o.builtin.get().is_none());
+            return unseen || def(inst.orig, seen) || inst.substs.iter().any(|s| node(s.e, seen));
         }
         d.body.get().is_some_and(|b| node(b, seen))
     }

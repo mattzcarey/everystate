@@ -418,6 +418,9 @@ Next == x < 3 /\\ x' = x + 1`) })),
     'reads-the-level': ['TLCGet("level") < 4 /\\ Len(q) <= 2', 'Len(q) <= 3'],
   }).map(([n, [con, inv]]) => ({ name: 'constraint-' + n, cfg: 'INIT Init\nNEXT Next\nCONSTRAINT Con\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n',
     tla: m('T', 'Integers, Sequences, TLC', `VARIABLES q, n\nBounded == Len(q) <= 2 /\\ \\A i \\in DOMAIN q : q[i] < 2\nInit == q = <<>> /\\ n \\in 0..2\nPut == \\E v \\in 0..2 : q' = Append(q, v) /\\ UNCHANGED n\nGet == q # <<>> /\\ q' = Tail(q) /\\ n' = Head(q)\nNext == Put \\/ Get\nCon == ${con}\nInv == ${inv}`) })),
+  // the strings a refinement mapping makes are in the order the property evaluates it in
+  ...['ToString', 'Concat', 'Tail', 'SubSeq', 'Front', 'Instance'].map((op) => ({
+    name: `string-order-mapping-${op.toLowerCase()}`, file: 'MadeInOrder.tla', also: ['MadeInOrderLib.tla'], cfg: `${INV}PROPERTY Refines\nCONSTANTS Make <- By${op} Cut <- Other\n` })),
   // the order of strings: TLC has seen those that are tokens of a module it read (its standard modules too,
   // and _TLCTrace always) before the others, and CHOOSE takes the first; the number of states says which
   ...[['a-standard-module', 'Naturals, Sequences', '"zz", "seq", "val", "b", "a"'], ['no-module-named', 'Naturals', '"zz", "level", "out", "d", "e"'],
