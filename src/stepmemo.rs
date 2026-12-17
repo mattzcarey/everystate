@@ -539,10 +539,10 @@ pub(crate) fn conjuncts(ev: &Evaluator, e: N, ctx: &C, depth: u32, out: &mut Vec
 }
 
 /// The variables that `e`, in no context, is a function of, for a `Mapping`. None as for `StepMemo::of_state`,
-/// and for an expression that binds no name (`x`, `r.f`, `Len(q) + 1`): looking it up would cost as much.
+/// and for an expression without a loop (`r.f`, `Len(q) + 1`, `Get(mem, 1)`): looking it up may cost more.
 pub(crate) fn mapping_reads(ev: &Evaluator, e: N) -> Option<Vec<u32>> {
     let mut r = Reads { unprimed: true, ..Reads::new(ev, ev.nvars.get()) };
-    r.of_state(e, &None).filter(|_| r.binds)
+    r.of_state(e, &None).filter(|_| r.loops)
 }
 
 /// Which variables evaluating an expression on a step may read: `out[0]` in the first state, `out[1]`
@@ -573,9 +573,9 @@ struct Reads<'a> {
     terms: Option<Vec<(Rc<Lazy>, bool)>>,
     /// something an instance substitutes was met
     via: bool,
-    /// something that binds a name was met outside the constant definitions: a quantifier, a constructor,
-    /// an operator with parameters
-    binds: bool,
+    /// a loop was met outside the constant definitions: a quantifier, a constructor, a recursion, an
+    /// operator given as an argument
+    loops: bool,
     /// any prime is refused, so no recursive definition can put its arguments under one
     unprimed: bool,
 }
@@ -584,7 +584,7 @@ fn at(c: &C) -> usize {
 }
 impl<'a> Reads<'a> {
     fn new(ev: &'a Evaluator, nvars: usize) -> Self {
-        Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000, terms: None, via: false, binds: false, unprimed: false }
+        Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000, terms: None, via: false, loops: false, unprimed: false }
     }
     /// The variables an expression on one state reads. None when it reads the next state, and as for `expr`.
     fn of_state(&mut self, e: N, ctx: &C) -> Option<Vec<u32>> {
@@ -610,9 +610,10 @@ impl<'a> Reads<'a> {
             return false;
         }
         self.left -= 1;
-        self.binds |= match &n.e {
-            E::App { args, r, .. } => !args.is_empty() && !matches!(r.get(), Res::Def(d) if d.resolved().builtin.get().is_some_and(|b| b.ops == 0)),
-            e => matches!(e, E::Quant { .. } | E::FnDef { .. } | E::SetMap { .. } | E::Choose { .. } | E::SetFilter { .. }),
+        self.loops |= match &n.e {
+            E::App { args, r, .. } => matches!(r.get(), Res::Def(d) if args.len() < d.params.len() || d.resolved().builtin.get().is_some_and(|b| b.ops != 0)),
+            E::Let { defs, .. } => defs.iter().any(|d| matches!(d, LetDef::Def(d) if d.rec.is_some())),
+            e => matches!(e, E::Quant { .. } | E::FnDef { .. } | E::SetMap { .. } | E::Choose { .. } | E::SetFilter { .. } | E::Lambda { .. }),
         };
         match &n.e {
             E::Op(K::Prime, a) => self.expr(&a[0], true, ctx),
@@ -650,9 +651,9 @@ impl<'a> Reads<'a> {
                         }),
                     },
                     Res::Def(d) => {
-                        let binds = self.binds;
+                        let loops = self.loops;
                         let under = self.def(d, primed, &base_of(ctx), false);
-                        self.binds = binds || self.binds && crate::modules::def_level(d) > 0;
+                        self.loops = loops || self.loops && (!args.is_empty() || crate::modules::def_level(d) > 0);
                         self.again(under, args, ctx)
                     }
                     Res::Local => self.local(n, *name, primed, ctx),
@@ -782,7 +783,10 @@ impl<'a> Reads<'a> {
         match self.under.get(&(me, at(base))) {
             Some(Some(u)) => return Some(u.clone()),
             // (a recursive definition, met again inside itself: any of its arguments may be)
-            Some(None) => return Some(vec![!self.unprimed; d.params.len()]),
+            Some(None) => {
+                self.loops = true;
+                return Some(vec![!self.unprimed; d.params.len()]);
+            }
             None => {}
         }
         self.under.insert((me, at(base)), None);

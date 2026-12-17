@@ -972,7 +972,7 @@ What makes it right:
 - A value with something left to evaluate (a lazy set or function) is not kept, nor is an error, and a
   value found counts as a read of the state (rule 2).
 
-`e` is still evaluated only where it is used. An `e` that binds no name (`x`, `r.f`, `Len(q)`) has no memo,
+`e` is still evaluated only where it is used. An `e` without a loop (`r.f`, `Get(mem, 1)`) has no memo,
 and there is none with `EVERYSTATE_EVAL=tree`. A memo is emptied when it holds about 2^16 values, parts
 included (a few MB per mapping and thread, or one entry if that is larger), and before a worker lets go
 of values (`Nums::end_level`).
