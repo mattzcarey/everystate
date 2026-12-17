@@ -933,9 +933,13 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: Share) -> R<C> {
     build_with(sc, cx, share, &RefCell::default())
 }
 /// `callers`: the contexts made so far for the scopes of arguments. (Made again for each of k parameters,
-/// d calls deep, they would be k^d.)
+/// d calls deep, they would be k^d.) For `Share::Thunks` only: in a context that the arguments of an action
+/// share, one of them builds a function whose body the enumerator is to enter for another.
 fn build_with(sc: &Rc<Sc>, cx: &Cx, share: Share, callers: &RefCell<Vec<(*const Sc, C)>>) -> R<C> {
     let caller = |sc: &Rc<Sc>| -> R<C> {
+        if share != Share::Thunks {
+            return build(sc, cx, share);
+        }
         if let Some((_, ctx)) = callers.borrow().iter().rfind(|c| c.0 == Rc::as_ptr(sc)) {
             return Ok(ctx.clone());
         }
