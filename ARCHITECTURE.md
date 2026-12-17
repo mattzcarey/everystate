@@ -444,6 +444,16 @@ replaces by a definition) or a definition, and `unfolded` for a parameter or a n
 its old value, the step cache notes a read of that value. Left to the tree-walker are, among others, operators
 as arguments (`SelectSeq`, the folds), `ENABLED`, a prime on more than a variable and a lazy filter.
 
+An operator of an instance without parameters is inlined like any other, and an action that `Next` was split
+into inside an instance is compiled there. The scope then starts from the tree-walker's own environment of the
+instance (`env_of`), in which `global` looks up what is substituted: a variable for a variable is that variable,
+an operator is inlined, and any other expression is left to its thunk (`Comp::substituted`). The same text means
+something else in each instance, and a CONSTANT may stand for the state. So what is kept for a definition (a
+constant's value when it is explicit and small, a `RecFn`, a `FnPt`) is kept by definition and environment (`InEnv`), what the tree-walker
+keeps on the syntax tree (`Def::cache`, `cval`, `kept`) is not used, and whether something is constant is asked
+of `reads`, not of its level. `I(p)!Op` inside an action is a fallback, and so is an operator of an instance
+inside another that substitutes more than literals, operators, constants and variables (`instance_env`).
+
 A plan that falls back more than four times per evaluation over its first 512 evaluations is switched off
 (`Usage`). `EVERYSTATE_EVAL=tree` turns compilation off.
 
@@ -500,7 +510,7 @@ counter (`enter_def`, and `counted` around the inlined definitions on the way to
 compiled call gives up a hundred levels before the limit, so that the tree-walker decides and words what
 happens at the limit. A function-valued operand of `f[x]` that is a parameter, or a definition whose
 body is a function constructor, is not built: it stays a `LazyFcn`, as in the tree-walker, and is applied
-point by point by a compiled copy of the constructor's body where it has no context (`FnPt`, `apply_lazy`).
+point by point by a compiled copy of the constructor's body where its context is none or the environment of an instance (`FnPt`, `apply_lazy`).
 Such a function is the value of `f` in `f[x]` only: any other use of the parameter evaluates the argument
 in full (`by_name` with `whole`), and a definition that reads the next state is left to the tree-walker.
 A recursive function that a plan uses as a value stays unevaluated until it is assigned (`Evaluator::settle`);

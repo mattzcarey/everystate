@@ -1270,6 +1270,41 @@ Inv == x = 2`) },
     expression: ['y + z', "\\/ I!Zero /\\ y' = 1 /\\ z' = z\n        \\/ ~I!Zero /\\ z < 2 /\\ z' = z + 1 /\\ y' = y\n        \\/ I!Zero"],
   }).map(([n, [e, next]]) => ({ name: 'quick-test-substituted-' + n, cfg: INV, also: ['QuickInner.tla'],
     tla: m('QuickOuter', 'Naturals', `VARIABLES y, z\nI == INSTANCE QuickInner WITH v <- ${e}\nInit == y = 0 /\\ z = 0\nNext == ${next}\nInv == z <= 2`) })),
+  // operators of an instance, compiled. The same definition of InstLib is used outside any instance, in
+  // one with constants and in one that substitutes the state; its values show in the states generated.
+  ...Object.entries({
+    constant: 'Ways(%Size)', lazy: '({1} \\in %Lazy => Ways(1))', member: '(%Member(2) => Ways(1))', closed: 'Ways(%Closed(0))',
+    memo: '\\E n \\in {0, y} : Ways(%Memo(n))', function: 'Ways(%Plus[1])', recursive: 'Ways(%Times(2))', operator: 'Ways(%Applied)',
+    fails: 'Ways(%Plus[4 * x + 2])',
+  }).map(([n, e]) => ({ name: 'instance-' + n, cfg: INV + 'CONSTANTS K = 1 Op <- Two\n', also: ['InstLib.tla'],
+    tla: m('InstValues', 'InstLib', `VARIABLES x, y
+Two(n) == 2
+AddX(n) == n + x
+A == INSTANCE InstLib WITH K <- 2
+B == INSTANCE InstLib WITH K <- x, Op <- AddX
+Ways(n) == \\E i \\in 0..n : TRUE
+Init == x = 0 /\\ y = 0
+Next == \\/ x' = (x + 1) % 4 /\\ y' = y
+        \\/ (${['', 'A!', 'B!'].map(i => `(${e.replace('%', i)})`).join(' \\/ ')}) /\\ y' = 1 - y /\\ x' = x
+Inv == TRUE`) })),
+  // ... and its actions: on swapped variables, split by Next or inside an action, with parameters, with
+  // an expression for a variable, with a variable for a constant, and with a definition that the configuration replaces
+  ...Object.entries({
+    split: ['I!Step \\/ J!Step', 'TRUE'], inside: ['x + y < 4 /\\ (I!Step \\/ J!Step)', 'TRUE'], violated: ['I!Step \\/ J!Step', 'J!Small'],
+    parameter: ['\\E t \\in 2..3 : P(t)!Copy \\/ (x < t /\\ P(t)!Up)', 'P(3)!Small'],
+    expression: ['I!Up \\/ (Sum!Small /\\ y\' = 1 - y /\\ x\' = x)', 'Sum!Small \\/ y = 1'],
+    exists: ['I!Up \\/ X!Some(I!Copy)', 'TRUE'], value: ['I!Step', 'x < 2', 'CONSTANT Limit = [InstCounter]1\n'],
+  }).map(([n, [next, inv, cfg = '']]) => ({ name: 'instance-action-' + n, cfg: INV + 'CONSTRAINT Bound\n' + cfg, also: ['InstLib.tla', 'InstCounter.tla'],
+    tla: m('InstActions', 'Naturals', `VARIABLES x, y
+I == INSTANCE InstCounter WITH v <- x, w <- y, Top <- 3
+J == INSTANCE InstCounter WITH v <- y, w <- x, Top <- 1 + 1
+P(t) == INSTANCE InstCounter WITH v <- x, w <- y, Top <- t
+Sum == INSTANCE InstCounter WITH v <- x + y, w <- y, Top <- 3
+X == INSTANCE InstLib WITH K <- x, Op <- LAMBDA n : n
+Init == x = 0 /\\ y = 0
+Bound == y < 5
+Next == ${next}
+Inv == ${inv}`) })),
   // The step cache keys a unit on whether a value is in a variable (`c \in var`, `BagIn(c, var)`): what
   // was noted while the variable held a set says nothing once it holds a tuple, a record or a function,
   // where `\in` is an error, nor does what was noted of a bag once it holds a set, which BagIn refuses

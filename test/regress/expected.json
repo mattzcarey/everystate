@@ -5419,6 +5419,86 @@
   "generated": 3,
   "distinct": 2
  },
+ "instance-constant": {
+  "exit": 0,
+  "generated": 93,
+  "distinct": 8
+ },
+ "instance-lazy": {
+  "exit": 0,
+  "generated": 43,
+  "distinct": 8
+ },
+ "instance-member": {
+  "exit": 0,
+  "generated": 45,
+  "distinct": 8
+ },
+ "instance-closed": {
+  "exit": 0,
+  "generated": 93,
+  "distinct": 8
+ },
+ "instance-memo": {
+  "exit": 0,
+  "generated": 111,
+  "distinct": 8
+ },
+ "instance-function": {
+  "exit": 0,
+  "generated": 93,
+  "distinct": 8
+ },
+ "instance-recursive": {
+  "exit": 0,
+  "generated": 105,
+  "distinct": 8
+ },
+ "instance-operator": {
+  "exit": 0,
+  "generated": 77,
+  "distinct": 8
+ },
+ "instance-fails": {
+  "exit": 75,
+  "generated": 54,
+  "distinct": 6
+ },
+ "instance-action-split": {
+  "exit": 0,
+  "generated": 170,
+  "distinct": 20
+ },
+ "instance-action-inside": {
+  "exit": 0,
+  "generated": 69,
+  "distinct": 14
+ },
+ "instance-action-violated": {
+  "exit": 12,
+  "generated": 24,
+  "distinct": 11
+ },
+ "instance-action-parameter": {
+  "exit": 0,
+  "generated": 79,
+  "distinct": 12
+ },
+ "instance-action-expression": {
+  "exit": 0,
+  "generated": 14,
+  "distinct": 8
+ },
+ "instance-action-exists": {
+  "exit": 0,
+  "generated": 122,
+  "distinct": 12
+ },
+ "instance-action-value": {
+  "exit": 0,
+  "generated": 13,
+  "distinct": 4
+ },
  "member-read-set-then-tuple": {
   "exit": 75,
   "generated": 6,

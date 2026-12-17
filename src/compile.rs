@@ -21,11 +21,11 @@
 use crate::ast::*;
 use crate::eval::*;
 use crate::intern::*;
-use crate::modules::{for_children, level_of, tail_fn, BFn, Builtin, Def};
+use crate::modules::{for_children, level_of, tail_fn, BFn, Builtin, Def, Inst};
 use crate::stepcache::{self as sc_, DOp, Loc, Table, Write};
 use crate::value::*;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -319,7 +319,8 @@ struct Sc {
     next: Option<Rc<Sc>>,
 }
 enum ScK {
-    /// the bottom: the context the tree-walker starts from (an action's own context, or none)
+    /// the bottom: the context the tree-walker starts from (an action's own context, the environment of
+    /// an instance, or none)
     Root(C),
     Slot { name: Name, slot: usize },
     At { slot: usize },
@@ -399,7 +400,7 @@ struct FoldMap {
     f: CE,
     n: N,
     pts: FnPts,
-    last: RefCell<Option<(usize, Rc<FnPt>)>>,
+    last: RefCell<Option<(InEnv, Rc<FnPt>)>>,
 }
 impl Fold {
     /// The value of the call whose frame is `cx.f`, entered at depth `cd`. `body`: the definition as
@@ -568,7 +569,8 @@ fn memo_keys(d: &'static DefNode, head: &Rc<Sc>) -> Option<Vec<CE>> {
             _ => return None,
         }
     }
-    (!keys.is_empty()).then_some(keys)
+    // (an instance may substitute a variable for what `let_free` takes for a constant)
+    (!keys.is_empty() && reads(&d.body, head) == Reads::Constants).then_some(keys)
 }
 /// The values a definition was found to have, by the values of the names it is a function of
 /// (`memo_keys`). A site where fewer than half of the evaluations are found stops looking.
@@ -905,7 +907,7 @@ enum Pat {
     Names(Vec<usize>),
     Tuple(Vec<usize>),
 }
-type FnPts = Rc<RefCell<std::collections::HashMap<usize, Rc<FnPt>>>>;
+type FnPts = Rc<RefCell<HashMap<InEnv, Rc<FnPt>>>>;
 
 /// The tree-walker's context for a scope, from the current frame. The thunks of the parameters and the
 /// cells of the LET definitions have the values the compiled code has already computed.
@@ -1004,7 +1006,9 @@ fn debug_fb(seen: &Cell<bool>, what: &str, node: N) {
 /// What evaluating an expression may look at (`reads`), from least to most.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reads {
-    /// the current state at most: nothing is primed or assigned
+    /// no variable (a bound variable counts as a constant)
+    Constants,
+    /// the current state: nothing is primed or assigned
     State,
     /// ENABLED: the value depends on the current state alone, but a name in it may be primed
     Enabled,
@@ -1012,8 +1016,8 @@ enum Reads {
     Next,
 }
 /// What `n` may look at in the scope `sc`, through the definitions it reaches and through the
-/// expressions its local names stand for. (`level_of` takes a local name for a constant, also `a` in
-/// `LET a == x' IN ..`.)
+/// expressions its names stand for. (`level_of` takes a local name for a constant, also `a` in
+/// `LET a == x' IN ..`, and a CONSTANT whatever an instance substitutes for it.)
 fn reads(n: N, sc: &Rc<Sc>) -> Reads {
     let mut w = ReadsWalk::default();
     let mut most = w.expr(n, sc);
@@ -1026,7 +1030,7 @@ fn reads(n: N, sc: &Rc<Sc>) -> Reads {
 #[derive(Default)]
 struct ReadsWalk {
     /// the definitions looked at, and the expressions of local names with their scopes
-    defs: HashSet<*const Def>,
+    defs: HashSet<InEnv>,
     locals: HashSet<(*const Node, *const Sc)>,
     /// the constants and variables met, and the substitutions of the instances met: those for these count
     decls: HashSet<Name>,
@@ -1043,19 +1047,23 @@ impl ReadsWalk {
                 Res::Def(d) => {
                     // (not the action given to `Can(A) == ENABLED A`)
                     let args = args.iter().enumerate().filter(|(i, _)| !crate::modules::param_only_enabled(d, *i));
-                    return args.fold(self.def(d.resolved()), |most, (_, a)| most.max(self.expr(a, sc)));
+                    return args.fold(self.def(d.resolved(), &env_of(sc)), |most, (_, a)| most.max(self.expr(a, sc)));
                 }
                 Res::Decl(d) => {
                     self.decls.insert(d.name);
-                    d.subst.get().map_or(Reads::State, |d| self.def(d.resolved()))
+                    match ev().env_lookup(&env_of(sc), d.name) {
+                        Some(v) => self.value(&v),
+                        None if d.is_var => Reads::State,
+                        None => d.subst.get().map_or(Reads::Constants, |d| self.def(d.resolved(), &None)),
+                    }
                 }
                 Res::Local => match local_expr(n, sc) {
                     Some((e, sc)) if self.locals.insert((e, Rc::as_ptr(&sc))) => self.expr(e, &sc),
-                    _ => Reads::State,
+                    _ => Reads::Constants,
                 },
                 Res::None => Reads::Next,
             },
-            _ => Reads::State,
+            _ => Reads::Constants,
         };
         for_children(n, &mut |c| {
             if most < Reads::Next {
@@ -1065,19 +1073,33 @@ impl ReadsWalk {
         most
     }
     /// `d` itself (which an instance keeps) and what the configuration replaces it by.
-    fn def(&mut self, d: &'static Def) -> Reads {
-        if !self.defs.insert(d) {
-            return Reads::State;
+    fn def(&mut self, d: &'static Def, env: &C) -> Reads {
+        if !self.defs.insert(in_env(d, env)) {
+            return Reads::Constants;
         }
-        let top = top_scope();
-        let mut most = d.over.get().map_or(Reads::State, |o| self.def(o));
+        let top = top_scope(env);
+        let mut most = d.over.get().map_or(Reads::Constants, |o| self.def(o, env));
         if let Some(inst) = &d.inst {
-            most = most.max(self.def(inst.orig));
+            most = most.max(self.def(inst.orig, &None));
             self.substs.extend(inst.substs.iter().map(|s| (s, top.clone())));
         } else if let (None, Some(body)) = (d.builtin.get(), d.body.get()) {
             most = most.max(self.expr(body, &top));
         }
         most
+    }
+    /// What an instance substitutes.
+    fn value(&mut self, v: &Value) -> Reads {
+        let (e, ctx) = match v {
+            Value::Thunk(lz) => (lz.e, &lz.ctx),
+            Value::Closure(c) => (c.body, &c.ctx),
+            Value::DefRef(r) => return self.def(r.def, &r.base),
+            _ => return Reads::Constants,
+        };
+        // (its local names are the parameters of the instance)
+        locals(ctx).fold(self.expr(e, &top_scope(ctx)), |most, c| match &c.val {
+            Bind::Val(v) => most.max(self.value(v)),
+            _ => Reads::Next,
+        })
     }
 }
 /// `node` evaluated by the tree-walker (`share`: see `build`).
@@ -1358,7 +1380,10 @@ fn reaches(n: N, ctx: &C, mode: u8) -> bool {
     r
 }
 fn impure_def(d: &'static Def, seen: &mut HashSet<usize>) -> bool {
-    let d = d.over.get().unwrap_or(d);
+    impure_own(d.resolved(), seen)
+}
+/// `impure` of `d` itself, whatever the configuration replaces it by.
+fn impure_own(d: &'static Def, seen: &mut HashSet<usize>) -> bool {
     if !seen.insert(d as *const Def as usize) {
         return false;
     }
@@ -1368,7 +1393,9 @@ fn impure_def(d: &'static Def, seen: &mut HashSet<usize>) -> bool {
     }
     if let Some(inst) = &d.inst {
         // a definition of an instantiated module: the original and what is substituted into it
-        return impure_def(inst.orig, seen) || inst.substs.iter().any(|s| impure(s.e, seen));
+        // (it keeps its own body unless a value replaces it: `Evaluator::expand_def_via`)
+        let own = inst.orig.resolved().builtin.get().is_none();
+        return impure_def(inst.orig, seen) || (own && impure_own(inst.orig, seen)) || inst.substs.iter().any(|s| impure(s.e, seen));
     }
     match d.body.get() {
         Some(b) => impure(b, seen),
@@ -1447,11 +1474,13 @@ struct Comp {
     quick: Vec<QTest>,
     quick_open: bool,
     /// the recursive definitions met so far (None: one that cannot be compiled as a function)
-    recs: std::collections::HashMap<usize, Option<Rc<RecFn>>>,
+    recs: HashMap<InEnv, Option<Rc<RecFn>>>,
     /// whether a definition can reach itself (`recursive`), for all the plans of one `compile`: the
     /// answer takes a walk over everything the definition can reach
     reaches: Rc<RefCell<std::collections::HashMap<usize, bool>>>,
-    /// the function constructors compiled for application, by the address of their node
+    /// the constant definitions of instances, for all the plans of one `compile`
+    constants: Rc<RefCell<HashMap<InEnv, Rc<CE>>>>,
+    /// the function constructors compiled for application, by their node and environment
     fnpts: FnPts,
     /// set while compiling an expression that may call a recursive definition: the inlined definitions
     /// around such a call count as nested applications (`DEPTH_MAX`)
@@ -1802,7 +1831,7 @@ fn qterm(n: N, sc: &Rc<Sc>, depth: u32) -> Option<QTerm> {
     }
     let (n, ref sc) = unfolded(n, sc);
     match &n.e {
-        E::App { args, .. } => match global(n)? {
+        E::App { args, .. } => match global(n, sc)? {
             Global::Var(var) => Some(QTerm { var, path: vec![] }),
             Global::Builtin(d, _) if args.len() == 1 && name_str(d.module).as_ref() == "Sequences" && name_str(d.name).as_ref() == "Head" => {
                 let mut t = qterm(&args[0], sc, depth + 1)?;
@@ -1847,10 +1876,10 @@ fn qtest(n: N, sc: &Rc<Sc>) -> Option<QTest> {
                 E::Bool(b) => QKind::Bool(*b),
                 E::Op(K::Tuple, e) if e.is_empty() => QKind::NoItems,
                 E::Op(K::SetEnum, e) if e.is_empty() => QKind::NoElems,
-                E::App { args, .. } if args.is_empty() => match global(&a[1]) {
+                E::App { args, .. } if args.is_empty() => match global(&a[1], sc) {
                     Some(Global::Val(v)) => QKind::Val(v),
                     // (as `Comp::def_app` takes a constant definition)
-                    Some(Global::Def(d, _)) if d.params.is_empty() && crate::modules::def_level(d) == 0 => QKind::Def(d),
+                    Some(Global::Def(d, _, None)) if d.params.is_empty() && crate::modules::def_level(d) == 0 => QKind::Def(d),
                     _ => QKind::Val(qconst(&a[1], sc, 0)?),
                 },
                 _ => return None,
@@ -1988,9 +2017,49 @@ fn local_expr(n: N, sc: &Rc<Sc>) -> Option<(N, Rc<Sc>)> {
         _ => None,
     }
 }
-/// The scope of the body of a module's definition, under its parameters.
-fn top_scope() -> Rc<Sc> {
-    Rc::new(Sc { k: ScK::Root(None), next: None })
+/// The scope of the body of a module's definition, under its parameters, in the environment `env`.
+fn top_scope(env: &C) -> Rc<Sc> {
+    Rc::new(Sc { k: ScK::Root(env.clone()), next: None })
+}
+/// The environment of the instance `sc` is inside of: the tree-walker's own, which binds the module's
+/// constants and variables to what is substituted for them (`Evaluator::build_env`). None outside any.
+fn env_of(mut sc: &Rc<Sc>) -> C {
+    while let Some(below) = &sc.next {
+        sc = below;
+    }
+    let ScK::Root(ctx) = &sc.k else { unreachable!() };
+    base_of(ctx)
+}
+/// The bindings of a context above its environment, innermost first.
+fn locals(ctx: &C) -> impl Iterator<Item = &Rc<Ctx>> {
+    std::iter::successors(ctx.as_ref(), |c| c.next.as_ref()).take_while(|c| !c.env)
+}
+/// A part of a module in an environment, as a key: in another instance it means something else.
+type InEnv = (usize, usize);
+fn in_env<T>(part: &T, env: &C) -> InEnv {
+    (part as *const T as usize, env.as_ref().map_or(0, |e| Rc::as_ptr(e) as usize))
+}
+/// The environment of the instance without parameters that `d` is an operator of, used in the environment
+/// `outer`. It is the same context every time, so that it can be part of a key: the tree-walker keeps
+/// that of an outermost instance, and that of one inside another is kept here. None: it cannot be kept.
+fn instance_env(d: &'static Def, inst: &Inst, outer: &C) -> Option<C> {
+    thread_local! {
+        /// (with `outer`, so that no other context gets its address)
+        static NESTED: RefCell<HashMap<InEnv, (Option<C>, C)>> = RefCell::default();
+    }
+    let make = || ev().build_env(d, &[], outer);
+    if outer.is_none() {
+        return Some(make());
+    }
+    // (the tree-walker makes new thunks at each use: none may have a value of its own to keep)
+    let lasts = || {
+        inst.substs.iter().all(|s| match &s.e.e {
+            E::Num(_) | E::Str(..) | E::Bool(_) | E::Lambda { .. } => true,
+            E::App { args, r, .. } => args.is_empty() && !matches!(r.get(), Res::Def(d) if d.params.is_empty()),
+            _ => false,
+        })
+    };
+    NESTED.with_borrow_mut(|envs| envs.entry(in_env(&*inst.substs, outer)).or_insert_with(|| (lasts().then(make), outer.clone())).0.clone())
 }
 fn lookup_at(sc: &Rc<Sc>) -> Option<usize> {
     let mut cur = Some(sc);
@@ -2088,24 +2157,17 @@ fn one_bound(b: &'static Bound) -> Option<(Name, N)> {
 /// `n` does not depend on the state, on a bound variable, a parameter or a LET definition: its value is
 /// the same wherever it is evaluated. (A conservative test: an expression that binds names of its own is
 /// not taken.)
-fn closed_const(n: N) -> bool {
+fn closed_const(n: N, sc: &Rc<Sc>) -> bool {
     fn walk(n: N) -> bool {
         match &n.e {
             E::Num(_) | E::Str(..) | E::Bool(_) => true,
             E::Op(_, a) => a.iter().all(walk),
-            E::App { args, sel: None, r, .. } => {
-                args.iter().all(walk)
-                    && match r.get() {
-                        Res::Decl(d) => !d.is_var,
-                        Res::Def(d) => d.over.get().unwrap_or(d).inst.is_none(),
-                        _ => false,
-                    }
-            }
+            E::App { args, r, .. } => args.iter().all(walk) && matches!(r.get(), Res::Decl(_) | Res::Def(_)),
             E::Rec(fields, _) => fields.iter().all(|(_, x)| walk(x)),
             _ => false,
         }
     }
-    walk(n) && crate::modules::level_of(n) == 0
+    walk(n) && reads(n, sc) == Reads::Constants
 }
 /// What a name that is not local denotes.
 enum Global {
@@ -2113,24 +2175,52 @@ enum Global {
     /// a constant with its value
     Val(Value),
     Builtin(&'static Def, &'static Builtin),
-    /// a definition, also one the configuration replaces a constant by, and its body
-    Def(&'static Def, N),
+    /// a definition, also one that replaces a constant, its body and the environment of that
+    Def(&'static Def, N, C),
+    /// the expression an instance substitutes for a constant or a variable, unless that is one of the above
+    /// (`lazy`: a function constructor for a constant, which its thunk keeps unevaluated once it was an argument)
+    Subst { lazy: bool },
 }
-/// None: `n` is not such a name, or is one that is left to the tree-walker.
-fn global(n: N) -> Option<Global> {
+/// None: `n` is not such a name, or is one that is left to the tree-walker. (As `Evaluator::expand_app`.)
+fn global(n: N, sc: &Rc<Sc>) -> Option<Global> {
     let E::App { args, r, .. } = &n.e else { return None };
-    let d = match r.get() {
-        Res::Def(d) => d.resolved(),
-        Res::Decl(d) if d.is_var => return usize::try_from(d.idx.get()).ok().map(Global::Var),
-        Res::Decl(d) => match d.subst.get() {
-            Some(d) => d.resolved(),
-            None => return d.value.borrow().clone().filter(|v| args.is_empty() && plain(v)).map(Global::Val),
+    let val = |v: Value| (args.is_empty() && plain(&v)).then_some(Global::Val(v));
+    let (d, mut env) = match r.get() {
+        Res::Def(d) => (d, env_of(sc)),
+        Res::Decl(d) => match (ev().env_lookup(&env_of(sc), d.name), d.subst.get()) {
+            (Some(Value::Thunk(lz)), _) if args.is_empty() => {
+                let sc = top_scope(&lz.ctx);
+                if d.is_var {
+                    return Some(var_of(lz.e, &sc).map_or(Global::Subst { lazy: false }, Global::Var));
+                }
+                // (a constant definition is built once in any case)
+                let built = matches!(global(lz.e, &sc), Some(Global::Def(d, _, None)) if d.params.is_empty() && crate::modules::def_level(d) == 0);
+                return Some(Global::Subst { lazy: !built && tail_fn(lz.e) });
+            }
+            (Some(Value::DefRef(r)), _) => (r.def, r.base.clone()),
+            (Some(v), _) => return val(v),
+            (None, _) if d.is_var => return usize::try_from(d.idx.get()).ok().map(Global::Var),
+            (None, Some(d)) => (d, None),
+            (None, None) => return val(d.value.borrow().clone()?),
         },
         Res::Local | Res::None => return None,
     };
+    let mut d = d.resolved();
+    while let Some(inst) = &d.inst {
+        if inst.nparams > 0 || d.over.get().is_some() {
+            return None;
+        }
+        env = instance_env(d, inst, &env)?;
+        d = match inst.orig.over.get() {
+            None => inst.orig,
+            // (a value the configuration gives; for other replacements see `expand_def_via`)
+            Some(o) if o.builtin.get().is_some() && inst.orig.inst.is_none() => o,
+            Some(_) => return None,
+        };
+    }
     Some(match d.builtin.get() {
         Some(bi) => Global::Builtin(d, bi),
-        None => Global::Def(d, d.body.get()?),
+        None => Global::Def(d, d.body.get()?, env),
     })
 }
 /// What `n` stands for, and the scope of that, past the names the enumerator looks through for a variable
@@ -2140,9 +2230,10 @@ fn unfolded(mut n: N, sc: &Rc<Sc>) -> (N, Rc<Sc>) {
     // (bounded: a RECURSIVE definition can be its own name)
     for _ in 0..32 {
         let next = match &n.e {
-            E::App { args, r, .. } if args.is_empty() => match (r.get(), global(n)) {
+            E::App { args, r, .. } if args.is_empty() => match (r.get(), global(n, &sc)) {
                 (Res::Local, _) => local_expr(n, &sc),
-                (Res::Def(_), Some(Global::Def(d, body))) if d.params.is_empty() => Some((body, top_scope())),
+                // (not an operator of an instance: `UNCHANGED I!vars` assigns nothing)
+                (Res::Def(named), Some(Global::Def(d, body, env))) if d.params.is_empty() && named.resolved().inst.is_none() => Some((body, top_scope(&env))),
                 _ => None,
             },
             _ => None,
@@ -2154,7 +2245,8 @@ fn unfolded(mut n: N, sc: &Rc<Sc>) -> (N, Rc<Sc>) {
 }
 /// The variable `n` stands for.
 fn var_of(n: N, sc: &Rc<Sc>) -> Option<usize> {
-    match global(unfolded(n, sc).0) {
+    let (n, sc) = unfolded(n, sc);
+    match global(n, &sc) {
         Some(Global::Var(idx)) => Some(idx),
         _ => None,
     }
@@ -2182,7 +2274,7 @@ fn is_condition(n: N, sc: &Rc<Sc>) -> bool {
         E::Op(K::And | K::Or | K::Imp | K::If | K::Unchanged | K::BoxAct | K::AngleAct | K::Cdot, _) | E::Quant { .. } | E::Case { .. } | E::Let { .. } => false,
         E::App { name, args, r, .. } => match r.get() {
             Res::Local => args.is_empty() && matches!(lookup(sc, *name), Found::Slot(_) | Found::Const(_)),
-            _ => matches!(global(n), Some(Global::Var(_) | Global::Val(_) | Global::Builtin(..))),
+            _ => matches!(global(n, sc), Some(Global::Var(_) | Global::Val(_) | Global::Builtin(..))),
         },
         // the enumerator enters the body of a lazily evaluated function; a state variable is not one
         E::FnApp { f, .. } => var_of(f, sc).is_some(),
@@ -2192,7 +2284,7 @@ fn is_condition(n: N, sc: &Rc<Sc>) -> bool {
 
 impl Comp {
     fn new(cache: bool, plan_id: u32) -> Comp {
-        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![] }
+        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), constants: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![] }
     }
     /// The compiled bounds of a quantifier and the scope of its body. None when a bound has no set.
     fn bounds(&mut self, bounds: &'static [Bound], sc: &Rc<Sc>) -> Option<(Bnds, Rc<Sc>)> {
@@ -2325,7 +2417,7 @@ impl Comp {
         let (name, r) = match &f.e {
             E::App { name, args, r, .. } if args.is_empty() => (name, r),
             // `g[a]` of `g[a][x]`, with `g` a constant definition that is a function constructor (`eval_lazy`)
-            E::FnApp { f: g, args } if args.len() == 1 && matches!(global(g), Some(Global::Def(d, _)) if crate::modules::def_level(d) == 0) => {
+            E::FnApp { f: g, args } if args.len() == 1 && matches!(global(g, sc), Some(Global::Def(d, _, None)) if crate::modules::def_level(d) == 0) => {
                 let (g, a) = (self.lazy_operand(g, sc)?, self.expr(&args[0], sc));
                 return Some(Box::new(move |cx| match (g(cx)?, a(cx)?) {
                     (Value::LazyFcn(lf), a) => {
@@ -2358,16 +2450,15 @@ impl Comp {
             },
             Res::Def(_) => {
                 // a definition that is a function constructor: `f[x \in S] == e`
-                let Some(Global::Def(d, body)) = global(f) else { return None };
+                let Some(Global::Def(d, body, env)) = global(f, sc) else { return None };
                 if !d.params.is_empty() || !matches!(body.e, E::FnDef { .. }) {
                     return None;
                 }
-                let level = crate::modules::def_level(d);
-                if level >= 2 {
+                if reads(f, sc) == Reads::Next {
                     // (what reads the next state is left to the tree-walker, see `fallback`)
                     return None;
                 }
-                if level == 0 {
+                if env.is_none() && crate::modules::def_level(d) == 0 {
                     // a constant: the tree-walker evaluates it once and keeps the value on the definition
                     return Some(Box::new(move |cx| {
                         if let Some(v) = d.cache.borrow().as_ref() {
@@ -2377,10 +2468,10 @@ impl Comp {
                         cx.ev.eval_lazy(f, &None)
                     }));
                 }
-                self.fn_pt(body);
-                let id = body as *const Node as usize;
+                self.fn_pt(body, &env);
+                let id = in_env(body, &env);
                 if !self.fnpts.borrow().get(&id).is_some_and(|p| p.memo.is_some()) {
-                    return Some(Box::new(move |_| Ok(Value::LazyFcn(LazyFcn::new(body, None)))));
+                    return Some(Box::new(move |_| Ok(Value::LazyFcn(LazyFcn::new(body, env.clone())))));
                 }
                 // one function for the run of the plan, whose state does not change (`FnMemo`), so that its
                 // domain is evaluated once: not while the step cache records what is read, nor while the
@@ -2388,14 +2479,14 @@ impl Comp {
                 let last: RefCell<(u64, Option<Rc<LazyFcn>>)> = RefCell::new((0, None));
                 Some(Box::new(move |cx| {
                     if cx.rec_on.get() || cx.ev.init_mode.get() {
-                        return Ok(Value::LazyFcn(LazyFcn::new(body, None)));
+                        return Ok(Value::LazyFcn(LazyFcn::new(body, env.clone())));
                     }
                     let run = cx.ev.plan_run.get();
                     let mut l = last.borrow_mut();
                     match &l.1 {
                         Some(f) if l.0 == run => Ok(Value::LazyFcn(f.clone())),
                         _ => {
-                            let f = LazyFcn::new(body, None);
+                            let f = LazyFcn::new(body, env.clone());
                             *l = (run, Some(f.clone()));
                             Ok(Value::LazyFcn(f))
                         }
@@ -2412,9 +2503,9 @@ impl Comp {
     }
 
     /// Compiles the function constructor `fd` for application (`FnPt`), unless it is recursive.
-    fn fn_pt(&mut self, fd: N) {
+    fn fn_pt(&mut self, fd: N, env: &C) {
         let E::FnDef { bounds, body, is_rec, .. } = &fd.e else { return };
-        let id = fd as *const Node as usize;
+        let id = in_env(fd, env);
         if is_rec.get() || self.fnpts.borrow().contains_key(&id) || bounds.iter().any(|b| b.set.is_none() || (b.names.is_none() && b.tuple.is_none())) {
             return;
         }
@@ -2428,7 +2519,7 @@ impl Comp {
         // (noted before its parts are compiled: they may apply the function again, through another one)
         self.fnpts.borrow_mut().insert(id, pt.clone());
         let saved = self.enter_fn();
-        let root = top_scope();
+        let root = top_scope(env);
         let sets: Vec<CE> = bounds.iter().map(|b| self.expr(b.set.as_ref().unwrap(), &root)).collect();
         let mut inner = root;
         let mut pats = vec![];
@@ -2487,10 +2578,10 @@ impl Comp {
             }
             self.rec_seen |= rec;
             let by_name = Comp::by_name(c, if stable { Some(*cache) } else { None }, false);
-            if !crate::modules::let_closed(d) {
+            if !crate::modules::let_closed(d) || env_of(sc).is_some() {
                 return Some(by_name);
             }
-            // A closed constant: the tree-walker keeps its value on the definition after the first
+            // A closed constant outside any instance: the tree-walker keeps its value on the definition after the first
             // evaluation, when it can (`force_let`). It is asked once, and the value taken from there.
             let d = *d;
             let first = fb(n, sc, true);
@@ -2547,9 +2638,10 @@ impl Comp {
                     Found::Let(..) => true,
                     _ => false,
                 },
-                _ => match global(f) {
+                _ => match global(f, sc) {
                     // (so it does a constant that is replaced by a constructor, unless that is recursive)
-                    Some(Global::Def(_, body)) => !matches!(&body.e, E::FnDef { is_rec, .. } if is_rec.get()),
+                    Some(Global::Def(_, body, _)) => !matches!(&body.e, E::FnDef { is_rec, .. } if is_rec.get()),
+                    Some(Global::Subst { lazy }) => !lazy,
                     other => other.is_some(),
                 },
             },
@@ -2668,7 +2760,9 @@ impl Comp {
                         }
                         _ => self.fallback(n, sc),
                     },
-                    _ => match global(n) {
+                    // an invariant that was found true in this state before this one is evaluated
+                    Res::Def(d) if self.held.contains(&(d.resolved() as *const Def as usize)) && env_of(sc).is_none() => Box::new(|_| Ok(Value::Bool(true))),
+                    _ => match global(n, sc) {
                         Some(Global::Var(idx)) => {
                             self.dshape = Some(DShape { var: idx, direct: true, prog: Rc::new(|_, _| Ok(true)) });
                             self.dshape_ok = true;
@@ -2685,7 +2779,8 @@ impl Comp {
                         }
                         Some(Global::Val(v)) => Box::new(move |_| Ok(v.clone())),
                         Some(Global::Builtin(d, bi)) => self.builtin(n, d, bi, args, sc),
-                        Some(Global::Def(d, body)) => self.def_app(n, d, body, args, sc),
+                        Some(Global::Def(d, body, env)) => self.def_app(n, d, body, &env, args, sc),
+                        Some(Global::Subst { .. }) => self.substituted(n, sc),
                         None => self.fallback(n, sc),
                     },
                 }
@@ -3068,7 +3163,7 @@ impl Comp {
                 if let Some(fce) = self.lazy_operand(f, sc) {
                     let args: Vec<CE> = args.iter().map(|a| self.expr(a, sc)).collect();
                     let pts = self.fnpts.clone();
-                    let last: RefCell<Option<(usize, Rc<FnPt>)>> = RefCell::new(None);
+                    let last: RefCell<Option<(InEnv, Rc<FnPt>)>> = RefCell::new(None);
                     return Box::new(move |cx| {
                         let fv = fce(cx)?;
                         let arg = if args.len() == 1 {
@@ -3316,19 +3411,52 @@ impl Comp {
         }
     }
 
-    fn def_app(&mut self, n: N, d: &'static Def, body: N, args: &'static [Node], sc: &Rc<Sc>) -> CE {
-        if args.is_empty() && self.held.contains(&(d as *const Def as usize)) {
-            // an invariant that was found true in this state before this one is evaluated
-            return Box::new(|_| Ok(Value::Bool(true)));
+    /// What an instance substitutes for the name `n` (`Global::Subst`), from the thunk in the environment,
+    /// which keeps the value for a state. Not counted as a fallback: no context is built.
+    fn substituted(&mut self, n: N, sc: &Rc<Sc>) -> CE {
+        let (env, r) = (env_of(sc), reads(n, sc));
+        self.unstable |= r == Reads::Next;
+        let constant: OnceCell<Value> = OnceCell::new();
+        Box::new(move |cx| {
+            if let Some(v) = constant.get() {
+                return Ok(v.clone());
+            }
+            let v = cx.ev.eval(n, &env)?;
+            if r > Reads::Constants {
+                // (the step cache does not see what the tree-walker reads)
+                cx.rec.borrow_mut().bad = true;
+            } else if plain(&v) && !impure_pending() {
+                let _ = constant.set(v.clone());
+            }
+            Ok(v)
+        })
+    }
+
+    /// The constant definition `d` of an instance, compiled once for all its uses (`kept_constant`).
+    fn instance_constant(&mut self, d: &'static Def, body: N, env: &C) -> CE {
+        let key = in_env(d, env);
+        if !self.constants.borrow().contains_key(&key) {
+            let inlining = [&self.stack[..], &[key.0]].concat();
+            let saved = self.enter_fn();
+            self.stack = inlining;
+            let body = self.expr(body, &top_scope(env));
+            self.constants.borrow_mut().insert(key, Rc::new(kept_constant(body, self.nslots)));
+            self.leave_fn(saved);
         }
+        let ce = self.constants.borrow()[&key].clone();
+        Box::new(move |cx| ce(cx))
+    }
+
+    fn def_app(&mut self, n: N, d: &'static Def, body: N, env: &C, args: &'static [Node], sc: &Rc<Sc>) -> CE {
         let id = d as *const Def as usize;
-        if let Some(ce) = self.rec_call(d, body, args, sc) {
+        if let Some(ce) = self.rec_call(d, body, env, args, sc) {
             return ce;
         }
         if self.stack.contains(&id) || self.stack.len() > 40 {
             return self.fallback(n, sc);
         }
-        if d.params.is_empty() && args.is_empty() && crate::modules::def_level(d) == 0 {
+        let constant = d.params.is_empty() && args.is_empty() && crate::modules::def_level(d) == 0;
+        if constant && env.is_none() {
             // a constant definition: the tree-walker evaluates it once and keeps the value on the definition
             let cell: OnceCell<Value> = OnceCell::new();
             return Box::new(move |cx| {
@@ -3342,8 +3470,10 @@ impl Comp {
                 Ok(v)
             });
         }
-        let root = top_scope();
-        match self.bind_args(&d.params, args, root, sc) {
+        if constant && reads(n, sc) == Reads::Constants {
+            return self.instance_constant(d, body, env);
+        }
+        match self.bind_args(&d.params, args, top_scope(env), sc) {
             Some((inner, clear)) => {
                 self.stack.push(id);
                 let was_rec = std::mem::replace(&mut self.rec_seen, false);
@@ -3360,13 +3490,13 @@ impl Comp {
 
     /// The function for the recursive definition `d` (`RecFn`). None: `d` is not recursive, or is not
     /// one that can be compiled so.
-    fn rec_fn(&mut self, d: &'static Def, body: N) -> Option<Rc<RecFn>> {
-        let id = d as *const Def as usize;
+    fn rec_fn(&mut self, d: &'static Def, body: N, env: &C) -> Option<Rc<RecFn>> {
+        let id = in_env(d, env);
         if let Some(f) = self.recs.get(&id) {
             return f.clone();
         }
-        let reaches = |d| *self.reaches.borrow_mut().entry(id).or_insert_with(|| recursive(d));
-        if d.params.is_empty() || d.params.iter().any(|p| p.arity != 0) || !reaches(d) || reads(body, &top_scope()) > Reads::State {
+        let reaches = |d| *self.reaches.borrow_mut().entry(id.0).or_insert_with(|| recursive(d));
+        if d.params.is_empty() || d.params.iter().any(|p| p.arity != 0) || !reaches(d) || reads(body, &top_scope(env)) > Reads::State {
             self.recs.insert(id, None);
             return None;
         }
@@ -3374,7 +3504,7 @@ impl Comp {
         // (noted before the body is compiled, for the calls inside it)
         self.recs.insert(id, Some(f.clone()));
         let saved = self.enter_fn();
-        let mut inner = top_scope();
+        let mut inner = top_scope(env);
         let mut slots = vec![];
         for (idx, p) in d.params.iter().enumerate() {
             let (slot, thunk) = (self.slot(), self.slot());
@@ -3410,17 +3540,19 @@ impl Comp {
     }
     /// A call of a recursive definition (`RecFn`). None: `d` is not compiled as a function, or the
     /// arguments are not ones a call can take (the caller then inlines `d` once, as any definition).
-    fn rec_call(&mut self, d: &'static Def, body: N, args: &'static [Node], sc: &Rc<Sc>) -> Option<CE> {
+    fn rec_call(&mut self, d: &'static Def, body: N, env: &C, args: &'static [Node], sc: &Rc<Sc>) -> Option<CE> {
         if args.len() != d.params.len() || args.iter().any(|a| matches!(a.e, E::Lambda { .. })) {
             return None;
         }
-        let f = self.rec_fn(d, body)?;
+        let f = self.rec_fn(d, body, env)?;
         let was = std::mem::replace(&mut self.unstable, false);
         let cargs: Vec<CallArg> = args.iter().map(|a| CallArg { node: a, ce: self.expr(a, sc), lazy: self.lazy_arg(a, sc), share: reads(a, sc) <= Reads::State }).collect();
         // (an argument that depends on the next state has no one value to keep for the call)
         let stable = !self.unstable;
         self.unstable |= was;
-        if !stable {
+        // (and a call would build a substituted function, of which the tree-walker computes single points)
+        let lazy = args.iter().map(|a| unfolded(a, sc)).any(|(a, sc)| matches!(global(a, &sc), Some(Global::Subst { lazy: true })));
+        if !stable || lazy {
             return None;
         }
         self.rec_seen = true;
@@ -3789,8 +3921,8 @@ impl Comp {
                 let s = self.expr(&a[1], sc);
                 // A closed constant: the set the tree-walker keeps on the node (`Evaluator::member_set`,
                 // which makes it the first time), not built again at every evaluation. One it does not
-                // keep is built by the plan as before. (A plan is never inside an instance: `root_scope`.)
-                let s: CE = match crate::modules::closed(&a[1]).then_some(&a[1]) {
+                // keep, as none inside an instance, is built by the plan.
+                let s: CE = match (crate::modules::closed(&a[1]) && env_of(sc).is_none()).then_some(&a[1]) {
                     Some(n) => Box::new(move |cx| match n.kept.get() {
                         Some(k) => Ok(Value::Set(k.clone())),
                         None if n.closed.get() == 1 => Ok(Value::Set(cx.ev.member_set(n, &None)?)),
@@ -4403,7 +4535,7 @@ impl Comp {
                 }));
                 if let (true, Some(b)) = (desc, body_skel) {
                     let dom = match &set_n.e {
-                        _ if closed_const(set_n) => Some(Dom::Const { set: set2, ids: OnceCell::new() }),
+                        _ if closed_const(set_n, sc) => Some(Dom::Const { set: set2, ids: OnceCell::new() }),
                         E::Op(K::Domain, a) => var_of(&a[0], sc).map(Dom::Domain),
                         _ => None,
                     };
@@ -4473,8 +4605,8 @@ impl Comp {
             },
             // a definition of a module or of a LET: its body, inlined, as the enumerator enters it
             E::App { name, args, r, .. } => {
-                let (id, params, body, base) = match (r.get(), global(n)) {
-                    (_, Some(Global::Def(d, body))) => (d as *const Def as usize, &d.params, body, top_scope()),
+                let (id, params, body, base) = match (r.get(), global(n, sc)) {
+                    (_, Some(Global::Def(d, body, env))) => (d as *const Def as usize, &d.params, body, top_scope(&env)),
                     (Res::Local, _) => {
                         let Found::Let(def_sc, head) = lookup(sc, *name) else { return fb_act(n, sc) };
                         let ScK::Let { d, .. } = def_sc.k else { unreachable!() };
@@ -5011,6 +5143,25 @@ fn emit_values(cx: &Cx, k: &mut dyn FnMut() -> R<()>, ev: &Evaluator, rows: &[cr
     }
     Ok(())
 }
+/// The constant `body`, in a frame of its own, evaluated once when its value is explicit and small. (A symbolic
+/// set answers `\in` another way once it has been enumerated, and every environment has its own copy.)
+fn kept_constant(body: CE, nslots: usize) -> CE {
+    const BYTES: usize = 64 << 10;
+    let keep = |v: &Value| match v {
+        Value::Set(s) if matches!(s.k, SetK::Interval(lo, hi) if hi - lo < (BYTES / size_of::<Value>()) as i64) => true,
+        v => memo_value(v, 0) && sc_::vsize(v) <= BYTES,
+    };
+    let kept: OnceCell<Option<Value>> = OnceCell::new();
+    Box::new(move |cx| {
+        if let Some(Some(v)) = kept.get() {
+            return Ok(v.clone());
+        }
+        let v = body(&Cx { f: &StateData::blank(nslots), call: None, ..*cx })?;
+        // (nor what may hold a string private to a worker)
+        kept.get_or_init(|| (keep(&v) && !impure_pending()).then(|| v.clone()));
+        Ok(v)
+    })
+}
 fn with_clear(clear: Vec<PreOp>, body: CE) -> CE {
     if clear.is_empty() {
         return body;
@@ -5083,8 +5234,8 @@ fn recursive(d: &'static Def) -> bool {
 }
 /// `lf[arg]` for a function that is not evaluated: by its compiled constructor (`FnPt`) when it has one
 /// and is `bare`, else by the tree-walker. `last`: the constructor this place applied last.
-fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCell<Option<(usize, Rc<FnPt>)>>) -> R<Value> {
-    let id = lf.node as *const Node as usize;
+fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCell<Option<(InEnv, Rc<FnPt>)>>) -> R<Value> {
+    let id = in_env(lf.node, &lf.ctx);
     let mut pt = None;
     if lf.bare() {
         let mut l = last.borrow_mut();
@@ -5215,22 +5366,14 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
 }
 
 /// The scope for the context the top-level action or invariant `e` starts from: plain values and LET
-/// definitions (an action that was split out of a LET). None when the context holds anything else, or
-/// an operator with an effect may be reached. Also the slots to clear at each evaluation.
+/// definitions (an action that was split out of a LET), in an instance or not. None when the context holds
+/// anything else, or an operator with an effect may be reached. Also the slots to clear at each evaluation.
 fn root_scope(e: N, ctx: &C, c: &mut Comp) -> Option<(Rc<Sc>, Vec<PreOp>)> {
     if !reaches_only(Allowed::Values, e, ctx) {
         return None;
     }
-    let mut nodes: Vec<&Rc<Ctx>> = vec![];
-    let mut cur = ctx.as_ref();
-    while let Some(node) = cur {
-        if node.env || node.base.is_some() {
-            return None;
-        }
-        nodes.push(node);
-        cur = node.next.as_ref();
-    }
-    let mut sc = Rc::new(Sc { k: ScK::Root(ctx.clone()), next: None });
+    let nodes: Vec<&Rc<Ctx>> = locals(ctx).collect();
+    let mut sc = top_scope(ctx);
     let mut clear = vec![];
     for node in nodes.iter().rev() {
         let k = match &node.val {
@@ -5419,9 +5562,11 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     let mut units = vec![];
     let mut actions = vec![];
     let reaches: Rc<RefCell<std::collections::HashMap<usize, bool>>> = Default::default();
+    let constants = Rc::default();
     for a in &model.actions {
         let mut c = Comp::new(cache_on, plan_id);
         c.reaches = reaches.clone();
+        c.constants = Rc::clone(&constants);
         plan_id += 1;
         let (root, clear) = match root_scope(a.e, &a.ctx, &mut c) {
             Some(x) => x,
@@ -5460,6 +5605,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         let mut c = Comp::new(false, plan_id);
         c.held = held.to_vec();
         c.reaches = reaches.clone();
+        c.constants = Rc::clone(&constants);
         plan_id += 1;
         let root = if level_of(p.e) > 1 { None } else { root_scope(p.e, &p.ctx, &mut c) };
         let (root, clear) = root?;
