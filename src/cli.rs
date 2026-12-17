@@ -6,6 +6,7 @@ use crate::eval::StateRef;
 use crate::host::{timestamp, HostRef};
 use crate::intern::*;
 use crate::liveness::model_check;
+use crate::memlimit::{self, Limit};
 use crate::model::*;
 use crate::ast::{Res, E, K, N};
 use crate::modules::{def_level, for_children, Def, Loader, SourceResolver, Sym};
@@ -15,6 +16,7 @@ use crate::stdlib::{build_stdlib, global_defs};
 use crate::value::fmt;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -157,6 +159,9 @@ pub(crate) struct Reporter {
     pub(crate) warnings: Vec<String>,
 }
 impl Reporter {
+    fn new(tool: bool, host: HostRef, warnings: Vec<String>) -> Reporter {
+        Reporter { tool, host, init_label: RefCell::new(None), coverage: RefCell::new(None), warnings }
+    }
     /// Prints the `-json` result `o`, with the member `warnings` when there are any: the run prints
     /// nothing else, so a warning has no other place.
     pub(crate) fn json(&self, o: &str) {
@@ -202,6 +207,21 @@ impl Reporter {
     }
     pub(crate) fn now(&self) -> String {
         timestamp(self.host.now_ms())
+    }
+    /// The last line of a run that started at `t0`.
+    fn finished(&self, t0: f64) {
+        let ms = (self.host.now_ms() - t0).max(0.0) as i64;
+        let s = ms / 1000;
+        let dur = if self.tool {
+            format!("{}ms", ms)
+        } else if s < 60 {
+            format!("{:02}s", s)
+        } else if s < 3600 {
+            format!("{:02}min {:02}s", s / 60, s % 60)
+        } else {
+            format!("{:02}h {:02}min", s / 3600, (s % 3600) / 60)
+        };
+        self.msg(2186, 0, &format!("Finished in {} at ({})", dur, self.now()));
     }
     /// TLC's coverage report (`CostModelCreator.report`), as far as it is about the initial predicates
     /// and the actions: see CONFORMANCE.md for the lines of TLC's that are left out.
@@ -289,10 +309,24 @@ fn json_str(s: &str, o: &mut String) {
     o.push('"');
 }
 
+/// How far a search has come.
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    generated: u64,
+    distinct: u64,
+    queue: u64,
+    depth: u32,
+}
+impl Counts {
+    fn json(&self) -> String {
+        format!(",\"generated\":{},\"distinct\":{},\"queue\":{},\"depth\":{}", self.generated, self.distinct, self.queue, self.depth)
+    }
+}
+
 /// The `-json` result line (also what the WebAssembly API returns).
 pub fn result_json(model: &Model, res: &CheckResult, extended: bool) -> String {
-    let counts = format!(",\"generated\":{},\"distinct\":{},\"queue\":{},\"depth\":{}", res.generated, res.distinct, res.queue, res.depth);
-    result_json_with(model, res, extended, &counts)
+    let counts = Counts { generated: res.generated, distinct: res.distinct, queue: res.queue, depth: res.depth };
+    result_json_with(model, res, extended, &counts.json())
 }
 
 /// `result_json` with the given text for the state counts (simulation mode reports its own).
@@ -384,9 +418,15 @@ struct CliEvents<'r> {
     rep: &'r Reporter,
     json: bool,
     first: bool,
+    /// When the search began, then when the last progress line was printed
+    last_progress: f64,
+    /// The counts the search last gave, for the message of `-Xmx`
+    counts: Arc<Mutex<Counts>>,
 }
 impl Events for CliEvents<'_> {
     fn init_done(&mut self, init_generated: u64, init_distinct: u64) {
+        *self.counts.lock().unwrap() = Counts { generated: init_generated, distinct: init_distinct, queue: init_distinct, depth: 1 };
+        self.last_progress = self.rep.host.now_ms();
         if self.json {
             return;
         }
@@ -404,9 +444,12 @@ impl Events for CliEvents<'_> {
         }
     }
     fn progress(&mut self, depth: u32, generated: u64, distinct: u64, queue: u64) {
-        if self.json {
+        *self.counts.lock().unwrap() = Counts { generated, distinct, queue, depth };
+        let now = self.rep.host.now_ms();
+        if self.json || now - self.last_progress <= 60000.0 {
             return;
         }
+        self.last_progress = now;
         let rep = self.rep;
         rep.msg(
             2200,
@@ -456,7 +499,7 @@ impl Events for CliEvents<'_> {
     }
 }
 
-const USAGE: &str = concat!("everystate ", env!("CARGO_PKG_VERSION"), " - a TLA+ model checker (TLC-compatible command line)\n\nUsage: everystate [options] SPEC[.tla]\n\n  -config FILE        configuration file (default: SPEC.cfg)\n  -deadlock           do not check for deadlock\n  -simulate [num=N][,file=PREFIX]   random simulation: generate N behaviors instead of all states\n                      (without num=N it runs until an error is found; with -json the default is 1000)\n  -generate [num=N]   like -simulate, but each step makes one successor by random choices instead of\n                      all successors of an action (TLC's generator, for statistics over behaviors)\n  -depth N            simulation: maximal length of a behavior (default 100)\n  -seed N, -aril N    simulation: seed of the random choices (the same seed repeats the run)\n  -tool               machine-readable output (TLC's -tool message framing)\n  -dump [dot[,actionlabels]] FILE   write the reachable state graph\n  -dump projected:VAR FILE   write the state graph merged on the values of variable VAR, as JSON\n                      (FILE.json: the initial values, and the changes of VAR with their actions)\n  -json               print a single JSON result object instead of TLC-style output\n  -workers N|auto     search with N threads (auto: one per core); the result is the same as with 1\n  -store sqlite:FILE  keep the states found in the SQLite database FILE instead of in memory\n                      (one worker; needs a build with the sqlite feature)\n  -lncheck default|final|off   when temporal properties are checked: during the search and at the\n                      end (default), at the end only (final), never (off)\n  -DTLA-Library=DIR[:DIR...]   more directories to look for modules in (TLC's java option)\n  -fp N, -metadir DIR, ...   accepted for compatibility\n\n       everystate conform [options] -trace TRACE SPEC[.tla]\n\n  checks that a recorded run of the real system (JSON Lines) is a behaviour of the spec;\n  exit status 0 conforms, 20 does not conform (see: everystate conform -help)\n\nExit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 14 Assert, 75 evaluation error, 150 parse error, 151 config error.\n");
+const USAGE: &str = concat!("everystate ", env!("CARGO_PKG_VERSION"), " - a TLA+ model checker (TLC-compatible command line)\n\nUsage: everystate [options] SPEC[.tla]\n\n  -config FILE        configuration file (default: SPEC.cfg)\n  -deadlock           do not check for deadlock\n  -simulate [num=N][,file=PREFIX]   random simulation: generate N behaviors instead of all states\n                      (without num=N it runs until an error is found; with -json the default is 1000)\n  -generate [num=N]   like -simulate, but each step makes one successor by random choices instead of\n                      all successors of an action (TLC's generator, for statistics over behaviors)\n  -depth N            simulation: maximal length of a behavior (default 100)\n  -seed N, -aril N    simulation: seed of the random choices (the same seed repeats the run)\n  -tool               machine-readable output (TLC's -tool message framing)\n  -dump [dot[,actionlabels]] FILE   write the reachable state graph\n  -dump projected:VAR FILE   write the state graph merged on the values of variable VAR, as JSON\n                      (FILE.json: the initial values, and the changes of VAR with their actions)\n  -json               print a single JSON result object instead of TLC-style output\n  -workers N|auto     search with N threads (auto: one per core); the result is the same as with 1\n  -XmxSIZE            stop with exit status 255 when the check needs more memory than SIZE, such as\n                      -Xmx512m or -Xmx4g (TLC's java option; without it there is no limit)\n  -store sqlite:FILE  keep the states found in the SQLite database FILE instead of in memory\n                      (one worker; needs a build with the sqlite feature)\n  -lncheck default|final|off   when temporal properties are checked: during the search and at the\n                      end (default), at the end only (final), never (off)\n  -DTLA-Library=DIR[:DIR...]   more directories to look for modules in (TLC's java option)\n  -fp N, -metadir DIR, ...   accepted for compatibility\n\n       everystate conform [options] -trace TRACE SPEC[.tla]\n\n  checks that a recorded run of the real system (JSON Lines) is a behaviour of the spec;\n  exit status 0 conforms, 20 does not conform (see: everystate conform -help)\n\nExit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 14 Assert, 75 evaluation error, 150 parse error, 151 config error.\n");
 
 /// `-store sqlite:FILE`: the provider that keeps the states in that database.
 #[cfg(feature = "sqlite")]
@@ -500,6 +543,42 @@ fn par_config(_: usize, _: &str, _: String, _: Vec<(String, String)>) -> Option<
     None
 }
 
+/// Refuses a `-Xmx` option that has no size, as the JVM does: on standard error, with exit status 1.
+fn invalid_heap_size(option: &str) -> i32 {
+    eprintln!("Invalid maximum heap size: {}", option);
+    1
+}
+
+/// `-Xmx`: from now until `memlimit::lift`, a run that exceeds the limit ends as TLC does when its heap
+/// is full (EC.SYSTEM_OUT_OF_MEMORY), with one more line that names the limit.
+#[cfg(not(target_arch = "wasm32"))]
+fn limit_memory(limit: Limit, rep: &Reporter, json: bool, t0: f64, sim: Option<crate::simulate::SimOptions>, counts: Arc<Mutex<Counts>>) {
+    let (tool, warnings) = (rep.tool, rep.warnings.clone());
+    memlimit::watch(limit.bytes, move || {
+        let rep = Reporter::new(tool, Rc::new(crate::host::NativeHost), warnings);
+        // (kept locked: should standard output block, the search waits at its next count)
+        let counts = counts.lock().unwrap();
+        let text = format!(
+            "Java ran out of memory.  Running Java with a larger memory allocation\n\
+             pool (heap) may fix this.  But it won't help if some state has an enormous\n\
+             number of successor states, or if TLC must compute the value of a huge set.\n\
+             java.lang.OutOfMemoryError: everystate exceeded {}{}.",
+            limit.option,
+            if counts.distinct > 1 { format!(" with at least {} distinct states", commas(counts.distinct as f64)) } else { String::new() }
+        );
+        if json {
+            let mut o = String::from("{\"status\":\"error\",\"message\":");
+            json_str(&text, &mut o);
+            o += &sim.map_or_else(|| counts.json(), |s| crate::simulate::counts_json(&Default::default(), &s));
+            rep.json(&(o + "}"));
+        } else {
+            rep.msg(1001, 1, &text);
+            rep.finished(t0);
+        }
+        exit_code("error")
+    });
+}
+
 struct Dump {
     file: String,
     dot: bool,
@@ -526,6 +605,11 @@ pub fn file_resolver(host: HostRef, dirs: Vec<String>, parsed: Rc<RefCell<Vec<St
 }
 
 pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 {
+    run_tlc(argv, host, library_paths, None)
+}
+
+/// `limit`: the `-Xmx` among the options of the `java` stand-in.
+fn run_tlc(argv: &[String], host: HostRef, library_paths: &[String], mut limit: Option<Limit>) -> i32 {
     // -DTLA-Library=DIR[:DIR...], as on the java command line of TLC: more directories to look for
     // modules in, after the spec's own
     if argv.iter().any(|a| a.starts_with("-DTLA-Library=")) {
@@ -537,7 +621,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                 None => rest.push(a.clone()),
             }
         }
-        return run_cli(&rest, host, &libs);
+        return run_tlc(&rest, host, &libs, limit);
     }
     // `everystate conform ...`: trace conformance (a lone `conform` is still the spec conform.tla)
     if argv.len() > 1 && argv[0] == "conform" {
@@ -730,6 +814,10 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                     i += 1;
                 }
             }
+            _ if a.starts_with("-Xmx") => {
+                let Some(l) = Limit::parse(a) else { return invalid_heap_size(a) };
+                limit = Some(l);
+            }
             _ if a.starts_with("-D") || a.starts_with("-X") => {}
             _ if a.starts_with('-') => {
                 host.print(&format!("Error: Error: unrecognized option: {}\n", a));
@@ -753,6 +841,14 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             return 1;
         }
     };
+    // (the JVM's own minimum, which catches a forgotten unit: -Xmx4096)
+    if limit.as_ref().is_some_and(|l| l.bytes < 2 << 20) {
+        host.print("Error occurred during initialization of VM\nToo small maximum heap\n");
+        return 1;
+    }
+    if limit.take_if(|_| memlimit::used().is_none()).is_some() {
+        ignored.push("-Xmx");
+    }
     let mut warnings: Vec<String> = vec![];
     for o in &ignored {
         let what = match *o {
@@ -762,6 +858,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             "-recover" => "the check starts from the initial states",
             "-dfid" => "the search is breadth-first",
             "-maxSetSize" => "the largest set that is built is not changed",
+            "-Xmx" => "this system does not say how much memory a process holds, so there is no limit",
             _ => "it has no effect",
         };
         warnings.push(format!("the option {} is not supported by everystate: {}.", o, what));
@@ -783,7 +880,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             cfg_path = in_dir;
         }
     }
-    let rep = Reporter { tool, host: host.clone(), init_label: RefCell::new(None), coverage: RefCell::new(None), warnings };
+    let rep = Reporter::new(tool, host.clone(), warnings);
     let t0 = host.now_ms();
     let parsed: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(vec![]));
     let mut libs = vec![dir.clone()];
@@ -816,21 +913,9 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     } else {
         resolve
     };
-    let pad = |n: i64| format!("{:02}", n);
     let finish = |code: i32| -> i32 {
-        let ms = (host.now_ms() - t0).max(0.0) as i64;
-        let s = ms / 1000;
-        let dur = if tool {
-            format!("{}ms", ms)
-        } else if s < 60 {
-            format!("{}s", pad(s))
-        } else if s < 3600 {
-            format!("{}min {}s", pad(s / 60), pad(s % 60))
-        } else {
-            format!("{}h {}min", pad(s / 3600), pad((s % 3600) / 60))
-        };
         if !json {
-            rep.msg(2186, 0, &format!("Finished in {} at ({})", dur, rep.now()));
+            rep.finished(t0);
         }
         code
     };
@@ -854,6 +939,11 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         for n in &notes {
             rep.plain(n);
         }
+    }
+    let counts = Arc::new(Mutex::new(Counts::default()));
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(l) = limit {
+        limit_memory(l, &rep, json, t0, sim.clone(), counts.clone());
     }
     let setup: R<Model> = (|| {
         // (a file that is there and cannot be read, a directory for one, is "not found" to TLC as well)
@@ -894,6 +984,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     let model = match setup {
         Ok(m) => m,
         Err(e) => {
+            memlimit::lift();
             if json {
                 let (o, code) = setup_error_json(&e);
                 rep.json(&o);
@@ -931,6 +1022,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         match projected_var(&model, d.var.as_deref().unwrap_or_default()) {
             Ok(v) => d.project = Some(v),
             Err(e) => {
+                memlimit::lift();
                 let e = format!("-dump projected: {}.", e);
                 if json {
                     let mut o = String::from("{\"status\":\"setup-error\",\"kind\":\"config\",\"message\":");
@@ -947,6 +1039,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         rep.msg(2185, 0, &format!("Starting... ({})", rep.now()));
     }
     if let Some(t) = &model.refused {
+        memlimit::lift();
         let (code, exit) = if t.kind == "real" { (2244, 151) } else { (2265, 255) };
         if json {
             rep.json(&setup_error_json(&Fail::Tla(t.clone())).0);
@@ -959,12 +1052,13 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         let code = crate::simulate::run_cli(&rep, &model, o, deadlock, json, t0);
         return if json { code } else { finish(code) };
     }
-    let mut events = CliEvents { rep: &rep, json, first: true };
+    let mut events = CliEvents { rep: &rep, json, first: true, last_progress: t0, counts };
     let par = par_config(workers, &root_name, cfg_text.take(), sources.take());
     let store = match store_file.as_deref().map(open_store) {
         None => None,
         Some(Ok(s)) => Some(s),
         Some(Err(e)) => {
+            memlimit::lift();
             let e = Fail::Tla(TlaError { msg: format!("The state store cannot be opened: {}", e), loc: None, module: None, kind: "config", in_fcn: false });
             if json {
                 rep.json(&setup_error_json(&e).0);
@@ -983,6 +1077,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             rep.msg(1000, 1, &format!("Failed to write the state dump: {}", e));
         }
     }
+    memlimit::lift();
     if json {
         // (a postcondition after a violation is evaluated for what it does; the result is the violation)
         crate::liveness::postconditions_after(&model, &res);
@@ -1134,6 +1229,7 @@ fn exp1(p: f64) -> String {
 }
 
 pub(crate) fn report(rep: &Reporter, model: &Model, res: &CheckResult, t0: f64) {
+    let _whole = memlimit::hold();
     let progress_line = || {
         let mins = ((rep.host.now_ms() - t0) / 60000.0).max(1e-6);
         rep.msg(
@@ -1665,6 +1761,7 @@ fn xml_export(spec: &str, host: &HostRef, libs: &[String], library_paths: &[Stri
 pub fn run_java_shim(argv: &[String], host: HostRef) -> i32 {
     TLC_2_19_NAMES.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut libs: Vec<String> = vec![];
+    let mut limit = None;
     let mut i = 0;
     while i < argv.len() {
         let a = &argv[i];
@@ -1672,9 +1769,12 @@ pub fn run_java_shim(argv: &[String], host: HostRef) -> i32 {
             libs.extend(l.split([':', ';']).filter(|x| !x.is_empty()).map(|x| x.to_string()));
         } else if a == "-Dtlc2.tool.impl.Tool.cdot=true" {
             crate::eval::CDOT.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else if a.starts_with("-Xmx") {
+            let Some(l) = Limit::parse(a) else { return invalid_heap_size(a) };
+            limit = Some(l);
         } else if a == "-jar" {
             // (the jar is tla2tools.jar, whose main class is TLC: what follows it are TLC's arguments)
-            return run_cli(argv.get(i + 2..).unwrap_or(&[]), host, &libs);
+            return run_tlc(argv.get(i + 2..).unwrap_or(&[]), host, &libs, limit);
         } else if a == "-cp" || a == "-classpath" {
             i += 1;
         } else if a == "-version" || a == "--version" {
@@ -1694,7 +1794,7 @@ pub fn run_java_shim(argv: &[String], host: HostRef) -> i32 {
     let main = argv.get(i).map(|s| s.as_str());
     let rest: &[String] = if i + 1 <= argv.len() { &argv[(i + 1).min(argv.len())..] } else { &[] };
     match main {
-        Some("tlc2.TLC") => run_cli(rest, host, &libs),
+        Some("tlc2.TLC") => run_tlc(rest, host, &libs, limit),
         Some("tla2sany.xml.XMLExporter") => run_xml_exporter(rest, host, &libs, false),
         Some("tla2sany.SANY") => run_xml_exporter(rest, host, &libs, true),
         Some("pcal.trans") => crate::pcal::trans::run(rest, host),

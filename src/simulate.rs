@@ -924,8 +924,12 @@ impl SimEvents for CliSim<'_> {
 /// of behaviours and the seed added. `distinct` and `queue` do not apply and are -1 (as in TLC's
 /// `-tool` progress lines); `depth` is the number of states of the longest behaviour.
 pub fn sim_json(model: &Model, out: &SimOutcome, opts: &SimOptions, extended: bool) -> String {
-    let st = &out.stats;
-    let counts = format!(
+    result_json_with(model, &out.result, extended, &counts_json(&out.stats, opts))
+}
+
+/// The members a simulation has in place of the state counts of a search.
+pub(crate) fn counts_json(st: &SimStats, opts: &SimOptions) -> String {
+    format!(
         ",\"mode\":\"{}\",\"generated\":{},\"distinct\":-1,\"queue\":-1,\"depth\":{},\"traces\":{},\"seed\":{},\"aril\":{}",
         if opts.generate { "generate" } else { "simulate" },
         st.generated,
@@ -933,8 +937,7 @@ pub fn sim_json(model: &Model, out: &SimOutcome, opts: &SimOptions, extended: bo
         st.traces,
         opts.seed,
         opts.aril
-    );
-    result_json_with(model, &out.result, extended, &counts)
+    )
 }
 
 /// Runs a simulation for the command line and prints TLC's output; returns the exit status.
@@ -943,6 +946,7 @@ pub(crate) fn run_cli(rep: &Reporter, model: &Model, opts: &SimOptions, deadlock
     opts.check_deadlock = deadlock && model.check_deadlock;
     *rep.init_label.borrow_mut() = Some(init_label(model));
     let out = simulate(model, &opts, &mut CliSim { rep, json });
+    crate::memlimit::lift();
     let res = &out.result;
     let code = crate::cli::exit_of(res);
     if json {

@@ -320,6 +320,25 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
   - `x' \in [{} -> 0..2147483647]` under `-generate` gives the one function; TLC fails on the range.
   - A model with more states than fit in memory (`x' \in SUBSET (1..28)` in exhaustive checking) still
     ends when the memory does: TLC writes its states to disk and goes on.
+- `-Xmx` limits the memory of the whole process, where the JVM limits its heap. TLC keeps its queue, and
+  the fingerprints that do not fit, on disk, so a model can finish in TLC under a size that stops
+  everystate: one of 6,250,000 small states (`Large` in test/xmx.test.ts) does with `-Xmx64m`.
+  - `-dump` counts: the file is put together in memory before the result is printed, and a run that
+    exceeds the limit there has no result. The stack in use counts: a recursion without end can reach a
+    limit of 1 GB or less before it is a stack overflow. On Windows, memory that is paged out does not count.
+  - Without the option there is no limit (the JVM: a quarter of the machine's memory). `JAVA_TOOL_OPTIONS`,
+    `-XX:MaxHeapSize` and `-XX:MaxRAMPercentage` are not read, and only checking and simulation are
+    limited, not `conform`, the PlusCal translator or SANY's stand-in.
+  - The run always ends with message 1001 ("Java ran out of memory.") and exit status 255, as TLC does when
+    its heap runs out in a step, an invariant or an assumption. Elsewhere TLC varies: 1002 and 255 in an
+    invariant of an initial state, "Java heap space" and 75 in the initial predicate, 1003 and 1 in the
+    liveness check, and in simulation a `java.lang.OutOfMemoryError` after which it hangs.
+  - The message has one more line, with that exception's name, the limit and the distinct states at the
+    last count (every 1024 expanded states, or every level with workers; `-json` has the counts of that
+    moment, and zeros in simulation and until the initial states are complete). TLC's behaviour up to that
+    point and its statistics are not printed.
+  - The limit ends when the result begins to be printed, so it does not apply to an ALIAS or to a
+    POSTCONDITION after a violation.
 - Community modules. Every operator that TLC computes with a Java override is computed natively, except
   `SVG!NodesOfDirectedMultiGraph`, which is an error: TLC lays the graph out with a library.
   - `GraphViz!DotDiGraph` names a node by TLC's fingerprint of its value, which depends on a polynomial

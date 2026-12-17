@@ -65,7 +65,7 @@ The engine is written for a process that runs one check and ends. Three things r
   check in the same process inherits the order of the first one's strings (see "String order"), so
   `CHOOSE` can pick another element and the verdict can differ from that of a process of its own;
   `test/wasm.test.ts` has two specifications where it would.
-- **Some settings are process-wide**: `eval::CDOT`, `cli::TLC_2_19_NAMES` and `intern::ANY_TYPED` stay
+- **Some settings are process-wide**: `eval::CDOT`, `cli::TLC_2_19_NAMES`, `memlimit::LIFTED` and `intern::ANY_TYPED` stay
   set once they are set, `eval::WORKERS` and `community::FP_INDEX` are those of the last run, and the
   names of the model values made (`intern::MODEL_VALUES`, which `FromCBOR` looks a name up in) only grow.
 
@@ -99,11 +99,12 @@ and giving each check a fresh instance in a worker thread.
 
 | file | owns |
 |---|---|
-| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, hands `everystate test ...` to `suite.rs` (a lone `test` is the spec test.tla), starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). It ends the process with `_exit` once standard output and error are flushed (`exit_now`): files are written whole when they are written (`Host::write_file`), and nothing is torn down. |
+| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, hands `everystate test ...` to `suite.rs` (a lone `test` is the spec test.tla), starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). It ends the process with `_exit` once standard output and error are flushed (`host::exit_now`): files are written whole when they are written (`Host::write_file`), and nothing is torn down. |
 | `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. The modules are private, so the compiler reports code nothing uses; the crate exports only what `main.rs` calls. Code only the parallel search uses is left out of the wasm32 build (`cfg`), and code only `wasm.rs` uses out of the native one, so `cargo check` is clean on both and with `--features sqlite`. |
 | `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. The graph merged on one variable (`projected_graph`), which `-dump projected:VAR` writes and the `graph` option of the JavaScript API returns. Every option has an arm of its own in `run_cli`; one of TLC's that would change the result and is not implemented goes to `ignored`, which is a warning line, or the member `warnings` of the `-json` result (`Reporter::json`, which prints every such result). |
 | `src/suite.rs` | `everystate test`: finds the checks (paths, patterns, a JSON manifest read with `conform.rs`'s reader), starts one child process of the binary per check, orders them by a history file, admits them against a memory budget, applies the timeout, and writes a JSON line per check (outcome from the exit status, the error line of the log), a summary line and a JUnit file. Native only (see "One check per process"). |
 | `src/host.rs` | The `Host` trait (files, environment, processes, printing, clock), `NullHost` and `NativeHost`. |
+| `src/memlimit.rs` | `-Xmx`: the size, what the process holds on each system, and the thread that ends a run over the limit. See "The memory limit". |
 | `src/lexer.rs` | Tokens for one source file, as SANY reads them: after a backslash the longest word SANY knows (`\inS` is `\in` and `S`), else the backslash alone (set difference). |
 | `src/parser.rs` | Recursive descent with precedence climbing and column-sensitive junction lists. Reports SANY's precedence conflicts. After `{` or `[`, names and `\in` decide the form as SANY's lookahead does (`bound_ahead`: `{x \in S : P}` or a first element `x \in S`; a function constructor and nothing else), so no expression is parsed twice. Proofs are parsed and dropped. A label is not a node: it is recorded on the node it labels (`Node::wraps`). Nor are parentheses: an expression keeps its own position inside them and where the outermost one opens (`Node::paren`), and an expression whose first operand is in parentheses begins at that parenthesis, as in SANY (TLC locates the action `(A) /\ B` there). |
 | `src/ast.rs` | `Node` / `E`: the expression tree. Nodes carry caches filled later (resolution, level, interned string id). |
@@ -1261,6 +1262,24 @@ instead, and the result is the same: verdict, counts, depth, counterexample.
 - **Scope.** The database is the working storage of one run: records hold codes for ids of this
   process's string table (`codec::put_str`), and a check empties the table when it starts. Continuing
   a run from its database and a fingerprint set outside memory are not implemented.
+
+## The memory limit
+
+`-Xmx` starts one thread (`memlimit::watch`) that asks the system what the process holds, every 100 ms far
+from the limit and every millisecond next to it. Over the limit it prints the error (`cli::limit_memory`)
+and ends the process, whatever the other threads are computing. The engine and the allocator know nothing
+of it; the counts in the message are those of the last `Events::progress`. It samples, so a model that
+needs about as much as the limit may end either way.
+
+- **What is counted** (`memlimit::used`) is memory that has been touched, not what is reserved (the
+  stacks): resident plus swapped on Linux, the footprint on macOS, the working set on Windows (where what
+  is paged out is missed). Where the system does not say, the option gives a warning. mimalloc's
+  `mi_process_info` will not do: on Linux its current figure is committed memory, and its peak is
+  `ru_maxrss`, which starts at the size of the parent process.
+- **Nothing is cut short.** The thread prints and exits under `memlimit::hold`, the lock of standard output,
+  which a message, a counterexample, a file write and a statement of the SQLite store hold too.
+- **A result is never followed by the error.** The thread does nothing after `memlimit::lift`. Call that
+  before printing the result of a run, and nowhere the search goes on afterwards.
 
 ## Liveness checking
 

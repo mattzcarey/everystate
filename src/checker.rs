@@ -69,6 +69,7 @@ pub struct CheckResult {
 /// Progress notifications (the CLI prints TLC's progress messages from these).
 pub trait Events {
     fn init_done(&mut self, _init_generated: u64, _init_distinct: u64) {}
+    /// Every 1024 expanded states, and after a level that the workers searched.
     fn progress(&mut self, _depth: u32, _generated: u64, _distinct: u64, _queue: u64) {}
     /// phase: "branches" | "start" | "end"
     fn liveness(&mut self, _phase: &str, _branches: usize, _depth: u32, _generated: u64, _distinct: u64) {}
@@ -957,7 +958,6 @@ pub struct Checker<'a> {
     /// Index of the first state of the next level while the search may still go parallel; usize::MAX otherwise.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) level_end: usize,
-    pub(crate) last_progress: f64,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) t_start: f64,
     /// Periodic liveness checking: the temporal formulas with what earlier checks computed, and the
@@ -1175,7 +1175,6 @@ impl<'a> Checker<'a> {
                 (preds.iter().any(|p| crate::compile::reads_trace(p.e, &p.ctx)) || model.actions.iter().any(|a| crate::compile::reads_trace(a.e, &a.ctx))).then(Default::default)
             },
             level_end: usize::MAX,
-            last_progress: 0.0,
             t_start: 0.0,
             live: None,
             live_next: usize::MAX,
@@ -3421,7 +3420,6 @@ impl<'a> Checker<'a> {
         let mut step_states: Vec<StateRef> = vec![];
         let keep_steps = self.bits.as_ref().is_some_and(|b| b.real || cfg!(debug_assertions));
         let ev = self.ev;
-        self.last_progress = ev.host.borrow().now_ms();
         if m.inits.is_empty() {
             return self.result("ok");
         }
@@ -3892,11 +3890,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if sid & 1023 == 0 {
-                let now = ev.host.borrow().now_ms();
-                if now - self.last_progress > 60000.0 {
-                    self.last_progress = now;
-                    events.progress(self.depth, self.generated, self.states.len() as u64, (self.states.len() - self.head) as u64);
-                }
+                events.progress(self.depth, self.generated, self.states.len() as u64, (self.states.len() - self.head) as u64);
             }
         }
         self.sync_stats();

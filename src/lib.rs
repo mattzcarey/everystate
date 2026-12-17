@@ -18,6 +18,7 @@ mod host;
 mod intern;
 mod lexer;
 mod liveness;
+mod memlimit;
 mod model;
 mod modules;
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,7 +44,7 @@ mod wasm;
 pub use cli::{run_cli, run_java_shim};
 pub use eval::set_stack_limit;
 #[cfg(not(target_arch = "wasm32"))]
-pub use host::NativeHost;
+pub use host::{exit_now, NativeHost};
 pub use pprint::ppr_width;
 #[cfg(not(target_arch = "wasm32"))]
 pub use suite::run as run_suite;

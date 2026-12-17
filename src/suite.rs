@@ -724,6 +724,8 @@ fn digest(log: &str, exit: Option<i32>) -> (String, Option<u64>) {
         Some(i) if lines[i] == "Error: Parsing or semantic analysis failed." && i > 0 && !lines[i - 1].starts_with("Parsing file ") && !lines[i - 1].starts_with("Semantic processing") => {
             lines[i - 1].to_string()
         }
+        // -Xmx: the line of that error that names the limit
+        Some(i) if lines[i].starts_with("Error: Java ran out of memory.") => lines[i..].iter().find(|l| l.contains("OutOfMemoryError")).unwrap_or(&lines[i]).to_string(),
         Some(i) => lines[i].to_string(),
         None if exit == Some(0) => lines
             .iter()

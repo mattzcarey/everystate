@@ -186,6 +186,21 @@ the output does not depend on timing). A specification that reads `TLCExt!Trace`
 throughout: the behaviour that leads to a state is the order of the search. Liveness checking,
 simulation and `conform` run on one thread, and the WebAssembly build is single-threaded.
 
+## Limiting memory
+
+A check keeps what it has found in memory and has no limit of its own, so a model with an unbounded state
+space grows until something stops it: bound the run with `-Xmx`.
+
+```sh
+everystate -Xmx4g -workers auto Spec.tla
+everystate java -Xmx4g -cp tla2tools.jar tlc2.TLC Spec.tla
+```
+
+A run that needs more ends with TLC's "Java ran out of memory", a line with `OutOfMemoryError` that names
+the limit, and exit status 255 (with `-json`: status `error` and that text as `message`). The limit is on
+the whole process and can be passed by some megabytes before the run ends. TLC moves states to disk and
+everystate does not, so **a size that is enough for TLC can be too small here**. Native binary only.
+
 ## Keeping the states in SQLite
 
 A safety check already keeps little per state in memory (see [Speed](#speed)). What still stays there
@@ -379,6 +394,7 @@ everystate [options] SPEC[.tla]
   -dump dot,actionlabels FILE   write the state graph
   -dump projected:VAR FILE   write the state graph merged on the values of variable VAR (JSON)
   -workers N|auto  search with N threads
+  -XmxSIZE         stop when the check needs more memory than SIZE (-Xmx512m, -Xmx4g)
   -coverage N      print TLC's coverage statistics of the actions at the end of the check
   -store sqlite:FILE   keep the states in a SQLite database (a build with --features sqlite)
   -DTLA-Library=DIR[:DIR...]   more directories to look for modules in, after the spec's own
