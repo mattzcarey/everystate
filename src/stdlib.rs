@@ -994,7 +994,10 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
 
     // ---- Bags ----
     let mut m = MB::new("Bags", &[]);
-    m.op("IsABag", 1, |_, a| Ok(Value::Bool(is_fcn(&a[0]) && fcn_values(&a[0])?.iter().all(|x| matches!(x, Value::Int(i) if *i > 0)))));
+    m.op("IsABag", 1, |ev, a| {
+        let b = unlazy(ev, &a[0])?;
+        Ok(Value::Bool(is_fcn(&b) && fcn_values(&b)?.iter().all(|x| matches!(x, Value::Int(i) if *i > 0))))
+    });
     m.op("BagToSet", 1, |_, a| Ok(SetV::of(domain_elems(&a[0])?.into_owned())));
     m.op("SetToBag", 1, |_, a| {
         let e = set(&a[0], "SetToBag", 0)?.elems()?;

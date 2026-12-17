@@ -2884,6 +2884,16 @@
   "generated": 4,
   "distinct": 4
  },
+ "unevaluated-function-subsets": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "unevaluated-function-bag": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
  "unevaluated-function-argument": {
   "exit": 0,
   "generated": 4,

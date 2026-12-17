@@ -601,17 +601,19 @@ Prop == ${p}`) })),
   ...[['missed', 'x', 'Cached = 0'], ['false', 'x + 1', 'Cached = x + 1']].map(([k, e, inv]) => ({ name: 'tlccache-state-level-' + k, cfg: INV,
     tla: m('Cache', 'Naturals, TLCExt', `VARIABLE x\nCached == TLCCache(${e}, {})\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\nInv == ${inv}`) })),
   { name: 'tlccache-levels', file: 'TLCCache.tla', also: ['TLCCacheInner.tla'] },
-  // values that a compiled action left unevaluated: a recursive function that is assigned (one that is
+  // values that a compiled action left unevaluated: a recursive function that is used whole (one that is
   // only applied is not built), and a lazy filter inside an EXCEPT or in the domain of a function
   ...Object.entries({
     'function-assigned': "Sums(s) == LET f[i \\in 1..2] == IF i = 1 THEN s[1] ELSE f[i - 1] + s[i] IN f\nStep == x' = Sums(x)",
     'function-inside': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = [x EXCEPT ![1] = {f, <<1, 1>>}]",
+    'function-subsets': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = SUBSET {f}",
+    'function-bag': "f[i \\in 1..2] == IF i = 1 THEN y + 1 ELSE f[i - 1]\nStep == IsABag(f) /\\ x' = x",
     'function-argument': "RECURSIVE S(_, _)\nS(g, n) == IF n = 0 THEN 0 ELSE g[n] + S(g, n - 1)\n"
       + "Step == LET f[i \\in 0..100000] == IF i = 0 THEN y ELSE f[i - 1] IN x' = <<S(f, 2), 1>>",
     'filter-in-except': "Step == x' = [x EXCEPT ![1] = {t \\in SUBSET {1, 2} : y' \\in t}]",
     'filter-in-domain': "Step == x' = [k \\in {{t \\in SUBSET {1, 2} : y' \\in t}} |-> 1]",
   }).map(([n, step]) => ({ name: 'unevaluated-' + n, cfg: INV,
-    tla: m('Unevaluated', 'Naturals', `VARIABLES x, y\n${step}\nInit == x = <<1, 1>> /\\ y = 0\nNext == y < 3 /\\ y' = y + 1 /\\ Step\nInv == TRUE`) })),
+    tla: m('Unevaluated', 'Naturals, Bags', `VARIABLES x, y\n${step}\nInit == x = <<1, 1>> /\\ y = 0\nNext == y < 3 /\\ y' = y + 1 /\\ Step\nInv == TRUE`) })),
   // the second of two mutually recursive operators was taken not to use a constant that the first does,
   // here one that stands for a variable, and Has for a constant
   { name: 'mutual-recursion-substituted', cfg: INV, also: ['Mutual.tla'], tla: m('MutualOuter', 'Naturals', `VARIABLES x, y

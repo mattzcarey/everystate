@@ -497,6 +497,7 @@ fn settle_value(v: &Value) -> R<Option<Value>> {
     fn lazy(s: &SetV) -> bool {
         match &s.k {
             SetK::Filter(_) => true,
+            SetK::Enum(es) | SetK::Raw(es) => es.iter().any(delayed),
             SetK::Cup(a, b) | SetK::Cap(a, b) | SetK::Diff(a, b) | SetK::FcnSet(a, b) => lazy(a) || lazy(b),
             SetK::Subset(a) | SetK::Seq(a) | SetK::KSubset(_, a) => lazy(a),
             SetK::RecSet(_, ss) | SetK::Cross(ss) | SetK::Union(ss) => ss.iter().any(|x| lazy(x)),
@@ -513,7 +514,7 @@ fn settle_value(v: &Value) -> R<Option<Value>> {
         Ok(out)
     }
     Ok(match v {
-        Value::Set(s) if lazy(s) => {
+        Value::Set(s) if !s.reducible() && lazy(s) => {
             if !s.enumerable() {
                 return Ok(None);
             }

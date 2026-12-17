@@ -495,7 +495,8 @@ body is a function constructor, is not built: it stays a `LazyFcn`, as in the tr
 point by point by a compiled copy of the constructor's body where it has no context (`FnPt`, `apply_lazy`).
 Such a function is the value of `f` in `f[x]` only: any other use of the parameter evaluates the argument
 in full (`by_name` with `whole`), and a definition that reads the next state is left to the tree-walker.
-A recursive function that a plan uses as a value stays unevaluated until it is assigned (`Evaluator::settle`).
+A recursive function that a plan uses as a value stays unevaluated until it is assigned (`Evaluator::settle`);
+an operator that is given one must build it or fail.
 A recursive definition that takes the elements of a set one at a time,
 `Op(.., S, ..) == IF S = {} THEN base ELSE LET x == CHOOSE x \in S : TRUE IN item + Op(.., S \ {x}, ..)`
 with the call on either side and for `+` any operator of two values that a standard module implements
