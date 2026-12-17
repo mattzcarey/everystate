@@ -3099,6 +3099,11 @@
   "generated": 3,
   "distinct": 2
  },
+ "primed-name-deep": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
  "primed-name-split-kept": {
   "exit": 12,
   "generated": 3,
