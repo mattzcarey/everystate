@@ -3557,7 +3557,7 @@ impl OnflyGroup {
             self.seen.resize(n * self.words, 0);
         }
         let mut cand = std::mem::take(&mut self.pend[sid]);
-        if ck.parent[sid] == NO_PARENT {
+        if sid < ck.inits.len() {
             for i in 0..self.init.len() {
                 let p = self.init[i];
                 if self.mark(sid, p) {

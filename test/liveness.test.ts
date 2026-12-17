@@ -239,7 +239,7 @@ test('Gossip with -lncheck off: the search evaluates no predicate (peak memory)'
   const { status, out, peak } = await peakOf('Gossip', gossip(3, 'Spec', 'Converge Spread'), ['-lncheck', 'off']);
   assert.equal(status, 0, out.slice(-2000));
   assert.match(out, /^616414 states generated, 204041 distinct states found, 0 states left on queue\.$/m);
-  assert.ok(peak > 30, `no reading of the peak memory (${peak} MB)`);
+  assert.ok(peak > 10, `no reading of the peak memory (${peak} MB)`);
   assert.ok(peak < 62, `peak resident memory ${peak.toFixed(0)} MB`);
 });
 

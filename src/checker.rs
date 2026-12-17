@@ -3,6 +3,7 @@ use crate::ast::{Node, Wrap, E, K, N};
 use crate::eval::*;
 use crate::intern::*;
 use crate::model::*;
+use crate::states::{Origin, Origins, States};
 use crate::value::*;
 use std::cmp::Ordering;
 use std::cell::{Cell, RefCell};
@@ -110,7 +111,7 @@ pub struct CheckOptions {
 }
 
 /// What `-coverage` counts during a search (`Checker::cover`). The states an action found are not
-/// here: they are counted at the end, from `Checker::act`.
+/// here: they are counted at the end, from `Checker::origins`.
 #[derive(Default)]
 pub(crate) struct Tally {
     /// per action: the successors it generated
@@ -926,12 +927,11 @@ pub struct Checker<'a> {
     pub model: &'a Model,
     pub ev: &'static Evaluator,
     pub opts: CheckOptions,
-    pub states: Vec<StateRef>,
-    pub parent: Vec<u32>,
+    pub states: States,
+    origins: Origins,
     /// The id of the first state of each level (level 1: the initial states). States are numbered level
     /// by level, so this gives every state's level (`level_of`) without a number per state.
     pub(crate) level_first: Vec<u32>,
-    pub act: Vec<i32>,
     /// the recorded graph (if record_graph)
     pub steps: Steps,
     pub inits: Vec<u32>,
@@ -1050,9 +1050,6 @@ pub struct Checker<'a> {
     /// memos were asked about the state last given to `constraints_known`.
     con_pay: std::cell::Cell<(u32, u32, u64, u64)>,
     con_asked: std::cell::Cell<bool>,
-    /// `lean`: the fingerprint of every state, by which `rebuild_trace` knows a state again. (The
-    /// fingerprint set then holds no ids: see `FpSet`.)
-    pub(crate) fp_of: Vec<u64>,
     /// A model that uses `Trace`: every state the search has numbered, with its parent, where the
     /// evaluator can read them (`Evaluator::trace`). Such a model keeps its states and is searched by
     /// one worker, on values: `Trace` may be asked for in any state, and its value is the order of
@@ -1116,14 +1113,14 @@ impl<'a> Checker<'a> {
                 Ok(make_record(&js_names(&["inits", "actions", "invariants", "impliedinits", "impliedactions", "impliedtemporals", "temporals", "constraints", "actionconstraints", "variables"]), sets))
             }));
         }
+        let empty = StateData::blank(0);
         Checker {
             model,
             ev,
             opts,
-            states: vec![],
-            parent: vec![],
+            states: States::new(empty.clone()),
+            origins: Origins::default(),
             level_first: vec![],
-            act: vec![],
             steps: Steps::default(),
             inits: vec![],
             fps: FpSet::new(),
@@ -1149,7 +1146,7 @@ impl<'a> Checker<'a> {
             }),
             outdeg: vec![],
             cur_level: 0,
-            empty: StateData::blank(0),
+            empty,
             plans: if crate::compile::enabled() { Some(crate::compile::compile(model, ext.is_none())) } else { None },
             act_now: Cell::new(0),
             vals_needed: Cell::new(false),
@@ -1169,7 +1166,6 @@ impl<'a> Checker<'a> {
             con_memo: Default::default(),
             con_pay: Default::default(),
             con_asked: Default::default(),
-            fp_of: vec![],
             tlog: {
                 let preds = preds_of(model);
                 (preds.iter().any(|p| crate::compile::reads_trace(p.e, &p.ctx)) || model.actions.iter().any(|a| crate::compile::reads_trace(a.e, &a.ctx))).then(Default::default)
@@ -1919,10 +1915,8 @@ impl<'a> Checker<'a> {
             generated[a as usize] += 1;
         }
         let mut found = vec![0u64; m.actions.len()];
-        for &a in &self.act {
-            if a >= 0 {
-                found[a as usize] += 1;
-            }
+        for (_, a) in self.origins.iter().filter_map(|o| o.from) {
+            found[a] += 1;
         }
         for (n, more) in found.iter_mut().zip(&c.found_again) {
             *n += more;
@@ -2099,17 +2093,15 @@ impl<'a> Checker<'a> {
         }
         self.outdeg[d as usize] += 1;
     }
-    /// The state just appended is of level `lvl` (only the first state of a level is noted) and has
-    /// fingerprint `fp`.
+    /// The state just appended is of level `lvl` (only the first state of a level is noted), was found
+    /// `from` a state by an action (None: an initial state) and has fingerprint `fp`.
     #[inline]
-    pub(crate) fn note_state(&mut self, lvl: u32, fp: u64) {
+    pub(crate) fn note_state(&mut self, lvl: u32, from: Option<(usize, usize)>, fp: u64) {
         debug_assert!(lvl as usize <= self.level_first.len() + 1);
         if lvl as usize > self.level_first.len() {
             self.level_first.push(self.states.len() as u32 - 1);
         }
-        if self.lean {
-            self.fp_of.push(fp);
-        }
+        self.origins.push(Origin { from, fp: self.lean.then_some(fp) });
     }
     /// The id the fingerprint set is given for the state about to be appended: none when nothing
     /// will ask the set for it.
@@ -2128,17 +2120,19 @@ impl<'a> Checker<'a> {
         self.level_first.partition_point(|&f| f as usize <= i) as u32
     }
 
+    /// The states on the search's way to state `id`, from it back to an initial state, with the
+    /// action that led to each.
+    fn way_back(&self, id: usize) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        let mut next = Some(id);
+        std::iter::from_fn(move || {
+            let i = next?;
+            let (parent, action) = self.origins.get(i).from.unzip();
+            next = parent;
+            Some((i, action))
+        })
+    }
     pub fn trace_to(&self, id: usize) -> Vec<TraceStep> {
-        let mut out = vec![];
-        let mut i = id as u32;
-        loop {
-            let a = self.act[i as usize];
-            out.push(TraceStep { state: self.state_at(i as usize), action: if a >= 0 { Some(a as usize) } else { None }, id: i as i64 });
-            i = self.parent[i as usize];
-            if i == NO_PARENT {
-                break;
-            }
-        }
+        let mut out: Vec<TraceStep> = self.way_back(id).map(|(i, action)| TraceStep { state: self.state_at(i), action, id: i as i64 }).collect();
         out.reverse();
         out
     }
@@ -2503,10 +2497,8 @@ impl<'a> Checker<'a> {
                     } else {
                         self.states.push(s.clone());
                     }
-                    self.parent.push(NO_PARENT);
                     self.log_state(NO_PARENT, &s);
-                    self.note_state(1, fp);
-                    self.act.push(-1);
+                    self.note_state(1, None, fp);
                     self.inits.push(nid as u32);
                     self.depth = self.depth.max(1);
                     self.init_distinct += 1;
@@ -3120,7 +3112,7 @@ impl<'a> Checker<'a> {
             if !Rc::ptr_eq(&trace[j].state, &self.empty) {
                 continue;
             }
-            let id = trace[j].id as u32;
+            let fp = self.origins.get(trace[j].id as usize).fp;
             // the search's own test of a state it is about to store
             let is = |from: Option<&StateRef>, t: &StateRef| -> R<bool> {
                 for c in &m.constraints {
@@ -3135,7 +3127,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                Ok(self.fingerprint(t)? == self.fp_of[id as usize])
+                Ok(Some(self.fingerprint(t)?) == fp)
             };
             let mut found: Option<StateRef> = None;
             if j == 0 {
@@ -3177,17 +3169,14 @@ impl<'a> Checker<'a> {
         // the search's way to it, back to the last state on it that is at hand (the states of a
         // counterexample share most of their ways, which are long in a deep graph)
         let mut tr = vec![];
-        let mut i = id as u32;
-        loop {
-            let a = self.act[i as usize];
-            let state = match memo.get(&i) {
+        for (i, action) in self.way_back(id) {
+            let state = match memo.get(&(i as u32)) {
                 Some(s) => s.clone(),
-                None => self.state_at(i as usize),
+                None => self.state_at(i),
             };
             let known = !Rc::ptr_eq(&state, &self.empty);
-            tr.push(TraceStep { state, action: if a >= 0 { Some(a as usize) } else { None }, id: i as i64 });
-            i = self.parent[i as usize];
-            if known || i == NO_PARENT {
+            tr.push(TraceStep { state, action, id: i as i64 });
+            if known {
                 break;
             }
         }
@@ -3219,9 +3208,10 @@ impl<'a> Checker<'a> {
     /// constraints allow, as `rebuild_trace` finds it.
     fn inits_again(&self, memo: &mut std::collections::HashMap<u32, StateRef>) -> R<()> {
         let mut want: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
-        for &i in &self.inits {
+        // (the initial states are the first states)
+        for (&i, origin) in self.inits.iter().zip(self.origins.iter()) {
             if !memo.contains_key(&i) && Rc::ptr_eq(&self.state_at(i as usize), &self.empty) {
-                want.insert(self.fp_of[i as usize], i);
+                want.insert(origin.fp.expect("a released state has its fingerprint"), i);
             }
         }
         if want.is_empty() {
@@ -3235,11 +3225,7 @@ impl<'a> Checker<'a> {
                     return Ok(());
                 }
             }
-            let id = match want.get(&self.fingerprint(&t)?) {
-                Some(&id) => id,
-                None => return Ok(()),
-            };
-            want.remove(&self.fp_of[id as usize]);
+            let Some(id) = want.remove(&self.fingerprint(&t)?) else { return Ok(()) };
             memo.insert(id, t);
             if want.is_empty() {
                 return Err(Box::new(Fail::Found));
@@ -3636,9 +3622,7 @@ impl<'a> Checker<'a> {
                             self.fps.put(fp, self.set_id());
                             self.store.push_row(ids, &r);
                             self.states.push(self.empty.clone());
-                            self.parent.push(sid as u32);
-                            self.note_state(lvl + 1, fp);
-                            self.act.push(ai as i32);
+                            self.note_state(lvl + 1, Some((sid, ai)), fp);
                             if lvl + 1 > self.depth {
                                 self.depth = lvl + 1;
                                 ev.stats.diameter.set(self.depth as i64);
@@ -3751,10 +3735,8 @@ impl<'a> Checker<'a> {
                                     // of the search; the step cache interns a state it meets later)
                                     self.states.push(t.clone());
                                 }
-                                self.parent.push(sid as u32);
                                 self.log_state(sid as u32, &t);
-                                self.note_state(lvl + 1, fp);
-                                self.act.push(ai as i32);
+                                self.note_state(lvl + 1, Some((sid, ai)), fp);
                                 if lvl + 1 > self.depth {
                                     self.depth = lvl + 1;
                                     ev.stats.diameter.set(self.depth as i64);
@@ -3888,7 +3870,7 @@ impl<'a> Checker<'a> {
                 if idmode {
                     self.store.release(sid + 1);
                 } else {
-                    self.states[sid] = self.empty.clone();
+                    self.states.release(sid + 1);
                 }
             }
             if sid & 1023 == 0 {

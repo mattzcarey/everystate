@@ -198,7 +198,7 @@ cargo build --release --features sqlite      # the SQLite store is an optional c
 everystate -store sqlite:states.db Spec.tla
 ```
 
-- What stays in memory is 40 to 65 bytes per state (the fingerprints and a few numbers), not the states.
+- What stays in memory is 25 to 50 bytes per state (the fingerprints and a few numbers), not the states.
   On MCLamportMutex (724,274 states) peak memory goes from 119 MB to 63 MB for 7 % more time,
   with 98 MB on disk.
 - It pays where states are large and mostly different. Where the default search already keeps a state
@@ -472,10 +472,10 @@ Results:
 everystate stays an interpreter so that it needs no compiler and runs in the browser through WebAssembly. Four-worker results, versions and the method are in [BENCHMARK.md](BENCHMARK.md).
 
 Memory: a safety check does not keep a state once it has been expanded, so beyond the values that
-states share it holds 40 to 65 bytes per distinct state (the fingerprint twice, the parent and the
-action), with any number of workers: 732 MB for a 14-million-state model. With one worker a value
+states share it holds 25 to 45 bytes per distinct state (the fingerprint twice, the parent and the
+action): a 14-million-state model peaks at 444 MB, or 664 MB with four workers. With one worker a value
 that no state left to expand is made of keeps only the ids of its parts (PaxosCommit, 1.3 million
-states: 320 MB). A counterexample's states are found again by taking its steps. With temporal
+states: 292 MB). A counterexample's states are found again by taking its steps. With temporal
 properties the graph is in memory (five bytes a step where the specification has at most 255
 actions) and, like TLC, the truth values of the properties' predicates, which the search evaluates in
 every state it expands; the states are then not kept either. That holds when the fairness conditions

@@ -1804,9 +1804,7 @@ fn merge_state(ck: &mut Checker, de: &RefCell<De>, c: &ChunkOut, k: usize, at: &
                 match put(e.fp, ck.set_id()) {
                     None => {
                         ck.states.push(ck.empty.clone());
-                        ck.parent.push(sid as u32);
-                        ck.note_state(lvl + 1, e.fp);
-                        ck.act.push(e.act as i32);
+                        ck.note_state(lvl + 1, Some((sid, e.act as usize)), e.fp);
                         found.bytes.extend_from_slice(bytes);
                         found.offs.push(found.bytes.len());
                         fresh += 1;
@@ -2043,9 +2041,10 @@ impl Par {
         })
     }
     /// The levels whose states have all been expanded are not kept (`Checker::lean`).
-    fn release(&mut self, ck: &Checker) {
+    fn release(&mut self, ck: &mut Checker) {
         if ck.lean {
             let head = ck.head;
+            ck.states.release(head);
             self.store.retain(|b| b.base + b.len() > head);
         }
     }
@@ -2389,9 +2388,7 @@ impl Par {
                 let nid = ck.states.len() as u32;
                 if ck.fps.put(e.fp, ck.set_id()).is_none() {
                     ck.states.push(ck.empty.clone());
-                    ck.parent.push(NO_PARENT);
-                    ck.note_state(1, e.fp);
-                    ck.act.push(-1);
+                    ck.note_state(1, None, e.fp);
                     ck.inits.push(nid);
                     ck.depth = ck.depth.max(1);
                     ck.init_distinct += 1;
@@ -2470,9 +2467,6 @@ impl Par {
         // the new states, numbered in the order of the level
         let nv = ck.model.vars.len();
         let mut found = Batch::numbered(ck.states.len(), nv);
-        ck.states.reserve(news);
-        ck.parent.reserve(news);
-        ck.act.reserve(news);
         let nums = &mut found.nums.as_mut().unwrap().1;
         nums.reserve(news * nv);
         for (ci, c) in chunks.iter().enumerate() {
@@ -2493,9 +2487,7 @@ impl Par {
                     let e = &c.ent[ei];
                     if win[ci][ei / 64] >> (ei % 64) & 1 == 1 {
                         ck.states.push(ck.empty.clone());
-                        ck.parent.push(sid as u32);
-                        ck.note_state(lvl + 1, e.fp);
-                        ck.act.push(e.act as i32);
+                        ck.note_state(lvl + 1, Some((sid, e.act as usize)), e.fp);
                         nums.extend_from_slice(&c.nums[ei * nv..(ei + 1) * nv]);
                         fresh += 1;
                     }

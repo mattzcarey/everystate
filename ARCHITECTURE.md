@@ -121,6 +121,7 @@ and giving each check a fresh instance in a worker thread.
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
 | `src/community.rs` | The remaining CommunityModules operators (Json, CSV, IOUtils, CBOR, SVG, GraphViz, graphs, ...), and some that TLC evaluates from their TLA+ definitions (`or_definition`), in Rust, with TLC's FP64 fingerprint of a value for `DotDiGraph` (`Fp64`; the polynomial is that of `-fp`, `FP_INDEX`). Host access goes through `ev.host`. |
 | `src/checker.rs` | `Checker`: fingerprint set, initial states, the sequential search loop (on rows of ids in the flat case: `IdStore`, `successors_ids`), invariants, constraints, symmetry, traces, the recorded state graph (`Steps`). |
+| `src/states.rs` | What the search keeps per numbered state: how it came to it (`Origins`), and the states it holds as values (`States`). See "Which states are kept". |
 | `src/codec.rs` | States and values as bytes (`ser_var`, `ser_state`, `De`): how states cross threads and how the state store keeps them. A string is written as a code, its number among the strings written so far in the process (`put_str`): its id is a place among all the tokens TLC interns and would take two or three bytes. |
 | `src/store.rs` | The state store: the provider interface (`StateStore`), the search's side of it (`Stored`: records, chunks), and the SQL providers (`sql`: the schema, the statements, the SQLite file of `-store sqlite:FILE`). See "The state store". |
 | `src/par.rs` | `-workers N`: value numbers (`Dict`), worker threads and which values a worker keeps (`Nums::end_level`), the level-by-level merge, in the flat case the claim of new states by segment of the fingerprint set (`level_ids`), and for a recorded graph the states as rows of ids (`to_rows`). |
@@ -959,9 +960,10 @@ A safety check reads a state it has already expanded for one thing only: to prin
 So unless something else will read the states, the search does not keep them (`Checker::lean`):
 
 - **What is released.** The values of a state once it is expanded (`states[i]` becomes the
-  placeholder), its row of ids (`IdStore::release`), and in the parallel search the bytes or numbers of
+  placeholder, which takes no room), its row of ids (`IdStore::release`), and in the parallel search the bytes or numbers of
   a level once every state of it is expanded (`Par::release`). What stays per state is its
-  fingerprint in the set, the fingerprint again by state id (`fp_of`), its parent and its action. The
+  fingerprint in the set and its `Origin` (`states.rs`): its parent, its action and the fingerprint
+  again, packed into about ten bytes. The
   fingerprint set then stores no ids (`set_id` gives 0, and `FpSet::keep_ids` leaves out the id array:
   untouched, it took no memory, but the allocator zeroes memory it reuses, and with four workers the
   128 MB array of a set of 10M fingerprints was resident to the end).
@@ -992,8 +994,8 @@ So unless something else will read the states, the search does not keep them (`C
   met before is then known by its encoding, without decoding it (`RowMemo`; of a variable whose
   values rarely recur only some are noted). The rows are those of the first `store.count()` states;
   every state is a row whenever the sequential loop runs.
-- **What must agree.** Every place that numbers a new state calls `note_state` with the fingerprint the
-  set was given, and `rebuild_trace` applies the tests the search applies before it stores a state
+- **What must agree.** Every place that numbers a new state calls `note_state`, in the order of the
+  parents and with the fingerprint the set was given, and `rebuild_trace` applies the tests the search applies before it stores a state
   (constraints, action constraints, then the fingerprint). `test/cli.test.ts` compares rebuilt traces
   with those of a search that keeps every state.
 
@@ -1203,7 +1205,7 @@ the search loop pays for nothing but that test once per state expanded. The part
   (`Tally::settle`). A worker sends them with its chunk (`ChunkOut::acts`) and the merge counts
   them state by state (`merge_state`, `level_ids`), so the figures do not depend on the workers.
 - **Distinct** is not counted: it is the number of states whose first action is that one
-  (`Checker::act`), at the end, and the states that only the second pass over an evaluation error
+  (`Checker::origins`), at the end, and the states that only the second pass over an evaluation error
   came to (`Tally::found_again`).
 - **Initial predicates** (`each_init` with a tally): a state counts for the predicate that gave its
   last variable a value, and so does a complete state that a later conjunct rejects
@@ -1250,7 +1252,7 @@ instead, and the result is the same: verdict, counts, depth, counterexample.
 - **What it costs.** Nothing may keep every state alive, so with a store the search runs on one worker,
   on values, without interning them and without the step cache (whose keys are ids of interned
   values). Where the id search is what makes a model fast, a store is several times slower.
-- **What stays in memory.** The fingerprint set, `parent`, `act` and a placeholder per state (40 to 65 bytes
+- **What stays in memory.** The fingerprint set and the parent and action of each state (25 to 50 bytes
   per state); the recorded graph, with temporal properties or `-dump` (its steps, and under VIEW or
   SYMMETRY the state every step leads to as a row of ids, the one case in which a check with a store
   interns values); a state with a value that has no encoding (an
