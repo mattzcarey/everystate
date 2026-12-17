@@ -1363,36 +1363,40 @@ pub fn decl_refs(d: &'static Def) -> Rc<RefCell<HashSet<Name>>> {
     }
     let out = Rc::new(RefCell::new(HashSet::new()));
     *d.refs.borrow_mut() = Some(out.clone());
-    if let Some(inst) = &d.inst {
-        let inner = decl_refs(inst.orig).borrow().clone();
-        for s in inst.substs.iter() {
-            if inner.contains(&s.name) {
-                collect_refs(s.e, &out);
-            }
-        }
-    } else if let Some(b) = d.body.get() {
-        collect_refs(b, &out);
-    }
+    let mut names = HashSet::new();
+    def_refs(d, &mut names, &mut HashSet::new());
+    out.replace(names);
     out
 }
 
-fn collect_refs(n: N, out: &Rc<RefCell<HashSet<Name>>>) {
+/// (Nothing is kept for the definitions on the way: inside a cycle what is known of them is not complete.)
+fn def_refs(d: &'static Def, out: &mut HashSet<Name>, seen: &mut HashSet<*const Def>) {
+    if !seen.insert(d) {
+        return;
+    }
+    if let Some(inst) = &d.inst {
+        let inner = decl_refs(inst.orig);
+        for s in inst.substs.iter() {
+            if inner.borrow().contains(&s.name) {
+                collect_refs(s.e, out, seen);
+            }
+        }
+    } else if let Some(b) = d.body.get() {
+        collect_refs(b, out, seen);
+    }
+}
+
+fn collect_refs(n: N, out: &mut HashSet<Name>, seen: &mut HashSet<*const Def>) {
     if let E::App { r, .. } = &n.e {
         match r.get() {
-            Res::Def(d) => {
-                let inner = decl_refs(d);
-                if !Rc::ptr_eq(&inner, out) {
-                    let items: Vec<Name> = inner.borrow().iter().copied().collect();
-                    out.borrow_mut().extend(items);
-                }
-            }
+            Res::Def(d) => def_refs(d, out, seen),
             Res::Decl(d) => {
-                out.borrow_mut().insert(d.name);
+                out.insert(d.name);
             }
             _ => {}
         }
     }
-    for_children(n, &mut |c| collect_refs(c, out));
+    for_children(n, &mut |c| collect_refs(c, out, seen));
 }
 
 /// Does `n` use one of `names`, alone or in a path (`T!1`, `I!T!2`)?

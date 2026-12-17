@@ -492,7 +492,7 @@ pub fn check_stack() -> R<()> {
     Ok(())
 }
 
-/// `v` with every lazy filtered set in it enumerated; None when there is none.
+/// `v` with every lazy filtered set in it enumerated and every recursive function built; None when there is none.
 fn settle_value(v: &Value) -> R<Option<Value>> {
     fn lazy(s: &SetV) -> bool {
         match &s.k {
@@ -522,11 +522,20 @@ fn settle_value(v: &Value) -> R<Option<Value>> {
         }
         Value::Set(s) => match &s.k {
             SetK::Enum(es) => all(es)?.map(SetV::of),
+            SetK::Raw(es) => all(es)?.map(set_as_made),
             _ => None,
         },
         Value::Tuple(t) => all(&t.e)?.map(|e| Value::Tuple(TupleV::rc(e))),
         Value::Record(r) => all(&r.vals)?.map(|e| Value::Record(Rc::new(RecordV::new(r.names.clone(), e)))),
-        Value::Fcn(f) => all(&f.vals)?.map(|e| Value::Fcn(Rc::new(FcnV::new(f.dom.clone(), e)))),
+        Value::Fcn(f) => match (all(&f.dom)?, all(&f.vals)?) {
+            (Some(dom), vals) => Some(make_fcn(&dom, vals.unwrap_or_else(|| f.vals.to_vec()))),
+            (None, vals) => vals.map(|e| Value::Fcn(Rc::new(FcnV::new(f.dom.clone(), e)))),
+        },
+        Value::LazyFcn(f) if f.is_rec() => match f.force(ev())? {
+            // (its domain cannot be enumerated)
+            Value::LazyFcn(_) => None,
+            built => Some(settle_value(&built)?.unwrap_or(built)),
+        },
         _ => None,
     })
 }
@@ -804,7 +813,8 @@ pub struct Evaluator {
     /// `plan_seq` the last one given. (Only in plans that have one: `Plans::fn_memo`.)
     pub plan_run: Cell<u64>,
     plan_seq: Cell<u64>,
-    /// lazy filtered sets made so far whose predicate reads the state (see `settle`)
+    /// lazy filtered sets made so far whose predicate reads the state, and recursive functions that
+    /// compiled code has left unevaluated (see `settle`)
     pub lazy_made: Cell<u64>,
     /// the argument of the last `TLCDefer` evaluated, not yet run (simulate.rs)
     pub deferred: RefCell<Option<Value>>,
@@ -3219,8 +3229,8 @@ impl Evaluator {
     }
 
     /// A value about to become the value of a variable. A lazy filtered set inside it keeps the states it was
-    /// made in, and those are buffers that change once the enumeration moves on: enumerate it now. Nothing
-    /// is looked at unless the run has made such a set.
+    /// made in, and those are buffers that change once the enumeration moves on: enumerate it now, and build a
+    /// recursive function. Nothing is looked at unless the run has made such a value (`lazy_made`).
     #[inline]
     pub fn settle(&self, v: Value) -> R<Value> {
         if self.lazy_made.get() == 0 {

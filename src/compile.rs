@@ -2831,11 +2831,16 @@ impl Comp {
                     Ok(set_as_made(out))
                 })
             }
-            E::FnDef { bounds, body, is_rec, .. } => {
-                let (nm, set) = match simple_bound(bounds) {
-                    Some(x) if !is_rec.get() => x,
-                    _ => return self.fallback(n, sc),
-                };
+            // a recursive function stays unevaluated until a variable is given it (`Evaluator::settle`)
+            E::FnDef { is_rec, .. } if is_rec.get() => {
+                let f = self.fallback(n, sc);
+                Box::new(move |cx| {
+                    cx.ev.lazy_made.set(cx.ev.lazy_made.get() + 1);
+                    f(cx)
+                })
+            }
+            E::FnDef { bounds, body, .. } => {
+                let Some((nm, set)) = simple_bound(bounds) else { return self.fallback(n, sc) };
                 let set = self.expr(set, sc);
                 let slot = self.slot();
                 let body = self.expr(body, &push(sc, ScK::Slot { name: nm, slot }));
@@ -4123,7 +4128,7 @@ impl Comp {
                                     let mut ops = vec![];
                                     if prog(cx, &mut ops)? {
                                         if let Some(v) = apply_ops(cx, &cx.cur.get(idx), &ops, n) {
-                                            cx.nxt.set(idx, v);
+                                            cx.nxt.set(idx, ev.settle(v)?);
                                             cx.rec.borrow_mut().delta[idx] = Some(ops);
                                             ev.n_assigned.set(ev.n_assigned.get() + 1);
                                             let r = k();

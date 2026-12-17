@@ -2874,6 +2874,36 @@
   "generated": 4,
   "distinct": 4
  },
+ "unevaluated-function-assigned": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "unevaluated-function-inside": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "unevaluated-function-argument": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "unevaluated-filter-in-except": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "unevaluated-filter-in-domain": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "mutual-recursion-substituted": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
  "issue142-backslash-words": {
   "exit": 0,
   "generated": 4,
