@@ -33,10 +33,15 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
+          components: llvm-tools
       - name: Install musl tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --locked --release --bin everystate --target ${{ matrix.target }}
+      # Profile-guided optimisation runs the binary, so a cross-compiled one goes without (pgo.yml has the same steps).
+      - if: ${{ !matrix.cross }}
+        run: node scripts/release/build-pgo.mjs ${{ matrix.target }}
+      - if: matrix.cross
+        run: cargo build --locked --release --bin everystate --target ${{ matrix.target }}
       - name: Smoke test
         if: ${{ !matrix.cross }}
         shell: bash

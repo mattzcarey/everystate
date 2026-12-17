@@ -1765,6 +1765,12 @@ result.
    the secret `HOMEBREW_TAP_TOKEN`, skipped without it) and publishes the crate to crates.io (trusted
    publishing).
 
+The four binaries that their runner can execute (all but macOS on arm64, which is cross-compiled) are built
+with profile-guided optimisation by `scripts/release/build-pgo.mjs`: trained on the regression cases and a
+few larger test models, and checked to give the same results on them afterwards. They take about a tenth
+less time than those of `cargo build --release`, so do not compare a published binary with a local build.
+`.github/workflows/pgo.yml` tries these builds on a pull request that touches them.
+
 Every GitHub Action in every workflow is pinned to a full commit SHA with the version in a comment. A tag
 or branch can be moved by whoever controls the action, and the publish jobs can mint the tokens npm and
 crates.io trust. Update a pin by hand, after reading what changed, and resolve the tag to its commit

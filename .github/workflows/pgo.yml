@@ -1,0 +1,41 @@
+name: Optimised builds
+# The profile-guided builds of release.yml, tried on a pull request that changes how they are made, one
+# of the larger models they are trained on or how the regression cases are read. Nothing is published.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pgo.yml
+      - .github/workflows/release.yml
+      - scripts/release/build-pgo.mjs
+      - .cargo/config.toml
+      - Cargo.*
+      - src/main.rs
+      - test/regress.test.ts
+      - test/conform/*.tla
+      - test/liveness/*.tla
+      - test/workers/*.tla
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: macos-15-intel,   target: x86_64-apple-darwin }
+          - { os: windows-latest,   target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # the stable branch on 2026-11-29
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+          components: llvm-tools
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: node scripts/release/build-pgo.mjs ${{ matrix.target }}

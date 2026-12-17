@@ -27,6 +27,9 @@ rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 [features]
 sqlite = ["dep:rusqlite"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pgo_training)"] }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

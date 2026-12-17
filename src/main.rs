@@ -98,6 +98,15 @@ fn main() {
             use std::io::Write;
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
+            // The training build of scripts/release/build-pgo.mjs writes its counts in an exit handler of the
+            // C library, which `exit_now` skips, and on Windows `std::process::exit` too.
+            if cfg!(pgo_training) {
+                extern "C" {
+                    fn exit(code: i32) -> !;
+                }
+                // SAFETY: `exit` ends the process, and no other thread calls it
+                unsafe { exit(code) }
+            }
             exit_now(code);
         })
         .expect("failed to start the worker thread");
