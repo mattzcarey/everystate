@@ -1277,7 +1277,8 @@ needs about as much as the limit may end either way.
   `mi_process_info` will not do: on Linux its current figure is committed memory, and its peak is
   `ru_maxrss`, which starts at the size of the parent process.
 - **Nothing is cut short.** The thread prints and exits under `memlimit::hold`, the lock of standard output,
-  which a message, a counterexample, a file write and a statement of the SQLite store hold too.
+  which a message, a counterexample, `Host::write_file`, `append_file` and a statement of the SQLite store
+  hold too.
 - **A result is never followed by the error.** The thread does nothing after `memlimit::lift`. Call that
   before printing the result of a run, and nowhere the search goes on afterwards.
 

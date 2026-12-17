@@ -323,7 +323,7 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
 - `-Xmx` limits the memory of the whole process, where the JVM limits its heap. TLC keeps its queue, and
   the fingerprints that do not fit, on disk, so a model can finish in TLC under a size that stops
   everystate: one of 6,250,000 small states (`Large` in test/xmx.test.ts) does with `-Xmx64m`.
-  - `-dump` counts: the file is put together in memory before the result is printed, and a run that
+  - `-dump` counts: the file is made after the search and before the result is printed, and a run that
     exceeds the limit there has no result. The stack in use counts: a recursion without end can reach a
     limit of 1 GB or less before it is a stack overflow. On Windows, memory that is paged out does not count.
   - Without the option there is no limit (the JVM: a quarter of the machine's memory). `JAVA_TOOL_OPTIONS`,
