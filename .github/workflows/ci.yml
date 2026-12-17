@@ -30,3 +30,33 @@ jobs:
           set +e
           ./target/release/everystate examples/Counter.tla
           test $? -eq 12
+  # -Xmx asks each system in its own way how much memory the process holds (src/memlimit.rs)
+  memory-limit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-musl, exe: everystate }
+          - { os: macos-15-intel, target: x86_64-apple-darwin,       exe: everystate }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc,    exe: everystate.exe }
+    name: memory-limit (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # the stable branch on 2026-11-29
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked --release --bin everystate --target ${{ matrix.target }}
+      - name: The -Xmx tests
+        shell: bash
+        run: |
+          cp target/${{ matrix.target }}/release/${{ matrix.exe }} target/release/
+          node --experimental-strip-types --no-warnings --test test/xmx.test.ts
