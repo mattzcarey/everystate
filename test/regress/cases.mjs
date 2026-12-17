@@ -357,6 +357,15 @@ Inv == y[3] = y[1] + 5`) },
   // the values, the cells the step cache notes, and the errors are those of the tree-walker and of TLC
   { name: 'recursive-operators', file: 'Recursive.tla' },
   { name: 'recursive-operator-reads-in-the-step-cache', file: 'RecursiveCache.tla' },
+  // the second of two mutually recursive operators was taken not to use a constant that the first does,
+  // here one that stands for a variable, and Has for a constant
+  { name: 'mutual-recursion-substituted', cfg: INV, also: ['Mutual.tla'], tla: m('MutualOuter', 'Naturals', `VARIABLES x, y
+I == INSTANCE Mutual WITH K <- x
+First == I!A(1)
+Has == {t \\in SUBSET (0..3) : I!B(1) \\in t}
+Init == x = 0 /\\ y = 0
+Next == (x < 3 /\\ First >= 0 /\\ x' = x + 1 /\\ y' = y) \\/ ({2} \\in Has /\\ y' = 1 /\\ x' = x)
+Inv == y = 0`) },
   // a recursive operator that takes the elements of a set one at a time runs as a loop: the values, the order
   // of the elements and the errors are those of the recursion
   { name: 'recursive-operators-over-a-set', file: 'SetFold.tla' },

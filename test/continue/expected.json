@@ -1,0 +1,220 @@
+{
+ "a successor that leaves the violated invariant alone violates it too": {
+  "cfg": "SPECIFICATION Spec INVARIANT NotOne",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Model checking completed. No error has been found.",
+   "33 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ },
+ "every invariant of an initial state, the first of any other": {
+  "cfg": "INIT Inits NEXT Next INVARIANT NotOne Low CONSTRAINT Few SYMMETRY Sym",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant NotOne is violated by the initial state: s = {} x = 1",
+   "Error: Invariant Low is violated by the initial state: s = {} x = 1",
+   "Error: Invariant Low is violated by the initial state: s = {} x = 2",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 1 <Add(a)> s = {a} x = 1",
+   "Error: Invariant Low is violated. <Initial predicate> s = {} x = 2 <Add(a)> s = {a} x = 2",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant Low is violated. <Initial predicate> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "Model checking completed. No error has been found.",
+   "23 states generated, 6 distinct states found, 0 states left on queue."
+  ]
+ },
+ "an initial predicate of a PROPERTY ends the run": {
+  "cfg": "INIT Inits NEXT Next INVARIANT NotOne PROPERTY Zero",
+  "exit": 13,
+  "lines": [
+   "Error: Invariant NotOne is violated by the initial state: s = {} x = 1",
+   "Error: Property Zero is violated by the initial state: s = {} x = 1"
+  ]
+ },
+ "an invariant, then an action property; a step has the name of the first action that gives it": {
+  "cfg": "SPECIFICATION Spec INVARIANT NotOne PROPERTY Even Up CONSTRAINT Few",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1",
+   "Error: Action property Even is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1",
+   "Error: Action property Even is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1",
+   "Error: Action property Even is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Inc> s = {a} x = 1",
+   "Error: Action property Even is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Inc> s = {a} x = 1",
+   "Error: Action property Even is violated. <Initial predicate> s = {} x = 0 <Add(b)> s = {b} x = 0 <Inc> s = {b} x = 1",
+   "Error: Action property Even is violated. <Initial predicate> s = {} x = 0 <Add(b)> s = {b} x = 0 <Inc> s = {b} x = 1",
+   "Error: Action property Up is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Wrap> s = {} x = 0",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1 <Add(a)> s = {a, b} x = 1",
+   "Error: Action property Up is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Wrap> s = {a} x = 0",
+   "Error: Action property Up is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(b)> s = {b} x = 2 <Wrap> s = {b} x = 0",
+   "Model checking completed. No error has been found.",
+   "28 states generated, 9 distinct states found, 0 states left on queue."
+  ]
+ },
+ "a state outside the constraints, every time it is generated": {
+  "cfg": "SPECIFICATION Spec INVARIANT Few CONSTRAINT Few",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Add(b)> s = {b} x = 0 <Add(a)> s = {a, b} x = 0",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1 <Add(a)> s = {a, b} x = 1",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(b)> s = {b} x = 2 <Add(a)> s = {a, b} x = 2",
+   "Model checking completed. No error has been found.",
+   "28 states generated, 9 distinct states found, 0 states left on queue."
+  ]
+ },
+ "a constraint on the level, so that the states are kept": {
+  "cfg": "SPECIFICATION Spec INVARIANT NotOne CONSTRAINT Shallow",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1 <Add(a)> s = {a, b} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0 <Inc> s = {a, b} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0 <Inc> s = {a, b} x = 1",
+   "Model checking completed. No error has been found.",
+   "26 states generated, 8 distinct states found, 0 states left on queue."
+  ]
+ },
+ "an invariant that prints": {
+  "cfg": "SPECIFICATION Spec INVARIANT Loud",
+  "exit": 0,
+  "lines": [
+   "{}",
+   "Error: Invariant Loud is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1",
+   "{a}",
+   "Error: Invariant Loud is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1",
+   "{b}",
+   "Error: Invariant Loud is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1",
+   "{a, b}",
+   "Error: Invariant Loud is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Model checking completed. No error has been found.",
+   "33 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ },
+ "VIEW": {
+  "cfg": "SPECIFICATION Spec INVARIANT Few VIEW View",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "Model checking completed. No error has been found.",
+   "25 states generated, 9 distinct states found, 0 states left on queue."
+  ]
+ },
+ "ALIAS": {
+  "cfg": "INIT Inits NEXT Wrap INVARIANT NotOne PROPERTY Up ALIAS Alias",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant NotOne is violated by the initial state: now = 1 then = 1",
+   "Error: Action property Up is violated. <Initial predicate> now = 2 then = 0 <Wrap> now = 0 then = 0",
+   "Model checking completed. No error has been found.",
+   "7 states generated, 3 distinct states found, 0 states left on queue."
+  ]
+ },
+ "an ALIAS that reads the counts": {
+  "cfg": "SPECIFICATION Spec INVARIANT NotOne ALIAS Counts",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant NotOne is violated. <Initial predicate> x = 0 distinct = 2 <Inc> x = 1 distinct = 2",
+   "Error: Invariant NotOne is violated. <Initial predicate> x = 0 distinct = 6 <Inc> x = 1 distinct = 6 <Add(a)> x = 1 distinct = 6",
+   "Error: Invariant NotOne is violated. <Initial predicate> x = 0 distinct = 7 <Inc> x = 1 distinct = 7 <Add(b)> x = 1 distinct = 7",
+   "Error: Invariant NotOne is violated. <Initial predicate> x = 0 distinct = 11 <Inc> x = 1 distinct = 11 <Add(a)> x = 1 distinct = 11 <Add(b)> x = 1 distinct = 11",
+   "Model checking completed. No error has been found.",
+   "33 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ },
+ "POSTCONDITION, once and without a counterexample": {
+  "cfg": "SPECIFICATION Spec INVARIANT Few POSTCONDITION Post",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "<<12, {}>>",
+   "Model checking completed. No error has been found.",
+   "33 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ },
+ "a POSTCONDITION that is false": {
+  "cfg": "INIT Init NEXT Wrap INVARIANT NotOne POSTCONDITION Small",
+  "exit": 10,
+  "lines": [
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Wrap> s = {} x = 1",
+   "Error: Postcondition Small at is false.",
+   "4 states generated, 3 distinct states found, 0 states left on queue."
+  ]
+ },
+ "a deadlock ends the run": {
+  "cfg": "INIT Init NEXT Grow INVARIANT Few",
+  "exit": 11,
+  "lines": [
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "Error: Deadlock reached. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "21 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ },
+ "an evaluation error ends the run": {
+  "cfg": "INIT Init NEXT Fails PROPERTY Up",
+  "upTo": "Error: TLC threw",
+  "exit": 75,
+  "lines": [
+   "Error: Action property Up is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Wrap> s = {} x = 0",
+   "18 states generated, 10 distinct states found, 5 states left on queue."
+  ]
+ },
+ "a temporal property that holds": {
+  "cfg": "SPECIFICATION Spec INVARIANT Few PROPERTY Often",
+  "exit": 0,
+  "lines": [
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "Model checking completed. No error has been found.",
+   "33 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ },
+ "a temporal property that does not": {
+  "cfg": "SPECIFICATION Spec INVARIANT Few PROPERTY Never",
+  "upTo": "Error: Temporal",
+  "exit": 13,
+  "lines": [
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Add(a)> s = {a} x = 0 <Add(b)> s = {a, b} x = 0",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Error: Invariant Few is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Inc> s = {} x = 2 <Add(a)> s = {a} x = 2 <Add(b)> s = {a, b} x = 2",
+   "33 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ },
+ "-coverage counts the behaviours generated again": {
+  "cfg": "SPECIFICATION Spec INVARIANT NotOne",
+  "args": [
+   "-coverage",
+   "1"
+  ],
+  "exit": 0,
+  "lines": [
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(b)> s = {b} x = 1",
+   "Error: Invariant NotOne is violated. <Initial predicate> s = {} x = 0 <Inc> s = {} x = 1 <Add(a)> s = {a} x = 1 <Add(b)> s = {a, b} x = 1",
+   "Model checking completed. No error has been found.",
+   "<Init>: 4:4",
+   "<Inc>: 2:16",
+   "<Wrap>: 0:12",
+   "<Add>: 9:17",
+   "33 states generated, 12 distinct states found, 0 states left on queue."
+  ]
+ }
+}

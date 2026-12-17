@@ -443,6 +443,47 @@ test('trace errors are reported with their line, apart from mismatches', () => {
   assert.throws(() => conform({ root: 'Two', modules: { Two: TWO.replace('Init ==', 'Init =') }, config: 'INIT Init\nNEXT Next', trace: [] }), TlaError);
 });
 
+test('an operator under \\E over a set that depends on the state is not an action, and the error says why', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conform-'));
+  const run = (next: string, action: string) => {
+    fs.writeFileSync(path.join(dir, 'Jobs.tla'), `---- MODULE Jobs ----
+VARIABLE open
+Ready(j) == j \\in open
+Close(j) == Ready(j) /\\ open' = open \\ {j}
+Step(j) == Close(j) \\/ UNCHANGED open
+Among(S) == \\E j \\in S : Close(j)
+RECURSIVE Loop(_)
+Loop(j) == UNCHANGED open \\/ Loop(j)
+Init == open = {1, 2}
+Next == ${next}
+====`);
+    fs.writeFileSync(path.join(dir, 'Jobs.cfg'), 'INIT Init\nNEXT Next\n');
+    fs.writeFileSync(path.join(dir, 't.jsonl'), JSON.stringify({ action, state: { open: [2] } }));
+    return cli(['conform', '-trace', 't.jsonl', 'Jobs.tla'], dir);
+  };
+  for (const next of ['\\E j \\in open : Close(j)', '\\E j \\in open : Step(j)', 'LET S == open IN \\E i \\in {1} : \\E j \\in S : \\E k \\in {j} : LET l == k IN Close(l)']) {
+    assert.deepEqual(run(next, 'Close'), {
+      code: 21,
+      out: 'Error: trace line 1: "Close" is not an action of Jobs. Its actions are: Next.\n' +
+        'Close is applied under an \\E over a set that depends on the state, so its steps are part of Next. To make it an action, move the \\E into its definition.\n',
+    }, next);
+    assert.equal(run(next, 'Next').code, 0, next);
+  }
+  assert.match(run('LET Some == \\E j \\in open : Close(j) IN Some \\/ \\E j \\in open : Step(j)', 'Close').out, /part of Next, Some\./);
+  // no hint where the quantifier is not the reason, or not the only one
+  for (const [next, action] of [
+    ['\\E j \\in open : Close(j)', 'Clsoe'],
+    ['\\E j \\in open : Close(j)', 'Ready'],
+    ['\\E j \\in open : j = 1 /\\ Close(j)', 'Close'],
+    ['\\E j \\in {} : Close(j)', 'Close'],
+    ['Among(open)', 'Close'],
+    ['\\E j \\in open : Loop(j)', 'Close'],
+  ]) {
+    assert.match(run(next, action).out, /is not an action of Jobs\. Its actions are: \w+\.\n$/, next);
+  }
+  fs.rmSync(dir, { recursive: true });
+});
+
 // ---- diagnostics on the worked example, and the command line ----
 
 test('diagnostics: the skill example reports the double charge at line 5', () => {

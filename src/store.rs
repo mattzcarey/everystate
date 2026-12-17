@@ -330,6 +330,7 @@ pub mod sql {
     impl Sql for File {
         fn exec(&mut self, query: &'static str, args: &[Arg], row: &mut dyn FnMut(i64, &[u8])) -> Result<(), String> {
             use rusqlite::types::{ToSqlOutput, ValueRef};
+            let _whole = crate::memlimit::hold();
             let mut st = self.db.prepare_cached(query).map_err(|e| e.to_string())?;
             let bound = args.iter().map(|a| match a {
                 Arg::Int(i) => ToSqlOutput::Borrowed(ValueRef::Integer(*i)),
