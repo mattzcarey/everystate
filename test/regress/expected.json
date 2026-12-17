@@ -3059,6 +3059,46 @@
   "generated": 102,
   "distinct": 16
  },
+ "primed-name-kept-let": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
+ "primed-name-kept-argument": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
+ "primed-name-shared-parameter": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-shared-recursive": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "primed-name-forall-let": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "primed-name-forall-parameter": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "primed-name-split-kept": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-split-forall": {
+  "exit": 0,
+  "generated": 19,
+  "distinct": 3
+ },
  "subset-memo": {
   "exit": 0,
   "generated": 565249,

@@ -605,6 +605,22 @@ Prop == ${p}`) })),
   // satisfying the body over all bindings, as in TLC
   { name: 'action-forall', file: 'ActionForall.tla' },
   { name: 'action-forall-violated', file: 'ActionForall.tla', cfg: 'SPECIFICATION Spec\nINVARIANT TypeOK Small\n' },
+  // a LET name or a parameter that stands for a primed expression, which a compiled action took for a
+  // constant (`reads` of `compile.rs`): a value was kept from an earlier x', a parameter was primed after
+  // it had been replaced by its value, and \A lost what its body assigned. (SelectSeq is left to the tree-walker.)
+  ...Object.entries({
+    'kept-let': "Next == LET a == x'  b == Len(SelectSeq(<<2>>, LAMBDA i : i = a)) IN x' \\in 0..2 /\\ y' = b",
+    'kept-argument': "Set(v) == x' \\in 0..2 /\\ y' = v\nOp(a) == Set(Len(SelectSeq(<<2>>, LAMBDA i : i = a)))\nNext == Op(x')",
+    'shared-parameter': "Op(q) == LET b == q' IN q >= 0 /\\ y' = Len(SelectSeq(<<q>>, LAMBDA i : i # b))\nNext == x' \\in 0..2 /\\ Op(x)",
+    'shared-recursive': "RECURSIVE R(_, _)\nR(n, p) == IF n = 0 THEN Len(SelectSeq(<<1>>, LAMBDA i : p)) ELSE R(n - 1, p)\n"
+      + "Op(q) == q >= 0 /\\ y' = R(1, ENABLED (q' = 7))\nNext == x' \\in 0..2 /\\ Op(x)",
+    'forall-let': "Next == LET A(i) == y' = i IN (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
+    'forall-parameter': "All(A) == \\A i \\in {0} : A\nNext == All(y' = 0) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
+    // (actions split out of a LET whose last definition is a constant evaluated by then)
+    'split-kept': "Set(v) == x' \\in 0..2 /\\ y' = v\nNext == \\E p \\in {1, 2} : LET a == x'  K == {1} IN \\E j \\in K : p = 2 /\\ Set(a)",
+    'split-forall': "Next == \\E p \\in {1, 2} : LET A(i) == y' = i  K == {1} IN \\E j \\in K : (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
+  }).map(([n, next]) => ({ name: 'primed-name-' + n, cfg: INV,
+    tla: m('PrimedName', 'Naturals, Sequences', `VARIABLES x, y\nInit == x = 0 /\\ y = 0\n${next}\nInv == y = 0`) })),
   // `x \in SUBSET S` and `x \subseteq S` in an invariant, remembered by element in a search on ids: an
   // element outside S that comes late is found, and a conjunct whose S reads a variable is not remembered
   { name: 'subset-memo', file: 'SubsetMemo.tla' },

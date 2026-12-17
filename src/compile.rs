@@ -328,8 +328,9 @@ enum ScK {
     /// one definition of a LET group; `below` is the scope under the whole group
     /// (`root`: the definition is part of the context the action starts from, see `root_scope`)
     Let { d: &'static DefNode, defs: &'static [LetDef], below: Rc<Sc>, head: bool, cache: usize, ce: RefCell<Option<(Rc<CE>, bool, bool)>>, root: bool },
-    /// a value bound in the context the action starts from
-    RootVal { name: Name, v: Value },
+    /// a value bound in the context the action starts from (`head`: by the last definition of a LET, a
+    /// constant that has been evaluated)
+    RootVal { name: Name, v: Value, head: bool },
     /// parameter `idx` of a recursive definition compiled as a function (`RecFn`): its value is kept in
     /// `slot` of the call's frame once computed, and the tree-walker's thunk for it in `thunk` once a
     /// fallback needed one
@@ -351,6 +352,8 @@ struct CallArg {
     node: N,
     ce: CE,
     lazy: Option<Rc<CE>>,
+    /// `share` of `build`, for the thunk of the argument
+    share: bool,
 }
 /// A definition that can apply itself again (RECURSIVE), compiled once as a function: every call
 /// evaluates the body in a frame of its own. A parameter is evaluated in the caller's frame the first
@@ -904,10 +907,11 @@ enum Pat {
 }
 type FnPts = Rc<RefCell<std::collections::HashMap<usize, Rc<FnPt>>>>;
 
-/// The tree-walker's context for a scope, from the current frame.
-/// `share`: values the compiled code has already computed for parameters and LET definitions are passed
-/// instead of thunks. Only for an expression that cannot prime, assign or test ENABLED: there a parameter
-/// is used for the expression it stands for (`q' = ...` with `q` bound to a variable), not for its value.
+/// The tree-walker's context for a scope, from the current frame. The thunks of the parameters and the
+/// cells of the LET definitions have the values the compiled code has already computed.
+/// `share`: such a parameter is bound to its value, which spares the context of its thunk. Only for an
+/// expression that cannot prime, assign or test ENABLED: there a parameter is used for the expression it
+/// stands for (`q' = ...` with `q` bound to a variable), not for its value.
 fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
     let below = |cx: &Cx| -> R<C> {
         match &sc.next {
@@ -920,16 +924,21 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
         ScK::Slot { name, slot } => cons(*name, cx.f.get(*slot), &below(cx)?),
         ScK::At { slot } => cons(cx.ev.at, cx.f.get(*slot), &below(cx)?),
         ScK::Arg { name, node, sc: asc, bd } => {
-            // a value the compiled code already has is passed on instead of a thunk that would compute it again
             let known = match bd {
-                ArgBd::Const(v) => Some(v.clone()),
+                ArgBd::Const(v) => return Ok(cons(*name, v.clone(), &below(cx)?)),
                 // (not a function that `f[x]` left unevaluated: the tree-walker makes its own of the thunk)
-                ArgBd::ByName { cache: Some(slot), .. } if share => Some(cx.f.get(*slot)).filter(|v| !matches!(v, Value::Undef | Value::LazyFcn(_))),
+                ArgBd::ByName { cache: Some(slot), .. } => Some(cx.f.get(*slot)).filter(|v| !matches!(v, Value::Undef | Value::LazyFcn(_))),
                 _ => None,
             };
             let v = match known {
-                Some(v) => v,
-                None => cx.ev.mk_arg(node, &build(asc, cx, share)?)?,
+                Some(v) if share => v,
+                _ => {
+                    let arg = cx.ev.mk_arg(node, &build(asc, cx, share)?)?;
+                    if let (Value::Thunk(lz), Some(v)) = (&arg, known) {
+                        lz.known_in(cx.cur, v);
+                    }
+                    arg
+                }
             };
             cons(*name, v, &below(cx)?)
         }
@@ -941,7 +950,8 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
                 v = cx.f.get(*thunk);
                 if matches!(v, Value::Undef) {
                     let Some((call, up)) = cx.call else { return bail() };
-                    v = cx.ev.mk_arg(call.args[*idx].node, &build(&call.sc, up, share)?)?;
+                    let arg = &call.args[*idx];
+                    v = cx.ev.mk_arg(arg.node, &build(&call.sc, up, share && arg.share)?)?;
                     cx.f.set(*thunk, v.clone());
                 }
             }
@@ -950,8 +960,7 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
         ScK::Let { defs, below: b, head, .. } => {
             debug_assert!(*head);
             let ctx = cx.ev.bind_let(defs, &build(b, cx, share)?);
-            // likewise for the LET definitions already evaluated: their cells start out filled
-            let mut s = if share { Some(sc) } else { None };
+            let mut s = Some(sc);
             while let Some(node) = s {
                 match &node.k {
                     ScK::Let { d, cache, root: false, below: b2, .. } if Rc::ptr_eq(b2, b) => {
@@ -990,57 +999,89 @@ fn debug_fb(seen: &Cell<bool>, what: &str, node: N) {
         eprintln!("fallback {} at line {} col {} to line {} col {}", what, node.loc[0], node.loc[1], node.loc[2], node.loc[3]);
     }
 }
-/// Nothing reachable from `n` primes, assigns, or asks what is enabled.
-fn primeless(n: N, seen: &mut HashSet<usize>) -> bool {
-    match &n.e {
-        E::Op(K::Prime | K::Enabled | K::Unchanged | K::Cdot | K::BoxAct | K::AngleAct | K::Always | K::Eventually | K::LeadsTo | K::Wf | K::Sf | K::Guarantee, _) => return false,
-        E::TQuant { .. } | E::StepRef | E::AssumeProve => return false,
-        E::App { r, .. } => {
-            let d = match r.get() {
-                Res::Def(d) => Some(d),
-                Res::Decl(d) => d.subst.get(),
-                Res::Local => None,
-                Res::None => return false,
-            };
-            if let Some(d) = d {
-                let d = d.over.get().unwrap_or(d);
-                if seen.insert(d as *const Def as usize) {
-                    if let Some(inst) = &d.inst {
-                        let _ = inst;
-                        return false;
-                    }
-                    if d.builtin.get().is_none() {
-                        match d.body.get() {
-                            Some(b) => {
-                                if !primeless(b, seen) {
-                                    return false;
-                                }
-                            }
-                            None => return false,
-                        }
-                    }
-                }
-            }
-        }
-        E::Let { defs, .. } => {
-            if defs.iter().any(|d| matches!(d, LetDef::Inst(_))) {
-                return false;
-            }
-        }
-        _ => {}
-    }
-    let mut ok = true;
-    for_children(n, &mut |c| {
-        if ok && !primeless(c, seen) {
-            ok = false;
-        }
-    });
-    ok
+/// What evaluating an expression may look at (`reads`), from least to most.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reads {
+    /// the current state at most: nothing is primed or assigned
+    State,
+    /// ENABLED: the value depends on the current state alone, but a name in it may be primed
+    Enabled,
+    /// the next state, which it may also assign
+    Next,
 }
-fn fb(node: N, sc: &Rc<Sc>) -> CE {
+/// What `n` may look at in the scope `sc`, through the definitions it reaches and through the
+/// expressions its local names stand for. (`level_of` takes a local name for a constant, also `a` in
+/// `LET a == x' IN ..`.)
+fn reads(n: N, sc: &Rc<Sc>) -> Reads {
+    let mut w = ReadsWalk::default();
+    let mut most = w.expr(n, sc);
+    while let Some(i) = w.substs.iter().position(|(s, _)| w.decls.contains(&s.name)) {
+        let (s, sc) = w.substs.swap_remove(i);
+        most = most.max(w.expr(s.e, &sc));
+    }
+    most
+}
+#[derive(Default)]
+struct ReadsWalk {
+    /// the definitions looked at, and the expressions of local names with their scopes
+    defs: HashSet<*const Def>,
+    locals: HashSet<(*const Node, *const Sc)>,
+    /// the constants and variables met, and the substitutions of the instances met: those for these count
+    decls: HashSet<Name>,
+    substs: Vec<(&'static InstSubst, Rc<Sc>)>,
+}
+impl ReadsWalk {
+    fn expr(&mut self, n: N, sc: &Rc<Sc>) -> Reads {
+        let mut most = match &n.e {
+            E::Op(K::Enabled, _) => return Reads::Enabled,
+            E::Op(K::Prime | K::Unchanged | K::Cdot | K::BoxAct | K::AngleAct | K::Always | K::Eventually | K::LeadsTo | K::Wf | K::Sf | K::Guarantee, _) => Reads::Next,
+            E::TQuant { .. } | E::StepRef | E::AssumeProve => Reads::Next,
+            E::Let { defs, .. } if defs.iter().any(|d| matches!(d, LetDef::Inst(_))) => Reads::Next,
+            E::App { args, r, .. } => match r.get() {
+                Res::Def(d) => {
+                    // (not the action given to `Can(A) == ENABLED A`)
+                    let args = args.iter().enumerate().filter(|(i, _)| !crate::modules::param_only_enabled(d, *i));
+                    return args.fold(self.def(d.resolved()), |most, (_, a)| most.max(self.expr(a, sc)));
+                }
+                Res::Decl(d) => {
+                    self.decls.insert(d.name);
+                    d.subst.get().map_or(Reads::State, |d| self.def(d.resolved()))
+                }
+                Res::Local => match local_expr(n, sc) {
+                    Some((e, sc)) if self.locals.insert((e, Rc::as_ptr(&sc))) => self.expr(e, &sc),
+                    _ => Reads::State,
+                },
+                Res::None => Reads::Next,
+            },
+            _ => Reads::State,
+        };
+        for_children(n, &mut |c| {
+            if most < Reads::Next {
+                most = most.max(self.expr(c, sc));
+            }
+        });
+        most
+    }
+    /// `d` itself (which an instance keeps) and what the configuration replaces it by.
+    fn def(&mut self, d: &'static Def) -> Reads {
+        if !self.defs.insert(d) {
+            return Reads::State;
+        }
+        let top = top_scope();
+        let mut most = d.over.get().map_or(Reads::State, |o| self.def(o));
+        if let Some(inst) = &d.inst {
+            most = most.max(self.def(inst.orig));
+            self.substs.extend(inst.substs.iter().map(|s| (s, top.clone())));
+        } else if let (None, Some(body)) = (d.builtin.get(), d.body.get()) {
+            most = most.max(self.expr(body, &top));
+        }
+        most
+    }
+}
+/// `node` evaluated by the tree-walker (`share`: see `build`).
+fn fb(node: N, sc: &Rc<Sc>, share: bool) -> CE {
     let sc = sc.clone();
     let seen = Cell::new(false);
-    let share = primeless(node, &mut HashSet::new());
     Box::new(move |cx| {
         debug_fb(&seen, "expression", node);
         cx.fallbacks.set(cx.fallbacks.get() + 1);
@@ -1941,13 +1982,35 @@ fn lookup(sc: &Rc<Sc>, nm: Name) -> Found {
                     };
                 }
             }
-            ScK::RootVal { name, v } if *name == nm => return Found::Const(v.clone()),
+            ScK::RootVal { name, v, .. } if *name == nm => return Found::Const(v.clone()),
+            ScK::RootVal { head: true, .. } => head = Some(s),
             ScK::Root(_) => return Found::No,
             _ => {}
         }
         cur = s.next.as_ref();
     }
     Found::No
+}
+/// The expression the local name `n` stands for, and its scope: the argument of an inlined
+/// definition, or the body of a LET definition.
+fn local_expr(n: N, sc: &Rc<Sc>) -> Option<(N, Rc<Sc>)> {
+    let E::App { name, .. } = &n.e else { return None };
+    match lookup(sc, *name) {
+        Found::Arg(a) => match &a.k {
+            ScK::Arg { node, sc, .. } => Some((node, sc.clone())),
+            _ => unreachable!(),
+        },
+        Found::Let(l, head) => match &l.k {
+            // (a variable bound inside a definition may have the name of a later one)
+            ScK::Let { d, .. } if !d.params.is_empty() || n.ld.get().is_some() => Some((&d.body, head)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// The scope of the body of a module's definition, under its parameters.
+fn top_scope() -> Rc<Sc> {
+    Rc::new(Sc { k: ScK::Root(None), next: None })
 }
 fn lookup_at(sc: &Rc<Sc>) -> Option<usize> {
     let mut cur = Some(sc);
@@ -2112,11 +2175,10 @@ impl Comp {
         self.nslots - 1
     }
     fn fallback(&mut self, n: N, sc: &Rc<Sc>) -> CE {
-        if level_of(n) >= 2 {
-            self.unstable = true;
-        }
+        let r = reads(n, sc);
+        self.unstable |= r == Reads::Next;
         self.nfb += 1;
-        fb(n, sc)
+        fb(n, sc, r <= Reads::State)
     }
 
     /// The scope and prologue for inlining a definition: its parameters bound by name to the arguments.
@@ -2304,7 +2366,7 @@ impl Comp {
         // (noted before its parts are compiled: they may apply the function again, through another one)
         self.fnpts.borrow_mut().insert(id, pt.clone());
         let saved = self.enter_fn();
-        let root = Rc::new(Sc { k: ScK::Root(None), next: None });
+        let root = top_scope();
         let sets: Vec<CE> = bounds.iter().map(|b| self.expr(b.set.as_ref().unwrap(), &root)).collect();
         let mut inner = root;
         let mut pats = vec![];
@@ -2369,7 +2431,7 @@ impl Comp {
             // A closed constant: the tree-walker keeps its value on the definition after the first
             // evaluation, when it can (`force_let`). It is asked once, and the value taken from there.
             let d = *d;
-            let first = fb(n, sc);
+            let first = fb(n, sc, true);
             let asked = Cell::new(false);
             return Some(Box::new(move |cx| {
                 if let Some(v) = d.cval.borrow().as_ref() {
@@ -3220,7 +3282,7 @@ impl Comp {
                 Ok(v)
             });
         }
-        let root = Rc::new(Sc { k: ScK::Root(None), next: None });
+        let root = top_scope();
         match self.bind_args(&d.params, args, root, sc) {
             Some((inner, clear)) => {
                 self.stack.push(id);
@@ -3244,7 +3306,7 @@ impl Comp {
             return f.clone();
         }
         let reaches = |d| *self.reaches.borrow_mut().entry(id).or_insert_with(|| recursive(d));
-        if d.params.is_empty() || d.params.iter().any(|p| p.arity != 0) || !reaches(d) || !primeless(body, &mut HashSet::new()) {
+        if d.params.is_empty() || d.params.iter().any(|p| p.arity != 0) || !reaches(d) || reads(body, &top_scope()) > Reads::State {
             self.recs.insert(id, None);
             return None;
         }
@@ -3252,7 +3314,7 @@ impl Comp {
         // (noted before the body is compiled, for the calls inside it)
         self.recs.insert(id, Some(f.clone()));
         let saved = self.enter_fn();
-        let mut inner = Rc::new(Sc { k: ScK::Root(None), next: None });
+        let mut inner = top_scope();
         let mut slots = vec![];
         for (idx, p) in d.params.iter().enumerate() {
             let (slot, thunk) = (self.slot(), self.slot());
@@ -3294,7 +3356,7 @@ impl Comp {
         }
         let f = self.rec_fn(d, body)?;
         let was = std::mem::replace(&mut self.unstable, false);
-        let cargs: Vec<CallArg> = args.iter().map(|a| CallArg { node: a, ce: self.expr(a, sc), lazy: self.lazy_arg(a, sc) }).collect();
+        let cargs: Vec<CallArg> = args.iter().map(|a| CallArg { node: a, ce: self.expr(a, sc), lazy: self.lazy_arg(a, sc), share: reads(a, sc) <= Reads::State }).collect();
         // (an argument that depends on the next state has no one value to keep for the call)
         let stable = !self.unstable;
         self.unstable |= was;
@@ -4287,7 +4349,7 @@ impl Comp {
                 }
                 Box::new(move |cx, k| run(cx, k))
             }
-            E::Quant { forall: true, bounds, body } if primeless(n, &mut HashSet::new()) => {
+            E::Quant { forall: true, bounds, body } if reads(body, sc) < Reads::Next => {
                 let (b, inner) = match self.bounds(bounds, sc) {
                     Some(x) => x,
                     None => return fb_act(n, sc),
@@ -4363,7 +4425,7 @@ impl Comp {
                         if self.stack.contains(&id) || self.stack.len() > 40 {
                             return fb_act(n, sc);
                         }
-                        let root = Rc::new(Sc { k: ScK::Root(None), next: None });
+                        let root = top_scope();
                         match self.bind_args(&d.params, args, root, sc) {
                             Some((inner, clear)) => {
                                 self.stack.push(id);
@@ -5152,7 +5214,7 @@ fn root_scope(ctx: &C, c: &mut Comp, seen: &mut HashSet<usize>) -> Option<(Rc<Sc
     let mut clear = vec![];
     for node in nodes.iter().rev() {
         let k = match &node.val {
-            Bind::Val(v) if plain(v) => ScK::RootVal { name: node.name, v: v.clone() },
+            Bind::Val(v) if plain(v) => ScK::RootVal { name: node.name, v: v.clone(), head: node.let_head },
             Bind::LetLazy { d, .. } | Bind::LetOp(d) => {
                 if impure(&d.body, seen) {
                     return None;

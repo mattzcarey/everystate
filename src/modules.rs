@@ -1669,7 +1669,7 @@ pub fn tail_fn(n: N) -> bool {
 }
 
 /// Does definition `d0` use its i-th parameter only inside ENABLED?
-fn param_only_enabled(d0: &'static Def, i: usize) -> bool {
+pub fn param_only_enabled(d0: &'static Def, i: usize) -> bool {
     let mut d = d0.resolved();
     let mut skip = 0;
     while let Some(inst) = &d.inst {

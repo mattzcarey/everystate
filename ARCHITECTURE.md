@@ -1639,6 +1639,11 @@ Where a rule was learned from a bug, the bug is named.
    applied to a function constructor computes one point (`test/regress/port/LazyParam.tla` divides by zero
    otherwise). The compiler binds parameters by name for the same reason.
 
+7. **A local name can stand for a primed expression.** `level_of` takes a parameter or a LET name for a
+   constant, also `a` in `LET a == x'`. Where the compiler keeps a value, hands one to a fallback in place
+   of a parameter, or takes `\A` for a condition, it asks `compile::reads`, which follows such names. Going
+   by the text alone gave missed and false violations (`primed-name-...` in `test/regress/cases.mjs`).
+
 ## Environment variables
 
 Read by the binary:

@@ -189,6 +189,13 @@ impl Lazy {
     pub fn new(e: N, ctx: C) -> Value {
         Value::Thunk(Rc::new(Lazy { e, ctx, v: RefCell::new(Value::Undef), st: Cell::new(0) }))
     }
+    /// Gives a thunk that has not been evaluated the value `v`, which its expression has in the state `s`.
+    pub(crate) fn known_in(&self, s: &StateData, v: Value) {
+        if self.st.get() == 0 {
+            *self.v.borrow_mut() = v;
+            self.st.set(s.id());
+        }
+    }
 }
 
 pub struct Closure {
