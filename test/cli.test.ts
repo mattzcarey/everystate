@@ -735,6 +735,30 @@ test('an invariant that names an earlier one is reported as when both are evalua
   fs.rmSync(dir, { recursive: true });
 });
 
+// (The plans that must be dropped are the regression cases `primed-name-...`.)
+test('an action keeps its plan when a prime behind a name does no harm', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-primes-'));
+  fs.writeFileSync(path.join(dir, 'P.cfg'), 'INIT Init\nNEXT Next\n');
+  // (SelectSeq is left to the tree-walker)
+  const fb = (e: string) => `Len(SelectSeq(<<1>>, LAMBDA i : i = ${e}))`;
+  for (const [name, op] of Object.entries({
+    'one next state while the value is kept': `LET b == ${fb('new')} IN (old = 0 \\/ old = 1) /\\ x' = 1 /\\ y' = b`,
+    'the choice is made before the LET': `x' \\in 0..2 /\\ LET b == ${fb('new')} IN y' = b`,
+    'the name is used inside ENABLED only': `LET e == ENABLED (new = 1) IN x' \\in 0..2 /\\ y' = IF e THEN 1 ELSE 0`,
+    'only a variable is primed': `old >= 0 /\\ x' \\in 0..2 /\\ y' = ${fb('new + old')}`,
+    'the plan has no value for the primed name': `LET b == old' IN x' \\in 0..2 /\\ y' = ${fb('b')}`,
+    '\\A only reads': `x' \\in 0..2 /\\ (\\A i \\in 0..1 : new + i >= old /\\ (i > 0 => new >= old /\\ new # 7) /\\ {new} \\subseteq 0..2) /\\ y' = y`,
+    'a bound variable has the name of a parameter': `LET S == {v \\in 0..2 : v >= old}  Put(v) == x' \\in S /\\ y' = v IN Put(new)`,
+  })) {
+    fs.writeFileSync(path.join(dir, 'P.tla'), `---- MODULE P ----\nEXTENDS Naturals, Sequences\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\nOp(new, old) == ${op}\nNext == Op(x', x)\n====\n`);
+    const r = spawnSync(bin, ['P.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, EVERYSTATE_EVAL_DEBUG: '1' } });
+    assert.equal(r.status, 0, name);
+    assert.match(r.stderr, /^action \w+: runs on/m, name);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // Issue 60. Every text below is what TLC prints for the same module and configuration.
 const p60 = async (body: string, cfg: string, args: string[] = [], env: Record<string, string> = {}, ext = '') => {
   const fs = await import('node:fs'), os = await import('node:os');
