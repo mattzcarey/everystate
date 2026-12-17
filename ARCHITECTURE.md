@@ -831,7 +831,8 @@ loop body of `Checker::search`, flat and not; `expand_ids` the search on ids, ea
 `StepMemo`), against a fingerprint set
 they only read, and report candidates. Anything that is not the plain path (a violation, an error, a
 deadlock, an operator whose effect depends on exploration order) is not handled by workers: the state is
-handed back and the sequential loop re-expands it. (A model that reads `Trace` gets no parallel level
+handed back and the sequential loop re-expands it, decoding each state of the queue only when it comes
+to it. (A model that reads `Trace` gets no parallel level
 at all: see "Trace, CounterExample and the postconditions".) Workers start when the search does, load the
 specification while the first levels run on one thread, and take the main thread's measurements of which
 units pay (`Plans::verdicts`, `adopt`). A level goes to them when it has at least 512 states, or 64
@@ -987,8 +988,8 @@ So unless something else will read the states, the search does not keep them (`C
   `state_at` builds a state from its row. The search itself runs on values (`successors`), so one
   worker makes the row when it finds a state. The parallel search finds states as bytes; they become
   rows on the main thread in the order of their numbers (`Par::to_rows`): the levels before the
-  current one while the workers expand it, the states before a periodic check of the temporal
-  properties, all of them when the sequential search takes over and at the end. A composite value
+  current one while the workers expand it, and all of them before a periodic check of the temporal
+  properties, when the sequential search takes over and at the end. A composite value
   met before is then known by its encoding, without decoding it (`RowMemo`; of a variable whose
   values rarely recur only some are noted). The rows are those of the first `store.count()` states;
   every state is a row whenever the sequential loop runs.
@@ -1484,11 +1485,12 @@ repeated is the product graph and the component search, and the periodic checks 
 third of what the final check walks, or four thirds when the search ends right after one. On
 `test/liveness/LnShallow` with 2,000,000 states and a property that holds this is 0.9 s of a 10 s run.
 
-`Checker::search` asks `sid == live_next` before it expands state `sid`; `Par::level` asks the same in
-the merge (`merge_checked`), after bringing the checker to the state the one-thread search has at that
-point (`head`, depth, the states below `sid` rebuilt from their serialised form). The two must stay in
-step. While temporal properties are checked during the search (`Checker::checks_during_search`), a
-level is merged at its end only, one state at a time, and never by `level_ids` (which records no graph).
+`Checker::search` asks `sid == live_next` before it expands state `sid`, and is the only place that runs
+a periodic check. The workers expand a level as far as that state and pause (`Par::pause`); the level
+goes on after the check. The check finds the checker as the one-thread search has it: the same `head`
+and depth, and the queue at hand, as rows where the states are kept (`Par::hand_over`) and otherwise
+decoded one state at a time. Only with `Onfly` is a level merged at its end, one state at a time
+(`Par::merge_checked`).
 `EVERYSTATE_LNCHECK_FIRST` moves the first check, which is how the tests exercise it on small models.
 
 ### What must change together
@@ -1516,9 +1518,8 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
 - **The invariants of a state**: a compiled invariant is right only where those before it hold, so
   nothing runs one by itself: the search and the workers call `Checker::broken_invariant` (see "Compiled
   plans").
-- **Where a periodic liveness check may run**: `Checker::search` and `Par::merge_checked` test
-  `sid == live_next` at the same point, before state `sid` is expanded; both call `liveness::expanded`
-  after state `sid` is expanded when `onfly` is set.
+- **Where a safety-shaped temporal property is checked**: `Checker::search` and `Par::merge_checked`
+  both call `liveness::expanded` after state `sid` is expanded when `onfly` is set.
 - **The search on ids and the search on values**: `successors_ids` must give the successors, in the
   order, that `successors_flat` gives; `par::expand_ids` mirrors the id loop of `Checker::search`.
 - **The fingerprint** (`value_word`, `Hasher`, `var_term`, `fp_finish`): `fingerprint`, `row_fingerprint`
@@ -1539,7 +1540,7 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   ids (`idmode`, and `rows` for a recorded graph), to the state store (`ext`) or to `states`;
   `state_at` reads all three (and the parallel search's bytes), and gives the placeholder for a state
   that was released ("Which states are kept"). With `rows` the parallel search must have made every
-  state a row (`Par::to_rows`) before the sequential loop expands or stores one: `Par::materialize`
+  state a row (`Par::to_rows`) before the sequential loop expands or stores one: `Par::hand_over`
   does, wherever it hands a level back. A place that numbers a state in a model that reads `Trace`
   also calls `log_state`.
 - **Temporal properties without the states** (`Checker::bits`): the loop of `Checker::search` and

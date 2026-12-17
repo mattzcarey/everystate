@@ -229,7 +229,8 @@ when `sid == live_next`, and safety-shaped properties as each state is expanded 
 need the state graph, so `level_ids`, which records none, never runs while they are on
 (`Checker::checks_during_search`). `Par::level` merges such a level at its end only, one state at a
 time, with the same checks between two states as `Checker::search` makes (`Par::merge_checked`);
-without them it merges each finished chunk while the workers run, as RFD0001 describes.
+without them it merges each finished chunk while the workers run, as RFD0001 describes. (Since
+then a periodic check pauses the level instead, and only `Onfly` is merged so: see ARCHITECTURE.md.)
 
 ### What parallel levels still cost (measured)
 

@@ -954,7 +954,8 @@ pub struct Checker<'a> {
     /// Also the placeholder in `states` for a state that the parallel search holds in serialized form
     /// only (see `state_at`).
     pub(crate) empty: StateRef,
-    /// Index of the first state of the next level while the search may still go parallel; usize::MAX otherwise.
+    /// Index of the first state of the next level (or of the rest of a level the workers paused in, for a
+    /// periodic liveness check) while the search may still go parallel; usize::MAX otherwise.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) level_end: usize,
     pub(crate) last_progress: f64,
@@ -984,7 +985,7 @@ pub struct Checker<'a> {
     /// formulas in by then (all those expanded, `liveness::expanded`), or usize::MAX after a periodic
     /// check, which has looked at all of them (`liveness::model_check` looks again otherwise).
     pub(crate) live_ended: Option<usize>,
-    /// what a periodic check found while the parallel search was merging a level
+    /// what the check of `onfly` found while the parallel search was merging a level
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) live_hit: Option<CheckResult>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1401,13 +1402,6 @@ impl<'a> Checker<'a> {
             }
             out
         })
-    }
-    /// Temporal properties are checked during the search: a periodic liveness check is due at some
-    /// state, or safety-shaped properties are checked as each state is expanded. The parallel search
-    /// then merges a level one state at a time, in state order, with the checks between them.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) fn checks_during_search(&self) -> bool {
-        self.live_next != usize::MAX || self.onfly.is_some()
     }
     /// See `Plans::verdicts` and `Plans::adopt`.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -3435,21 +3429,18 @@ impl<'a> Checker<'a> {
         while self.head < self.states.len() && !ev.stats.stop_requested.get() {
             let sid = self.head;
             if sid == self.live_next {
-                // a periodic liveness check is due before state `sid` is expanded (par.rs: the same
-                // test in the merge, so that the check sees the same graph with any number of workers)
+                // a periodic liveness check is due before state `sid` is expanded (the workers pause
+                // here too, so that the check sees the same graph with any number of them)
                 self.sync_stats();
-                // the check reads the expanded states, which the parallel search may hold as bytes only
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.bits.is_none() {
-                    crate::par::materialize_upto(self, sid);
-                }
+                crate::par::hand_over(self);
                 if let Some(r) = crate::liveness::periodic(self, events) {
                     return r;
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
             if sid == self.level_end {
-                // a level starts here: it is searched by the workers when that pays
+                // a level starts here (or goes on after that check): it is searched by the workers when that pays
                 self.level_end = self.states.len();
                 if crate::par::level(self, events) {
                     if let Some(r) = self.live_hit.take() {
@@ -3480,7 +3471,7 @@ impl<'a> Checker<'a> {
             } else if self.rows {
                 self.store.state(sid)
             } else {
-                self.states[sid].clone()
+                self.state_at(sid)
             };
             if record && self.bits.is_none() {
                 self.steps.begin(sid);
@@ -3863,7 +3854,7 @@ impl<'a> Checker<'a> {
             let mut also = None;
             if self.onfly.is_some() {
                 self.sync_stats();
-                match crate::liveness::expanded(self, sid, &mut |ck, i| ck.state_at(i)) {
+                match crate::liveness::expanded(self, sid) {
                     Some(r) if !dead => return r,
                     Some(r) if r.status == "liveness" => also = Some(Box::new(r)),
                     _ => {}

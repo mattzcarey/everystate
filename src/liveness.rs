@@ -804,8 +804,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// its steps are evaluated one after the other in the same state, and what the evaluator has
     /// computed for a state it knows again by the state it is handed. Another state is built in the
     /// one kept, unless something still holds on to it (ours plus the evaluator's make two), or it is
-    /// not one built from a row: the checker holds the others (the parallel search loads the states a
-    /// periodic check reads past the rows), and they would change under it.
+    /// not one built from a row: the checker may hold the others, and they would change under it.
     fn state(&mut self, s: usize, next: bool) -> StateRef {
         let c = self.checker;
         match &mut self.recent[next as usize] {
@@ -990,8 +989,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
             let holds = if t < self.lg.s {
                 self.eval_le(x, t, -1)?
             } else {
-                // (a state that is not expanded yet is not in the graph)
-                let st = self.shown(t)?;
+                // (a state that is not expanded yet is not in the graph, and has not been released)
+                let st = self.state(t, false);
                 eval_plain(self, x, &st)?
             };
             if !holds {
@@ -3426,8 +3425,8 @@ fn describe(e: &Fail) -> String {
 //   repeats only the graph work of the one before, not the evaluation of predicates (`Kept`). Measured
 //   in ARCHITECTURE.md, "Liveness checking".
 //
-// A check runs between two expansions, at exactly that count, in the one-thread search and in the merge
-// of the parallel search alike, so the verdict, the counts, the counterexample and the output are a
+// A check runs between two expansions, at exactly that count, in the one-thread search and in the
+// parallel search (which pauses there) alike, so the verdict, the counts, the counterexample and the output are a
 // function of the model alone: the same on every machine, every run and with any number of workers. A
 // model with fewer than 65536 states behaves as it did before (and as TLC does when it needs less than
 // 3 s). `EVERYSTATE_LNCHECK_FIRST` moves the first check (test hook).
@@ -3550,7 +3549,7 @@ impl OnflyGroup {
         (self.n_state.len() - 1) as u32
     }
     /// State `sid` has been expanded. Returns the pair that ends a counterexample, if there is one now.
-    fn step(&mut self, live: &Liveness, ck: &Checker, sid: usize, load: &mut dyn FnMut(&Checker, usize) -> StateRef) -> R<Option<u32>> {
+    fn step(&mut self, live: &Liveness, ck: &Checker, sid: usize) -> R<Option<u32>> {
         let n = ck.states.len();
         if self.pend.len() < n {
             self.pend.resize_with(n, Vec::new);
@@ -3568,7 +3567,7 @@ impl OnflyGroup {
         if cand.is_empty() {
             return Ok(None);
         }
-        let s = load(ck, sid);
+        let s = ck.state_at(sid);
         let mut stack: Vec<(u32, u32)> = vec![];
         for (p, parent) in cand {
             ck.trace_here(sid, &s);
@@ -3595,7 +3594,7 @@ impl OnflyGroup {
                         self.pend[u].push((q, m));
                         continue;
                     }
-                    let us = if u == sid { s.clone() } else { load(ck, u) };
+                    let us = if u == sid { s.clone() } else { ck.state_at(u) };
                     ck.trace_here(u, &us);
                     if self.consistent(live, q, &us)? {
                         let m2 = self.add(u, m);
@@ -3615,7 +3614,7 @@ impl OnflyGroup {
     /// `step` under a VIEW: TLC's graph as `Liveness::view_product` describes it, built as TLC builds
     /// it (TableauLiveChecker.addNextState). A counterexample ends at a node that is expanded with a
     /// state of its own, not when the kept state is expanded, and has the empty particle as a future.
-    fn step_view(&mut self, live: &Liveness, ck: &Checker, sid: usize, load: &mut dyn FnMut(&Checker, usize) -> StateRef) -> R<Option<u32>> {
+    fn step_view(&mut self, live: &Liveness, ck: &Checker, sid: usize) -> R<Option<u32>> {
         let n = ck.states.len();
         if self.pend.len() < n {
             self.pend.resize_with(n, Vec::new);
@@ -3623,7 +3622,7 @@ impl OnflyGroup {
         if self.inits.is_none() {
             let mut inits = vec![];
             for &i in &ck.inits {
-                let st = load(ck, i as usize);
+                let st = ck.state_at(i as usize);
                 for k in 0..self.init.len() {
                     let p = self.init[k];
                     if self.consistent_at(live, p, &st, 1)? {
@@ -3655,7 +3654,7 @@ impl OnflyGroup {
         }
         // the steps of a state: the states they really lead to, and the states kept for those
         type Steps = Rc<(Vec<StateRef>, Vec<u32>)>;
-        let s = load(ck, sid);
+        let s = ck.state_at(sid);
         let steps = ck.steps.of(sid);
         let mut to: Vec<StateRef> = steps.clone().map(|j| ck.steps.real(j).unwrap()).collect();
         let mut class = ck.steps.to(sid).to_vec();
@@ -3800,8 +3799,8 @@ impl OnflyGroup {
 
 /// State `sid` has just been expanded (its successors are recorded, `ck.head` is past it). Returns the
 /// result that ends the run: a counterexample to a safety-shaped temporal property that this state
-/// completes, or an error in evaluating one. `load` gives an expanded state by its number.
-pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Checker, usize) -> StateRef) -> Option<CheckResult> {
+/// completes, or an error in evaluating one.
+pub(crate) fn expanded(ck: &mut Checker, sid: usize) -> Option<CheckResult> {
     let mut of = ck.onfly.take()?;
     let c: &Checker = ck;
     let mut live = Liveness::new(c.model, c);
@@ -3815,7 +3814,7 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Check
             g.skipped = sid; // TLC's exception left the later branches without this state
             continue;
         }
-        match if view { g.step_view(&live, c, sid, load) } else { g.step(&live, c, sid, load) } {
+        match if view { g.step_view(&live, c, sid) } else { g.step(&live, c, sid) } {
             Ok(None) => {}
             // (TLC prints one counterexample, also when it did not get to the end of it)
             Ok(Some(_)) if lost.is_some() => {}
@@ -3844,7 +3843,7 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Check
                 let mut steps: Vec<TraceStep> = vec![];
                 for (i, &s) in ids.iter().enumerate() {
                     let action = if i == 0 { None } else { c.steps.to(ids[i - 1]).iter().position(|t| *t as usize == s).map(|j| c.steps.act(ids[i - 1])[j] as usize) };
-                    let mut step = TraceStep { state: load(c, s), action, id: s as i64 };
+                    let mut step = TraceStep { state: c.state_at(s), action, id: s as i64 };
                     if let (true, Some(prev)) = (view, steps.last()) {
                         match live.view_shown(&prev.state, steps.len(), &step.state) {
                             Ok(Some((t, a))) => (step.state, step.action) = (t, Some(a)),
@@ -3989,10 +3988,6 @@ pub fn model_check<'a>(model: &'a Model, opts: CheckOptions, events: &mut dyn Ev
             let upto = checker.live_ended.unwrap_or_else(|| bits.as_ref().map_or(checker.steps.begun().saturating_sub(1), |b| b.done()));
             // (an initial state that fails is reported as it is: TLC's order among them is not followed)
             if checker.head > 0 {
-                #[cfg(not(target_arch = "wasm32"))]
-                if bits.is_none() {
-                    crate::par::materialize_upto(&mut checker, upto);
-                }
                 if let Some(r) = p.error_before(model, &checker, upto, bits.as_deref_mut()) {
                     result = r;
                 }
