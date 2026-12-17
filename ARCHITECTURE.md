@@ -41,7 +41,9 @@ checking"), then, after a run without a violation, the POSTCONDITIONs. After a v
 evaluated by whoever reports it (see "Trace, CounterExample and the postconditions").
 
 The core never touches files, the clock or processes directly. It asks a `Host` (`host.rs`), so the same
-code runs natively (`NativeHost`) and as WebAssembly.
+code runs natively (`NativeHost`) and as WebAssembly. The file of `-dump` and `-dump dot`, which can be
+many times the memory of the search, is written as its text is made (`Host::stream_file`); meanwhile it is
+called `NAME.part`, if it is a regular file that can be renamed.
 
 Almost everything is single-threaded by construction: values are `Rc`, the syntax tree carries `Cell` and
 `RefCell` caches, and there is one `Evaluator` per thread (`eval::ev()`, a leaked thread-local). The main
@@ -65,7 +67,7 @@ The engine is written for a process that runs one check and ends. Three things r
   check in the same process inherits the order of the first one's strings (see "String order"), so
   `CHOOSE` can pick another element and the verdict can differ from that of a process of its own;
   `test/wasm.test.ts` has two specifications where it would.
-- **Some settings are process-wide**: `eval::CDOT`, `cli::TLC_2_19_NAMES` and `intern::ANY_TYPED` stay
+- **Some settings are process-wide**: `eval::CDOT`, `cli::TLC_2_19_NAMES`, `memlimit::LIFTED` and `intern::ANY_TYPED` stay
   set once they are set, `eval::WORKERS` and `community::FP_INDEX` are those of the last run, and the
   names of the model values made (`intern::MODEL_VALUES`, which `FromCBOR` looks a name up in) only grow.
 
@@ -99,11 +101,12 @@ and giving each check a fresh instance in a worker thread.
 
 | file | owns |
 |---|---|
-| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, hands `everystate test ...` to `suite.rs` (a lone `test` is the spec test.tla), starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). It ends the process with `_exit` once standard output and error are flushed (`exit_now`): files are written whole when they are written (`Host::write_file`), and nothing is torn down. |
+| `src/main.rs` | The binary: picks the Java stand-in when called as `everystate java ...`, hands `everystate test ...` to `suite.rs` (a lone `test` is the spec test.tla), starts the big-stack thread, installs mimalloc (`Alloc`: a block whose alignment mimalloc gives anyway is asked for with `mi_malloc`, about half the instructions of the entry point the crate uses for every block). It ends the process with `_exit` once standard output and error are flushed (`host::exit_now`): files are written whole when they are written (`Host::write_file`), and nothing is torn down. |
 | `src/lib.rs` | Module list. `par` is native only, `wasm` is wasm32 only. The modules are private, so the compiler reports code nothing uses; the crate exports only what `main.rs` calls. Code only the parallel search uses is left out of the wasm32 build (`cfg`), and code only `wasm.rs` uses out of the native one, so `cargo check` is clean on both and with `--features sqlite`. |
 | `src/cli.rs` | TLC's command line and output: flags, banner, progress, traces, `-tool` framing, `-dump`, `-json`, the `java ... tlc2.TLC` / `tla2sany.xml.XMLExporter` / `pcal.trans` stand-ins. Dispatches the `conform` and `pcal` subcommands. The graph merged on one variable (`projected_graph`), which `-dump projected:VAR` writes and the `graph` option of the JavaScript API returns. Every option has an arm of its own in `run_cli`; one of TLC's that would change the result and is not implemented goes to `ignored`, which is a warning line, or the member `warnings` of the `-json` result (`Reporter::json`, which prints every such result). |
 | `src/suite.rs` | `everystate test`: finds the checks (paths, patterns, a JSON manifest read with `conform.rs`'s reader), starts one child process of the binary per check, orders them by a history file, admits them against a memory budget, applies the timeout, and writes a JSON line per check (outcome from the exit status, the error line of the log), a summary line and a JUnit file. Native only (see "One check per process"). |
 | `src/host.rs` | The `Host` trait (files, environment, processes, printing, clock), `NullHost` and `NativeHost`. |
+| `src/memlimit.rs` | `-Xmx`: the size, what the process holds on each system, and the thread that ends a run over the limit. See "The memory limit". |
 | `src/lexer.rs` | Tokens for one source file, as SANY reads them: after a backslash the longest word SANY knows (`\inS` is `\in` and `S`), else the backslash alone (set difference). |
 | `src/parser.rs` | Recursive descent with precedence climbing and column-sensitive junction lists. Reports SANY's precedence conflicts. After `{` or `[`, names and `\in` decide the form as SANY's lookahead does (`bound_ahead`: `{x \in S : P}` or a first element `x \in S`; a function constructor and nothing else), so no expression is parsed twice. Proofs are parsed and dropped. A label is not a node: it is recorded on the node it labels (`Node::wraps`). Nor are parentheses: an expression keeps its own position inside them and where the outermost one opens (`Node::paren`), and an expression whose first operand is in parentheses begins at that parenthesis, as in SANY (TLC locates the action `(A) /\ B` there). |
 | `src/ast.rs` | `Node` / `E`: the expression tree. Nodes carry caches filled later (resolution, level, interned string id). |
@@ -120,7 +123,10 @@ and giving each check a fresh instance in a worker thread.
 | `src/stepmemo.rs` | Action properties, invariants and state constraints in a search on ids: which variables a predicate reads (`Reads`), the conjuncts of an invariant, and the memo of the value combinations a predicate was found to hold for (`StepMemo`). See "The flat path". |
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
 | `src/community.rs` | The remaining CommunityModules operators (Json, CSV, IOUtils, CBOR, SVG, GraphViz, graphs, ...), and some that TLC evaluates from their TLA+ definitions (`or_definition`), in Rust, with TLC's FP64 fingerprint of a value for `DotDiGraph` (`Fp64`; the polynomial is that of `-fp`, `FP_INDEX`). Host access goes through `ev.host`. |
-| `src/checker.rs` | `Checker`: fingerprint set, initial states, the sequential search loop (on rows of ids in the flat case: `IdStore`, `successors_ids`), invariants, constraints, symmetry, traces, the recorded state graph (`Steps`). |
+| `src/checker.rs` | `Checker`: fingerprint set, initial states, the sequential search loop (on rows of ids in the flat case: `IdStore`, `successors_ids`), invariants, constraints, traces, the recorded state graph (`Steps`). |
+| `src/symmetry.rs` | SYMMETRY: the fingerprint that symmetric states share (`orbit_sum`), and TLC's least image of a state (`least_image`). See "Symmetry". |
+| `src/states.rs` | What the search keeps per numbered state: how it came to it (`Origins`), and the states it holds as values (`States`). See "Which states are kept". |
+| `src/continuation.rs` | `-continue`: reports a violation in the middle of the search, with its behaviour found again. See "Going on after a violation". |
 | `src/codec.rs` | States and values as bytes (`ser_var`, `ser_state`, `De`): how states cross threads and how the state store keeps them. A string is written as a code, its number among the strings written so far in the process (`put_str`): its id is a place among all the tokens TLC interns and would take two or three bytes. |
 | `src/store.rs` | The state store: the provider interface (`StateStore`), the search's side of it (`Stored`: records, chunks), and the SQL providers (`sql`: the schema, the statements, the SQLite file of `-store sqlite:FILE`). See "The state store". |
 | `src/par.rs` | `-workers N`: value numbers (`Dict`), worker threads and which values a worker keeps (`Nums::end_level`), the level-by-level merge, in the flat case the claim of new states by segment of the fingerprint set (`level_ids`), and for a recorded graph the states as rows of ids (`to_rows`). |
@@ -363,13 +369,16 @@ fp(state) = mix64((sum over variables of term(i, value_i), mod 2^64) xor 0x243F6
 ```
 
 `mix64` is the splitmix64 finaliser; `entry_term` and `elem_term` are one 128-bit multiplication each,
-folded (`value.rs`, `mum`). Because the fingerprint is a sum, a successor's fingerprint is its parent's
+folded and put through that finaliser (both are in `value.rs`). A term of a sum has to be mixed that well: the
+product alone is nearly linear in a small number, which gave `{121, 137}` and `{32, 222}` one word, and
+states were dropped (`fingerprint-...` in `test/regress/cases.mjs`).
+Because the fingerprint is a sum, a successor's fingerprint is its parent's
 with the terms of the changed variables replaced (`row_fingerprint`); an unchanged variable costs one
 comparison. Because a composite's word is a sum too, the word of a value changed in a few places is the
 old word with those terms replaced: a step-cache hit computes a successor's fingerprint from its
 parent's and the stored changes before the successor is built (`delta_fingerprint`, `delta_word`), and
 `EVERYSTATE_VERIFY_DELTAS=1` checks every such fingerprint against the one of the built successor. With
-SYMMETRY or VIEW the input is the canonical state or the view's value (`fingerprint_input`) and the
+a VIEW the input is the view's value (`fingerprint_input`), with SYMMETRY see below, and the
 incremental forms are not used.
 
 The fingerprint is 64 bits and states are identified by it alone (`FpSet`), as in TLC; the collision
@@ -378,6 +387,29 @@ same in every worker thread. `FpSet` is an open-addressing table of fingerprints
 of 64 segments chosen by the top bits. It doubles when half full, or 3/4 full from 2^24 slots on
 (`full`), a segment at a time, giving back each old segment's memory as it goes (`release`, Linux),
 so the old and the new table are not in memory together.
+
+### Symmetry
+
+TLC applies every permutation of the group (`model.rs` closes the given set under composition, as TLC
+does) to a state, and fingerprints the least image. The search keeps the first state it meets with a
+fingerprint, not that image, so any fingerprint that exactly the symmetric states share gives the same
+counts and traces. `Symmetry::orbit_sum` takes the image whose *words* are least, variable by variable,
+the small variables first. A word is a sum, so that of an image is computed without building or sorting
+the image (`image_word`), and is remembered in a table of a fixed size. The key there is a number that
+only equal values have (`Numbers`): the tag of an interned value, else that of a value met lately (about
+4 MB of them are kept, not counting the values nested in them, which can be far more) which is the same
+node or equal to it by `val_eq`.
+
+The images are built and compared (`least_image`) only where that shows:
+
+- with a VIEW, which is evaluated in the least image, and for the node names of `-dump dot`;
+- when a "permutation" is not one-to-one, or changes the type of a model value;
+- in a state where a comparison might fail (`a :> 1 @@ b :> "x"`), for the error alone. `survey` notes
+  the kind of the first value met at each *place* of a variable (its elements, the field `f` of those
+  with certain field names, ...). Only parts at one place are compared with each other, so nothing can
+  fail in a state whose parts all have the kind of their place. The kinds are learnt afresh, between two
+  states, when there are many places or many states that do not fit. A place is named by a hash; two
+  with one name are one place, which only adds comparisons.
 
 ## What TLC decides before the search
 
@@ -812,7 +844,8 @@ loop body of `Checker::search`, flat and not; `expand_ids` the search on ids, ea
 `StepMemo`), against a fingerprint set
 they only read, and report candidates. Anything that is not the plain path (a violation, an error, a
 deadlock, an operator whose effect depends on exploration order) is not handled by workers: the state is
-handed back and the sequential loop re-expands it. (A model that reads `Trace` gets no parallel level
+handed back and the sequential loop re-expands it, decoding each state of the queue only when it comes
+to it. (A model that reads `Trace` gets no parallel level
 at all: see "Trace, CounterExample and the postconditions".) Workers start when the search does, load the
 specification while the first levels run on one thread, and take the main thread's measurements of which
 units pay (`Plans::verdicts`, `adopt`). A level goes to them when it has at least 512 states, or 64
@@ -940,9 +973,10 @@ A safety check reads a state it has already expanded for one thing only: to prin
 So unless something else will read the states, the search does not keep them (`Checker::lean`):
 
 - **What is released.** The values of a state once it is expanded (`states[i]` becomes the
-  placeholder), its row of ids (`IdStore::release`), and in the parallel search the bytes or numbers of
+  placeholder, which takes no room), its row of ids (`IdStore::release`), and in the parallel search the bytes or numbers of
   a level once every state of it is expanded (`Par::release`). What stays per state is its
-  fingerprint in the set, the fingerprint again by state id (`fp_of`), its parent and its action. The
+  fingerprint in the set and its `Origin` (`states.rs`): its parent, its action and the fingerprint
+  again, packed into about ten bytes. The
   fingerprint set then stores no ids (`set_id` gives 0, and `FpSet::keep_ids` leaves out the id array:
   untouched, it took no memory, but the allocator zeroes memory it reuses, and with four workers the
   128 MB array of a set of 10M fingerprints was resident to the end).
@@ -968,13 +1002,13 @@ So unless something else will read the states, the search does not keep them (`C
   `state_at` builds a state from its row. The search itself runs on values (`successors`), so one
   worker makes the row when it finds a state. The parallel search finds states as bytes; they become
   rows on the main thread in the order of their numbers (`Par::to_rows`): the levels before the
-  current one while the workers expand it, the states before a periodic check of the temporal
-  properties, all of them when the sequential search takes over and at the end. A composite value
+  current one while the workers expand it, and all of them before a periodic check of the temporal
+  properties, when the sequential search takes over and at the end. A composite value
   met before is then known by its encoding, without decoding it (`RowMemo`; of a variable whose
   values rarely recur only some are noted). The rows are those of the first `store.count()` states;
   every state is a row whenever the sequential loop runs.
-- **What must agree.** Every place that numbers a new state calls `note_state` with the fingerprint the
-  set was given, and `rebuild_trace` applies the tests the search applies before it stores a state
+- **What must agree.** Every place that numbers a new state calls `note_state`, in the order of the
+  parents and with the fingerprint the set was given, and `rebuild_trace` applies the tests the search applies before it stores a state
   (constraints, action constraints, then the fingerprint). `test/cli.test.ts` compares rebuilt traces
   with those of a search that keeps every state.
 
@@ -1100,6 +1134,26 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
 - **Not modelled**: when TLC's second pass over the initial states fails inside a value's own code
   (a tuple applied outside its domain, a stack overflow) it goes on and counts every initial state.
 
+## Going on after a violation
+
+With `-continue` (`CheckOptions::continuation`, `continuation.rs`) a violated invariant or action property
+does not end the search. `Checker::violation` marks the result `continued`, and `Checker::go_on` hands it
+to `Events::violation` at once; nothing is kept of it. The run's own result is then "ok", as TLC's, which
+`-json` (`cli::or_violation`) and `everystate test` (`suite::first_violation`) replace by the first violation.
+
+- **A state that is expanded may violate an invariant.** So `invariants_known` does not take a conjunct
+  that the step left alone for true, and the invariants of an initial state after its first broken one
+  (TLC reports them all) are evaluated by the tree-walker, since a plan counts on those before it.
+- **The behaviour.** States are released as in any safety check, but for the initial ones (rows of ids).
+  `Checker::behaviour` finds them again and keeps, per level, the state on the last behaviour and its
+  siblings. Violations come in the order of the states, so those of one level expand no ancestor twice;
+  `rebuild_trace` for each would be quadratic with many initial states or many successors of one state.
+- **Workers** do not hand a violation back. They mark the state they are expanding and go on
+  (`par::stops`), and the main thread takes the steps of the marked states again, in order, to report
+  them (`report_marked`): when the level ends or pauses, and in the merge before an `Onfly` check. A
+  state outside the constraints is reported every time it is generated, so `Firsts` does not drop it.
+  `steps_again` and `report_steps` must do with a successor what the loop of `Checker::search` does.
+
 ## Trace, CounterExample and the postconditions
 
 `TLCExt!Trace` is the behaviour from an initial state to the state the evaluator is in, a sequence of
@@ -1184,7 +1238,7 @@ the search loop pays for nothing but that test once per state expanded. The part
   (`Tally::settle`). A worker sends them with its chunk (`ChunkOut::acts`) and the merge counts
   them state by state (`merge_state`, `level_ids`), so the figures do not depend on the workers.
 - **Distinct** is not counted: it is the number of states whose first action is that one
-  (`Checker::act`), at the end, and the states that only the second pass over an evaluation error
+  (`Checker::origins`), at the end, and the states that only the second pass over an evaluation error
   came to (`Tally::found_again`).
 - **Initial predicates** (`each_init` with a tally): a state counts for the predicate that gave its
   last variable a value, and so does a complete state that a later conjunct rejects
@@ -1231,7 +1285,7 @@ instead, and the result is the same: verdict, counts, depth, counterexample.
 - **What it costs.** Nothing may keep every state alive, so with a store the search runs on one worker,
   on values, without interning them and without the step cache (whose keys are ids of interned
   values). Where the id search is what makes a model fast, a store is several times slower.
-- **What stays in memory.** The fingerprint set, `parent`, `act` and a placeholder per state (40 to 65 bytes
+- **What stays in memory.** The fingerprint set and the parent and action of each state (25 to 50 bytes
   per state); the recorded graph, with temporal properties or `-dump` (its steps, and under VIEW or
   SYMMETRY the state every step leads to as a row of ids, the one case in which a check with a store
   interns values); a state with a value that has no encoding (an
@@ -1243,11 +1297,34 @@ instead, and the result is the same: verdict, counts, depth, counterexample.
   process's string table (`codec::put_str`), and a check empties the table when it starts. Continuing
   a run from its database and a fingerprint set outside memory are not implemented.
 
+## The memory limit
+
+`-Xmx` starts one thread (`memlimit::watch`) that asks the system what the process holds, every 100 ms far
+from the limit and every millisecond next to it. Over the limit it prints the error (`cli::limit_memory`)
+and ends the process, whatever the other threads are computing. The engine and the allocator know nothing
+of it; the counts in the message are those of the last `Events::progress`. It samples, so a model that
+needs about as much as the limit may end either way.
+
+- **What is counted** (`memlimit::used`) is memory that has been touched, not what is reserved (the
+  stacks): resident plus swapped on Linux, the footprint on macOS, the working set on Windows (where what
+  is paged out is missed). Where the system does not say, the option gives a warning. mimalloc's
+  `mi_process_info` will not do: on Linux its current figure is committed memory, and its peak is
+  `ru_maxrss`, which starts at the size of the parent process.
+- **Nothing is cut short.** The thread prints and exits under `memlimit::hold`, the lock of standard output,
+  which a message, a counterexample, `Host::write_file`, `append_file` and a statement of the SQLite store
+  hold too.
+- **A result is never followed by the error.** The thread does nothing after `memlimit::lift`. Call that
+  before printing the result of a run, and nowhere the search goes on afterwards.
+
 ## Liveness checking
 
 With temporal properties the search records the state graph (`Checker::steps`: for every expanded
 state the states its steps lead to and their actions, in flat arrays, eight bytes per step; with VIEW or
-SYMMETRY also the state each step really leads to, as a row of value ids). `liveness.rs` turns the negation of "fairness implies the
+SYMMETRY also the state each step really leads to, as a row of value ids). Unless `-dump` (or the `graph`
+option), `Onfly` or a formula with `TLCGet("level")` reads them there, the steps of a state move to the
+graph of the checks (`LiveGraph`) when the next state is expanded, and `steps` keeps only how many they
+were, and those rows (`Checker::steps_to_live`).
+`liveness.rs` turns the negation of "fairness implies the
 properties" into a disjunction of branches, each a tableau formula plus possible-error models of `[]<>`
 and `<>[]` conditions, as TLC does. A check (`check_group`) builds the product of the state graph and the
 tableau, finds its strongly connected components (edges that break a `<>[]` condition are left out) and
@@ -1356,11 +1433,11 @@ Where the values of the predicates come from is one of two things, decided befor
   taking a step again may have an effect ("Which states are kept"). `test/liveness.test.ts` compares
   the two on the same models.
 
-What a check holds while it runs, beyond the states and the steps: its own copy of the graph without
+What a check holds while it runs, beyond the states: the graph without
 repeated steps and with the stuttering step (`e_to`, `e_act`: five bytes per edge where the model has
 at most 255 actions, six where it has at most 65,535, `Narrow`; kept with the predicates' values
-from one periodic check to the next, `LiveGraph`; without the states this is the only
-copy, `LiveBits`), two bits per state or edge for every predicate evaluated (`Tri`), and for one branch
+from one periodic check to the next, `LiveGraph`; unless something else reads the steps this is the only
+copy), two bits per state or edge for every predicate evaluated (`Tri`), and for one branch
 at a time what `no_violation` needs per node of the product: four bytes for its number, a byte for
 whether its state is consistent with its particle and two bits, and its depth-first path. Only for a branch that is
 violated is the product graph built, which has several times the edges of the state graph: per node
@@ -1465,11 +1542,12 @@ repeated is the product graph and the component search, and the periodic checks 
 third of what the final check walks, or four thirds when the search ends right after one. On
 `test/liveness/LnShallow` with 2,000,000 states and a property that holds this is 0.9 s of a 10 s run.
 
-`Checker::search` asks `sid == live_next` before it expands state `sid`; `Par::level` asks the same in
-the merge (`merge_checked`), after bringing the checker to the state the one-thread search has at that
-point (`head`, depth, the states below `sid` rebuilt from their serialised form). The two must stay in
-step. While temporal properties are checked during the search (`Checker::checks_during_search`), a
-level is merged at its end only, one state at a time, and never by `level_ids` (which records no graph).
+`Checker::search` asks `sid == live_next` before it expands state `sid`, and is the only place that runs
+a periodic check. The workers expand a level as far as that state and pause (`Par::pause`); the level
+goes on after the check. The check finds the checker as the one-thread search has it: the same `head`
+and depth, and the queue at hand, as rows where the states are kept (`Par::hand_over`) and otherwise
+decoded one state at a time. Only with `Onfly` is a level merged at its end, one state at a time
+(`Par::merge_checked`).
 `EVERYSTATE_LNCHECK_FIRST` moves the first check, which is how the tests exercise it on small models.
 
 ### What must change together
@@ -1497,9 +1575,8 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
 - **The invariants of a state**: a compiled invariant is right only where those before it hold, so
   nothing runs one by itself: the search and the workers call `Checker::broken_invariant` (see "Compiled
   plans").
-- **Where a periodic liveness check may run**: `Checker::search` and `Par::merge_checked` test
-  `sid == live_next` at the same point, before state `sid` is expanded; both call `liveness::expanded`
-  after state `sid` is expanded when `onfly` is set.
+- **Where a safety-shaped temporal property is checked**: `Checker::search` and `Par::merge_checked`
+  both call `liveness::expanded` after state `sid` is expanded when `onfly` is set.
 - **The search on ids and the search on values**: `successors_ids` must give the successors, in the
   order, that `successors_flat` gives; `par::expand_ids` mirrors the id loop of `Checker::search`.
 - **The fingerprint** (`value_word`, `Hasher`, `var_term`, `fp_finish`): `fingerprint`, `row_fingerprint`
@@ -1511,7 +1588,9 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   regular (`hashcons::Table::regular`): a regular set is searched by identity, which is right only
   while no comparison between two regular records can fail (`test/regress`, `member-record-...`).
 - **The value representation**: `codec.rs` serialises every variant (`T_*` tags); `stepcache::vsize` sizes
-  them; `checker::permute` maps model values through them.
+  them; `symmetry::permute` maps model values through them.
+- **Which values `compare` refuses, and which parts of two values it compares**, and the kinds and places
+  of `Symmetry::survey` (`test/regress`, `symmetry-...`).
 - **The order of a set's elements**: `SetV::walk` must give what `SetV::elems` gives, in the same
   order, whether or not it builds the set (CHOOSE and the order of successors depend on it), and
   `SetV::walked_at` the element at a position in that order. A caller of `walk` that keeps a value
@@ -1520,7 +1599,7 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   ids (`idmode`, and `rows` for a recorded graph), to the state store (`ext`) or to `states`;
   `state_at` reads all three (and the parallel search's bytes), and gives the placeholder for a state
   that was released ("Which states are kept"). With `rows` the parallel search must have made every
-  state a row (`Par::to_rows`) before the sequential loop expands or stores one: `Par::materialize`
+  state a row (`Par::to_rows`) before the sequential loop expands or stores one: `Par::hand_over`
   does, wherever it hands a level back. A place that numbers a state in a model that reads `Trace`
   also calls `log_state`.
 - **Temporal properties without the states** (`Checker::bits`): the loop of `Checker::search` and
@@ -1528,7 +1607,7 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   (`LivePlan::eval_state`), and give every step in the model its word (`LivePlan::step_word`, and
   under VIEW or SYMMETRY its class); `Checker::search` and `par::merge_state` hand them to
   `LiveBits::state_done` once per expanded state, in the order of the state numbers. `state_done`
-  must make the edges that `Liveness::build_graph` makes of recorded steps (one per state reached,
+  must make the edges that `LiveGraph::extend` makes of recorded steps (one per state reached,
   or one per step when the states the steps lead to are told apart; then the stuttering step), since
   the counterexample depends on their order. A worker makes its own `LivePlan` from its own copy of
   the model, so `PreparedLiveness::new` and `plan` must number atoms and places the same way on every
@@ -1541,10 +1620,12 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   and `par::merge_state`). `test/liveness.test.ts` (Turns, Flips, Unkept) compares all of them.
   With `Checker::live_levels` both also give every state they evaluate in the level TLC has for it
   (`LevelAt`), and leave out the same stuttering steps (`Liveness::twin`); `Levels` compares them.
-- **The recorded graph** (`Steps`): `begin` is called once for every expanded state, in the order of the
+- **The recorded graph** (`Steps`): `Checker::begin_steps` is called once for every expanded state, in the order of the
   state numbers, by the loop of `Checker::search` and by `par::merge_state`, and `push_real` once per
-  step when the real successor states are kept. `liveness::build_graph` and `eval_le` rely on it: with
+  step when the real successor states are kept. `LiveGraph::extend` and `eval_le` rely on it: with
   real successor states the edges of a state are its recorded steps in their order, then stuttering.
+  Whatever reads `Steps::to` or `Steps::act` of an earlier state must turn `steps_to_live` off
+  (`model_check`); they panic otherwise.
 - **Where something is evaluated in a state of a behaviour**: outside the expansion of a state by
   `Checker::search`, say which behaviour leads there (`trace_here`), or `Trace` is that of the last
   place that did.
@@ -1565,7 +1646,9 @@ Where a rule was learned from a bug, the bug is named.
    by the level of the predicate at creation, and that level includes what the local names in the
    predicate stand for when that is delayed (an operator argument, a LET definition, the substitution
    of an instance: `delayed_level`; issue #45, where such a name read the state and the set was still
-   taken for a constant). A zero-argument definition is also cached only when its level is constant, as
+   taken for a constant). A substitution counts when the operator reaches the name it is for
+   (`modules::decl_refs`; mutually recursive operators have one set of names, whichever is asked
+   first). A zero-argument definition is also cached only when its level is constant, as
    TLC does. The level does not count a register: `T == TLCGet(1)` is of constant level, and making
    `G == {{s \in SUBSET (0..5) : s = {T}}}` reads nothing, so `G` was kept with a filter in it that
    answered in every state with the register of the first. A definition is a constant only when it
@@ -1606,8 +1689,8 @@ Where a rule was learned from a bug, the bug is named.
 
 4. **A cache compares full keys; a hash only finds the entry.** A step-cache hit compares the unit, the
    bound ids, the template version and the id found at every location; ids of one table are equal
-   exactly when the values are (see "Value ids"). The symmetry memo (`permute_memo`)
-   confirms with `val_eq`. The exception is the fingerprint set itself, which is 64-bit hashes only, as
+   exactly when the values are (see "Value ids"). The symmetry memos (`Symmetry::image`, `Numbers`)
+   confirm with `val_eq`. The exception is the fingerprint set itself, which is 64-bit hashes only, as
    in TLC, with the collision probability printed. TLC's own `Unicode*Fingerprint` tests show what a
    weak hash does there: TLC fingerprints strings by their low bytes and drops reachable states;
    everystate deliberately does not copy that (CONFORMANCE.md).
@@ -1637,7 +1720,7 @@ Read by the binary:
 | `EVERYSTATE_VERIFY_DELTAS` | Check every fingerprint the step cache computes from changes against the one of the successor built (testing; slow). |
 | `EVERYSTATE_LNCHECK_FIRST` | Number of expanded states at the first periodic liveness check (default 65536). Test hook. |
 | `EVERYSTATE_STORE_CHUNK` | Bytes per chunk of `-store sqlite:FILE` (default 65536). Test hook: with small chunks a small model reads its states back from the database. |
-| `EVERYSTATE_SIM_REPLAY=1` | Simulation replays every trace it reports against the exhaustive successor function (self-check used by `scripts/gates/simulate-check.mjs`). |
+| `EVERYSTATE_SIM_REPLAY=1` | Simulation replays the trace it ends with against the exhaustive successor function (self-check used by `scripts/gates/simulate-check.mjs`). |
 
 Read by the launcher and the scripts:
 
@@ -1652,7 +1735,7 @@ Read by the launcher and the scripts:
 ## Tests and gates
 
 `npm test` needs only the built binary and `wasm/everystate.wasm`: unit tests of the CLI, pretty-printer,
-PlusCal translator, simulation, conformance, liveness (`liveness.test.ts`, `lncheck.test.ts`), the coverage report (`coverage.test.ts`), the suite runner and `checkSuite` (`suite.test.ts`) and the WebAssembly API (`test/*.test.ts`), the
+PlusCal translator, simulation, conformance, liveness (`liveness.test.ts`, `lncheck.test.ts`), the coverage report (`coverage.test.ts`), `-continue` (`continue.test.ts`), the suite runner and `checkSuite` (`suite.test.ts`) and the WebAssembly API (`test/*.test.ts`), the
 regression suite (`test/regress.test.ts`), the community-module fixtures (`test/community.mjs`) and the
 worker tests (`test/workers.mjs`). `test/store.test.ts` compares the state store with memory; its
 native half runs only when the binary was built with `--features sqlite` (CI builds that after the

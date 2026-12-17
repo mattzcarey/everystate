@@ -277,6 +277,32 @@ Inv == y[3] = y[1] + 5`) },
   // later state that cannot be computed, and an invariant sees what Init had done when the state was found
   ...[['violation-before-a-failing-state', 'Integers', 'x \\in {1, 2} /\\ (10 \\div (2 - x)) >= 0', 'x # 1'], ['invariant-reads-what-init-set', 'Integers, TLC', 'x \\in 1..3 /\\ TLCSet(1, x)', 'TLCGet(1) = x'], ['invariant-fails-on-the-first', 'Integers, TLC', 'x \\in 1..3 /\\ TLCSet(1, x)', 'TLCGet(1) = 3']]
     .map(([n, ext, init, inv]) => ({ name: 'issue58-initial-state-' + n, cfg: INV, tla: m('T', ext, `VARIABLE x\nInit == ${init}\nNext == UNCHANGED x\nInv == ${inv}`) })),
+  // two values that had one fingerprint (`value::term`): the second state was dropped, with its violation
+  ...[['sets', '{121, 137}', '{32, 222}'], ['tuples', '<<23, 33, 17, 29>>', '<<40, 19, 37, 10>>'], ['flags', '[i \\in 1..49 |-> i \\in {11, 12, 31, 38, 43}]', '[i \\in 1..49 |-> i \\in {27, 42, 47, 48, 49}]']]
+    .map(([n, a, b]) => ({ name: 'fingerprint-of-' + n, cfg: INV, tla: m('T', 'Naturals', `VARIABLE x\nInit == x = ${a}\nNext == x' = ${b}\nInv == x # ${b}`) })),
+  // SYMMETRY (symmetry.rs): which states are symmetric, whatever holds the model values ...
+  ...[
+    ['graphs', 'Permutations(P)', '{}', "x' = x \\cup {<<p, q>>} /\\ y' = y"],
+    ['two-variables', 'Permutations(P)', '[r \\in P |-> Nil]', "x' = [x EXCEPT ![p] = q] /\\ y' = y \\cup {p}"],
+    ['nested', 'Permutations(P)', '<<>>', "Len(x) < 3 /\\ x' = Append(x, [to |-> {p, q} :> 1..2, by |-> p]) /\\ y' = y"],
+    ['generated-group', '{a :> a, a :> b @@ b :> c @@ c :> a}', '{}', "x' = x \\cup {<<p, q>>} /\\ y' = y"],
+    ['not-one-to-one', '{a :> a, b :> a}', '{}', "x' = x \\cup {<<p, q>>} /\\ y' = y"],
+    ['set-spelled-two-ways', 'Permutations(P)', '{}', "(x' = SUBSET {p} \\/ x' = {{}, {p}}) /\\ y' = <<q, 0, 0>>"],
+    // ... and TLC's error for two images that it cannot compare, but not for values of two kinds that it
+    // never compares
+    ['mixed-values', 'Permutations(P)', '[r \\in P |-> 0]', "x' = [x EXCEPT ![p] = \"s\"] /\\ y' = y"],
+    ['mixed-elements', 'Permutations(P)', '{}', "p # q /\\ x' = {<<p, 1>>, <<q, \"s\">>} /\\ y' = y"],
+    ['mixed-fields', 'Permutations(P)', '[r \\in P |-> [f |-> {0}]]', "x' = [x EXCEPT ![p].f = {TRUE}] /\\ y' = y"],
+    ['mixed-keys', 'Permutations(P)', '[r \\in P |-> <<0>>]', "x' = [x EXCEPT ![p] = [f |-> 0]] /\\ y' = y"],
+    ['mixed-behind-a-tag', 'Permutations(P)', '[r \\in P |-> <<0, 0>>]', "x' = [x EXCEPT ![p] = <<1, {q}>>] /\\ y' = y"],
+    ['mixed-after-a-placeholder', 'Permutations(P)', '"none"', "y' = y \\cup {<<p, q>>} /\\ x' = [r \\in P |-> IF r = p /\\ y' = P \\X P THEN \"s\" ELSE 0]"],
+    // (a VIEW sees TLC's least image, which the variable it hides has a say in)
+    ['with-a-view', 'Permutations(P)', '{}', "x' = {q} /\\ y' = y \\cup {<<p, q>>}", 'VIEW View\n'],
+  ].map(([n, sym, init, next, more = '']) => ({
+    name: 'symmetry-' + n,
+    cfg: 'INIT Init\nNEXT Next\nSYMMETRY Sym\nCHECK_DEADLOCK FALSE\nCONSTANTS a = a b = b c = c Nil = Nil\n' + more,
+    tla: m('T', 'Naturals, Sequences, TLC', `CONSTANTS a, b, c, Nil\nVARIABLES x, y\nP == {a, b, c}\nPerms == ${sym}\nSym == Perms\nView == y\nInit == x = ${init} /\\ y = {}\nNext == \\E p, q \\in P : ${next}`),
+  })),
   // issue 61: TLCFP gave 0 for every value, so an invariant comparing fingerprints never failed
   { name: 'issue61-tlcfp-distinguishes-values', cfg: INV, tla: m('T', 'Naturals, TLC, TLCExt', "VARIABLE x\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\nInv == TLCFP(x) = TLCFP(0) /\\ TLCFP(<<x, 1>>) = TLCFP([i \\in 1..2 |-> IF i = 1 THEN x ELSE 1]) /\\ TLCFP(0..x) = TLCFP({i \\in {0, 1, 2} : i <= x})") },
   // issue 49: the k-subsets of a finite set are a finite set, also when there are too many to enumerate;
@@ -331,6 +357,15 @@ Inv == y[3] = y[1] + 5`) },
   // the values, the cells the step cache notes, and the errors are those of the tree-walker and of TLC
   { name: 'recursive-operators', file: 'Recursive.tla' },
   { name: 'recursive-operator-reads-in-the-step-cache', file: 'RecursiveCache.tla' },
+  // the second of two mutually recursive operators was taken not to use a constant that the first does,
+  // here one that stands for a variable, and Has for a constant
+  { name: 'mutual-recursion-substituted', cfg: INV, also: ['Mutual.tla'], tla: m('MutualOuter', 'Naturals', `VARIABLES x, y
+I == INSTANCE Mutual WITH K <- x
+First == I!A(1)
+Has == {t \\in SUBSET (0..3) : I!B(1) \\in t}
+Init == x = 0 /\\ y = 0
+Next == (x < 3 /\\ First >= 0 /\\ x' = x + 1 /\\ y' = y) \\/ ({2} \\in Has /\\ y' = 1 /\\ x' = x)
+Inv == y = 0`) },
   // a recursive operator that takes the elements of a set one at a time runs as a loop: the values, the order
   // of the elements and the errors are those of the recursion
   { name: 'recursive-operators-over-a-set', file: 'SetFold.tla' },

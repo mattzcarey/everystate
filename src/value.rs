@@ -2361,21 +2361,23 @@ pub fn fn_tag(n: usize) -> u64 {
 pub fn set_tag(n: usize) -> u64 {
     mix_word(0x05E7_5E75_0000_0007 ^ ((n as u64) << 8))
 }
-/// The folded 128-bit product of `a` and `b` (as wyhash mixes two words): one multiplication.
+/// One term of such a sum: the folded 128-bit product of `a` and `b`, mixed. The product alone is not
+/// enough: it is nearly linear in a small number, so that sums of different terms come out equal
+/// (those of `{121, 137}` and `{32, 222}` do).
 #[inline]
-fn mum(a: u64, b: u64) -> u64 {
+fn term(a: u64, b: u64) -> u64 {
     let m = (a as u128).wrapping_mul(b as u128);
-    (m as u64) ^ ((m >> 64) as u64)
+    mix_word((m as u64) ^ ((m >> 64) as u64))
 }
 #[inline]
 pub fn entry_term(wk: u64, wv: u64) -> u64 {
-    mum(wk ^ 0xA076_1D64_78BD_642F, wv ^ 0xE703_7ED1_A0B4_28DB)
+    term(wk ^ 0xA076_1D64_78BD_642F, wv ^ 0xE703_7ED1_A0B4_28DB)
 }
 #[inline]
 pub fn elem_term(we: u64) -> u64 {
-    mum(we ^ 0x8EBC_6AF0_9C88_C6E3, 0x5899_65CC_7537_4CC3)
+    term(we ^ 0x8EBC_6AF0_9C88_C6E3, 0x5899_65CC_7537_4CC3)
 }
-/// The words of an integer and a string (as `value_word` has them).
+/// The words of an integer, a string and a model value (as `value_word` has them).
 #[inline]
 pub fn int_word(i: i64) -> u64 {
     1 ^ ((i as u64) << 4)
@@ -2383,6 +2385,10 @@ pub fn int_word(i: i64) -> u64 {
 #[inline]
 pub fn str_word(s: StrId) -> u64 {
     str_hash(s).rotate_left(5) ^ 4
+}
+#[inline]
+pub fn model_word(m: StrId) -> u64 {
+    str_hash(m).rotate_left(11) ^ 9
 }
 /// The 64-bit word that stands for a value in a hash: a tagged scalar, or the (cached) word of a
 /// composite (see `fn_tag`). It depends only on the content of the value.
@@ -2398,75 +2404,68 @@ pub fn value_word(v: &Value) -> R<u64> {
             }
         }
         Value::Str(s) => str_word(*s),
-        Value::Model(m) => str_hash(*m).rotate_left(11) ^ 9,
+        Value::Model(m) => model_word(*m),
         _ => match v.meta() {
             Some(m) if m.h.get() != 0 => m.h.get(),
             _ => composite_word(v)?,
         },
     })
 }
+/// The word of a composite value that has none yet, which is cached in the value.
 #[inline(never)]
 fn composite_word(v: &Value) -> R<u64> {
-    let mut hh = Hasher::new();
-    hh.composite(v)?;
-    Ok(hh.h)
+    let Some(m) = v.meta() else {
+        return eval_err("Attempted to fingerprint a non-value (operator or lazy function).".into());
+    };
+    let w = word_of_parts(v, value_word)?;
+    m.h.set(w);
+    Ok(w)
 }
-impl Hasher {
-    /// Hashes a composite value once (the result is cached in the value) and leaves its word in `self.h`.
-    fn composite(&mut self, v: &Value) -> R<()> {
-        self.h = 0;
-        let Some(m) = v.meta() else {
-            return eval_err("Attempted to fingerprint a non-value (operator or lazy function).".into());
-        };
-        let mut c = m.h.get();
-        if c == 0 {
-            c = match v {
-                Value::Tuple(t) => {
-                    let mut w = fn_tag(t.len());
-                    for (i, x) in t.iter().enumerate() {
-                        w = w.wrapping_add(entry_term(int_word(i as i64 + 1), value_word(x)?));
-                    }
-                    w
-                }
-                Value::Record(r) => {
-                    let mut w = fn_tag(r.names.len());
-                    for i in 0..r.names.len() {
-                        w = w.wrapping_add(entry_term(str_word(r.names[i]), value_word(&r.vals[i])?));
-                    }
-                    w
-                }
-                Value::Set(s) => {
-                    let mut w;
-                    if let SetK::Interval(lo, hi) = &s.k {
-                        // the same as the enumerated set, without materializing it
-                        let n = (hi - lo + 1).max(0);
-                        w = set_tag(n as usize);
-                        for i in *lo..=*hi {
-                            w = w.wrapping_add(elem_term(int_word(i)));
-                        }
-                    } else {
-                        let e = s.elems()?;
-                        w = set_tag(e.len());
-                        for x in e {
-                            w = w.wrapping_add(elem_term(value_word(x)?));
-                        }
-                    }
-                    w
-                }
-                Value::Fcn(f) => {
-                    let mut w = fn_tag(f.dom.len());
-                    for i in 0..f.dom.len() {
-                        w = w.wrapping_add(entry_term(value_word(&f.dom[i])?, value_word(&f.vals[i])?));
-                    }
-                    w
-                }
-                _ => unreachable!(),
-            };
-            m.h.set(c);
+/// The word of the composite `v`, with `word` giving those of its parts.
+#[inline(always)]
+pub fn word_of_parts(v: &Value, mut word: impl FnMut(&Value) -> R<u64>) -> R<u64> {
+    Ok(match v {
+        Value::Tuple(t) => {
+            let mut w = fn_tag(t.len());
+            for (i, x) in t.iter().enumerate() {
+                w = w.wrapping_add(entry_term(int_word(i as i64 + 1), word(x)?));
+            }
+            w
         }
-        self.h = c;
-        Ok(())
-    }
+        Value::Record(r) => {
+            let mut w = fn_tag(r.names.len());
+            for i in 0..r.names.len() {
+                w = w.wrapping_add(entry_term(str_word(r.names[i]), word(&r.vals[i])?));
+            }
+            w
+        }
+        Value::Set(s) => {
+            let mut w;
+            if let SetK::Interval(lo, hi) = &s.k {
+                // the same as the enumerated set, without materializing it
+                let n = (hi - lo + 1).max(0);
+                w = set_tag(n as usize);
+                for i in *lo..=*hi {
+                    w = w.wrapping_add(elem_term(int_word(i)));
+                }
+            } else {
+                let e = s.elems()?;
+                w = set_tag(e.len());
+                for x in e {
+                    w = w.wrapping_add(elem_term(word(x)?));
+                }
+            }
+            w
+        }
+        Value::Fcn(f) => {
+            let mut w = fn_tag(f.dom.len());
+            for i in 0..f.dom.len() {
+                w = w.wrapping_add(entry_term(word(&f.dom[i])?, word(&f.vals[i])?));
+            }
+            w
+        }
+        _ => unreachable!(),
+    })
 }
 
 // ---- printing (TLC format) ----
@@ -2733,5 +2732,29 @@ pub fn fmt_into(v: &Value, o: &mut String) {
         Value::DefRef(d) => o.push_str(&format!("<operator {}>", d.def.name)),
         Value::LazyFcn(_) => o.push_str("<lazy function>"),
         Value::Thunk(_) => o.push_str("<operator>"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fault in the words shows in 32 of their bits long before two of them are equal: of 2^17 random
+    /// words, two pairs agree in any given 32 bits.
+    #[test]
+    fn words_of_similar_values_look_random() {
+        let families: [(&str, fn(i64, i64) -> Value); 3] = [
+            ("sets", |a, b| SetV::of(vec![Value::Int(a), Value::Int(b)])),
+            ("tuples", |a, b| Value::Tuple(TupleV::rc(vec![Value::Int(a), Value::Int(b)]))),
+            ("functions", |a, b| make_fcn(&[Value::Int(a), Value::Int(b)], vec![Value::Bool(true); 2])),
+        ];
+        for (name, make) in families {
+            let words: Vec<u64> = (0..512).flat_map(|b| (0..b).map(move |a| value_word(&make(a, b)).unwrap())).collect();
+            for shift in [0, 16, 32] {
+                let distinct: std::collections::HashSet<u32> = words.iter().map(|w| (w >> shift) as u32).collect();
+                let repeated = words.len() - distinct.len();
+                assert!(repeated < 16, "{}: {} words repeat the 32 bits from bit {}", name, repeated, shift);
+            }
+        }
     }
 }

@@ -2,7 +2,7 @@
 (* A turn passed among N processes, with fairness on a condition that is not an action of the model
    (so it is evaluated on the steps). Spread holds (Java TLC: no error, 576 distinct states for N = 6).
    Used by test/liveness.test.ts: a periodic check during a parallel search evaluates it on steps to
-   states the search holds as values, and must not build another state in one of those. *)
+   states not expanded yet, and must not change them. *)
 EXTENDS Naturals
 CONSTANT N
 Proc == 1..N

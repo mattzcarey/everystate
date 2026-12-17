@@ -60,7 +60,7 @@ pub struct Def {
     pub level: Cell<i8>,
     pub constant: Cell<i8>, // cache of def_constant (-1 unknown)
     pub over: Cell<Option<&'static Def>>, // config replacement (Op <- Other)
-    pub refs: RefCell<Option<Rc<RefCell<HashSet<Name>>>>>,
+    refs: RefCell<Option<(Refs, usize)>>, // cache of def_refs
     pub enabled_only: RefCell<Vec<Option<bool>>>,
 }
 impl Def {
@@ -1356,31 +1356,49 @@ pub fn def_level(d: &'static Def) -> i8 {
     l
 }
 
+type Refs = Rc<RefCell<HashSet<Name>>>;
+
 /// Names of CONSTANT/VARIABLE declarations a definition (transitively) depends on.
-pub fn decl_refs(d: &'static Def) -> Rc<RefCell<HashSet<Name>>> {
+pub fn decl_refs(d: &'static Def) -> Refs {
+    def_refs(d, &mut Vec::new()).0
+}
+
+/// The names found for `d` so far, and the lowest place in `open` that it reaches (`usize::MAX`: none).
+/// `open` has the definitions whose names are not complete. As in `def_level`, those that reach one
+/// another (RECURSIVE) stay there until the first of their cycle is done, and then get its names.
+fn def_refs(d: &'static Def, open: &mut Vec<&'static Def>) -> (Refs, usize) {
     if let Some(r) = d.refs.borrow().as_ref() {
         return r.clone();
     }
-    let out = Rc::new(RefCell::new(HashSet::new()));
-    *d.refs.borrow_mut() = Some(out.clone());
+    let (out, me) = (Refs::default(), open.len());
+    *d.refs.borrow_mut() = Some((out.clone(), me));
+    open.push(d);
+    let mut low = me;
     if let Some(inst) = &d.inst {
         let inner = decl_refs(inst.orig).borrow().clone();
         for s in inst.substs.iter() {
             if inner.contains(&s.name) {
-                collect_refs(s.e, &out);
+                collect_refs(s.e, &out, open, &mut low);
             }
         }
     } else if let Some(b) = d.body.get() {
-        collect_refs(b, &out);
+        collect_refs(b, &out, open, &mut low);
     }
-    out
+    if low == me {
+        low = usize::MAX;
+        for x in open.drain(me..) {
+            *x.refs.borrow_mut() = Some((out.clone(), low));
+        }
+    }
+    (out, low)
 }
 
-fn collect_refs(n: N, out: &Rc<RefCell<HashSet<Name>>>) {
+fn collect_refs(n: N, out: &Refs, open: &mut Vec<&'static Def>, low: &mut usize) {
     if let E::App { r, .. } = &n.e {
         match r.get() {
             Res::Def(d) => {
-                let inner = decl_refs(d);
+                let (inner, reached) = def_refs(d, open);
+                *low = reached.min(*low);
                 if !Rc::ptr_eq(&inner, out) {
                     let items: Vec<Name> = inner.borrow().iter().copied().collect();
                     out.borrow_mut().extend(items);
@@ -1392,7 +1410,7 @@ fn collect_refs(n: N, out: &Rc<RefCell<HashSet<Name>>>) {
             _ => {}
         }
     }
-    for_children(n, &mut |c| collect_refs(c, out));
+    for_children(n, &mut |c| collect_refs(c, out, open, low));
 }
 
 /// Does `n` use one of `names`, alone or in a path (`T!1`, `I!T!2`)?
