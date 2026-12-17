@@ -352,8 +352,8 @@ struct CallArg {
     node: N,
     ce: CE,
     lazy: Option<Rc<CE>>,
-    /// `share` of `build`, for the thunk of the argument
-    share: bool,
+    /// for the thunk of the argument
+    share: Share,
 }
 /// A definition that can apply itself again (RECURSIVE), compiled once as a function: every call
 /// evaluates the body in a frame of its own. A parameter is evaluated in the caller's frame the first
@@ -907,12 +907,29 @@ enum Pat {
 }
 type FnPts = Rc<RefCell<std::collections::HashMap<usize, Rc<FnPt>>>>;
 
-/// The tree-walker's context for a scope, from the current frame. The thunks of the parameters and the
-/// cells of the LET definitions have the values the compiled code has already computed.
-/// `share`: such a parameter is bound to its value, which spares the context of its thunk. Only for an
-/// expression that cannot prime, assign or test ENABLED: there a parameter is used for the expression it
-/// stands for (`q' = ...` with `q` bound to a variable), not for its value.
-fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
+/// How a fallback is given the values that compiled code has computed for parameters and LET definitions.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Share {
+    /// not at all, to an action and to what is not `primeless`: there a name is used for the expression it
+    /// stands for (`q' = ...` with `q` bound to a variable), and it matters whether a function is built
+    Nothing,
+    /// in their thunks, when a parameter may be primed by way of a local name
+    Thunks,
+    /// a parameter is bound to its value, which spares the context of its thunk
+    Values,
+}
+impl Share {
+    /// For the expression `n`, which `reads` so much in its scope.
+    fn of(n: N, reads: Reads) -> Share {
+        match reads {
+            Reads::Enabled | Reads::Next if primeless(n) => Share::Thunks,
+            Reads::Enabled | Reads::Next => Share::Nothing,
+            _ => Share::Values,
+        }
+    }
+}
+/// The tree-walker's context for a scope, from the current frame.
+fn build(sc: &Rc<Sc>, cx: &Cx, share: Share) -> R<C> {
     let below = |cx: &Cx| -> R<C> {
         match &sc.next {
             Some(n) => build(n, cx, share),
@@ -927,11 +944,11 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
             let known = match bd {
                 ArgBd::Const(v) => return Ok(cons(*name, v.clone(), &below(cx)?)),
                 // (not a function that `f[x]` left unevaluated: the tree-walker makes its own of the thunk)
-                ArgBd::ByName { cache: Some(slot), .. } => Some(cx.f.get(*slot)).filter(|v| !matches!(v, Value::Undef | Value::LazyFcn(_))),
+                ArgBd::ByName { cache: Some(slot), .. } if share > Share::Nothing => Some(cx.f.get(*slot)).filter(|v| !matches!(v, Value::Undef | Value::LazyFcn(_))),
                 _ => None,
             };
             let v = match known {
-                Some(v) if share => v,
+                Some(v) if share == Share::Values => v,
                 _ => {
                     let arg = cx.ev.mk_arg(node, &build(asc, cx, share)?)?;
                     if let (Value::Thunk(lz), Some(v)) = (&arg, known) {
@@ -944,14 +961,14 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
         }
         ScK::Let { root: true, .. } | ScK::RootVal { .. } => below(cx)?,
         ScK::Param { name, idx, slot, thunk } => {
-            let mut v = if share { cx.f.get(*slot) } else { Value::Undef };
+            let mut v = if share > Share::Nothing { cx.f.get(*slot) } else { Value::Undef };
             if matches!(v, Value::Undef | Value::LazyFcn(_)) {
                 // not evaluated yet: the thunk the tree-walker would have bound, made once per call
                 v = cx.f.get(*thunk);
                 if matches!(v, Value::Undef) {
                     let Some((call, up)) = cx.call else { return bail() };
                     let arg = &call.args[*idx];
-                    v = cx.ev.mk_arg(arg.node, &build(&call.sc, up, share && arg.share)?)?;
+                    v = cx.ev.mk_arg(arg.node, &build(&call.sc, up, share.min(arg.share))?)?;
                     cx.f.set(*thunk, v.clone());
                 }
             }
@@ -960,7 +977,8 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
         ScK::Let { defs, below: b, head, .. } => {
             debug_assert!(*head);
             let ctx = cx.ev.bind_let(defs, &build(b, cx, share)?);
-            let mut s = Some(sc);
+            // the LET definitions already evaluated: their cells start out filled
+            let mut s = (share > Share::Nothing).then_some(sc);
             while let Some(node) = s {
                 match &node.k {
                     ScK::Let { d, cache, root: false, below: b2, .. } if Rc::ptr_eq(b2, b) => {
@@ -1021,6 +1039,10 @@ fn reads(n: N, sc: &Rc<Sc>) -> Reads {
     }
     most
 }
+/// `n` itself reads the current state at most, whatever its local names stand for.
+fn primeless(n: N) -> bool {
+    reads(n, &top_scope()) <= Reads::State
+}
 #[derive(Default)]
 struct ReadsWalk {
     /// the definitions looked at, and the expressions of local names with their scopes
@@ -1072,14 +1094,16 @@ impl ReadsWalk {
         if let Some(inst) = &d.inst {
             most = most.max(self.def(inst.orig));
             self.substs.extend(inst.substs.iter().map(|s| (s, top.clone())));
+            // (left to the tree-walker in one piece with the `\A` or the recursion around it, as ENABLED is)
+            most = most.max(Reads::Enabled);
         } else if let (None, Some(body)) = (d.builtin.get(), d.body.get()) {
             most = most.max(self.expr(body, &top));
         }
         most
     }
 }
-/// `node` evaluated by the tree-walker (`share`: see `build`).
-fn fb(node: N, sc: &Rc<Sc>, share: bool) -> CE {
+/// `node` evaluated by the tree-walker.
+fn fb(node: N, sc: &Rc<Sc>, share: Share) -> CE {
     let sc = sc.clone();
     let seen = Cell::new(false);
     Box::new(move |cx| {
@@ -1095,7 +1119,7 @@ fn fb_act(node: N, sc: &Rc<Sc>) -> AE {
     Box::new(move |cx, k| {
         debug_fb(&seen, "action", node);
         cx.fallbacks.set(cx.fallbacks.get() + 1);
-        let ctx = build(&sc, cx, false)?;
+        let ctx = build(&sc, cx, Share::Nothing)?;
         cx.ev.enumerate(node, &ctx, k)
     })
 }
@@ -2178,7 +2202,7 @@ impl Comp {
         let r = reads(n, sc);
         self.unstable |= r == Reads::Next;
         self.nfb += 1;
-        fb(n, sc, r <= Reads::State)
+        fb(n, sc, Share::of(n, r))
     }
 
     /// The scope and prologue for inlining a definition: its parameters bound by name to the arguments.
@@ -2431,7 +2455,7 @@ impl Comp {
             // A closed constant: the tree-walker keeps its value on the definition after the first
             // evaluation, when it can (`force_let`). It is asked once, and the value taken from there.
             let d = *d;
-            let first = fb(n, sc, true);
+            let first = fb(n, sc, Share::Values);
             let asked = Cell::new(false);
             return Some(Box::new(move |cx| {
                 if let Some(v) = d.cval.borrow().as_ref() {
@@ -3356,7 +3380,7 @@ impl Comp {
         }
         let f = self.rec_fn(d, body)?;
         let was = std::mem::replace(&mut self.unstable, false);
-        let cargs: Vec<CallArg> = args.iter().map(|a| CallArg { node: a, ce: self.expr(a, sc), lazy: self.lazy_arg(a, sc), share: reads(a, sc) <= Reads::State }).collect();
+        let cargs: Vec<CallArg> = args.iter().map(|a| CallArg { node: a, ce: self.expr(a, sc), lazy: self.lazy_arg(a, sc), share: Share::of(a, reads(a, sc)) }).collect();
         // (an argument that depends on the next state has no one value to keep for the call)
         let stable = !self.unstable;
         self.unstable |= was;
@@ -3983,7 +4007,7 @@ impl Comp {
                     eprintln!("fallback all-assigned at line {} col {}", n.loc[0], n.loc[1]);
                 }
                 cx.fallbacks.set(cx.fallbacks.get() + 1);
-                let ctx = build(&sc, cx, false)?;
+                let ctx = build(&sc, cx, Share::Nothing)?;
                 return cx.ev.enumerate(n, &ctx, k);
             }
             inner(cx, k)
@@ -4349,7 +4373,7 @@ impl Comp {
                 }
                 Box::new(move |cx, k| run(cx, k))
             }
-            E::Quant { forall: true, bounds, body } if reads(body, sc) < Reads::Next => {
+            E::Quant { forall: true, bounds, body } if primeless(n) && reads(body, sc) < Reads::Next => {
                 let (b, inner) = match self.bounds(bounds, sc) {
                     Some(x) => x,
                     None => return fb_act(n, sc),
