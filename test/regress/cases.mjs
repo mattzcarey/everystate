@@ -645,6 +645,9 @@ Inv == y = 0`) },
     // (the context of a fallback 20 calls deep is not made once per parameter at each of them)
     'deep': "L0(a, b, c) == Len(SelectSeq(<<2>>, LAMBDA i : i = a + b + c))\n"
       + Array.from({ length: 20 }, (_, i) => `L${i + 1}(a, b, c) == L${i}(a + 0, b + 0, c + 0)\n`).join('') + "Next == x' \\in 0..2 /\\ y' = L20(x', y, y)",
+    // (a function that is not built has its domain in the state it is applied in)
+    'domain-action': "Set(q, a, b) == q' = a + b\nOp(f) == x' \\in 0..2 /\\ Set(y, f[0], f'[x'])\nNext == Op([i \\in 0..x |-> i])",
+    'domain-expression': "Two(a, b) == Len(SelectSeq(<<a>>, LAMBDA i : i # b))\nOp(f) == x' \\in 0..2 /\\ y' = Two(f[0], f'[x'])\nNext == Op([i \\in 0..x |-> i])",
     // (actions split out of a LET whose last definition is a constant evaluated by then)
     'split-kept': "Set(v) == x' \\in 0..2 /\\ y' = v\nNext == \\E p \\in {1, 2} : LET a == x'  K == {1} IN \\E j \\in K : p = 2 /\\ Set(a)",
     'split-forall': "Next == \\E p \\in {1, 2} : LET A(i) == y' = i  K == {1} IN \\E j \\in K : (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
