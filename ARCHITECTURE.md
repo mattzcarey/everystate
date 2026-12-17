@@ -116,6 +116,7 @@ and giving each check a fresh instance in a worker thread.
 | `src/intern.rs` | Interned names and strings (see "String order"), the error types (`Fail`, `R<T>`), the worker-thread "impure" flag. |
 | `src/eval.rs` | The tree-walking evaluator and enumerator: `eval`, `enumerate`, ENABLED, lazy values. The reference semantics. |
 | `src/compile.rs` | Actions, invariants and state constraints compiled to closures; the step cache's recording and its on/off policy. |
+| `src/compile/primes.rs` | Which plans are dropped because of a prime behind a parameter or a LET name. |
 | `src/stepcache.rs` | The step cache: its set-associative table of templates and leaves keyed on value ids, the entry format (successors as ids, or as changes with their words), and the memos of changes applied (`Applied`, `Words`, `Located`). |
 | `src/stepmemo.rs` | Action properties, invariants and state constraints in a search on ids: which variables a predicate reads (`Reads`), the conjuncts of an invariant, and the memo of the value combinations a predicate was found to hold for (`StepMemo`). See "The flat path". |
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
@@ -435,6 +436,14 @@ assigns which variable is decided once. Three rules keep it equal to the tree-wa
 - For that to be sound, an action that may reach an operator with an effect (printing, `TLCSet`, random
   choice, I/O, a new string) is not compiled at all (`impure`). Only the modules listed in `pure_module`
   are taken as free of effects.
+
+The compiler goes by the text of an expression, where a parameter or a LET name counts as a constant, also
+`a` in `LET a == x'`. So a finished plan is checked (`compile/primes.rs`) and dropped, which leaves the
+whole action or predicate to the tree-walker, when it may keep a value that reads the next state while the
+action chooses another, give a fallback the value of a name that is then primed, or take a `\A` whose body
+assigns for a condition. The check changes no plan. It is narrow on purpose: the tree-walker keeps no value
+that reads the next state, nor the values of a recursive function that reads the state, so a recursion
+that is linear in a plan can be exponential there.
 
 A plan that falls back more than four times per evaluation over its first 512 evaluations is switched off
 (`Usage`). `EVERYSTATE_EVAL=tree` turns compilation off.
@@ -1496,6 +1505,9 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
 - **Semantics of an expression or an action** (`eval.rs`): check whether `compile.rs` compiles that
   construct itself. If it does, change both, or make the compiler fall back for it. The list of what falls
   back is the set of `fb(...)` / `fb_act(...)` call sites.
+- **What a plan keeps in a slot or gives a fallback, and where an action branches**: `compile/primes.rs`
+  must know of it (`Local::kept`, `Primes::shared`, `Primes::action`). Its `Assigns::of` and `assignable`
+  follow what `Evaluator::enumerate` and `target_var` take for an assignment.
 - **What an action reads or how it assigns** in compiled code: the step cache's recording (`Rec`, `Loc`,
   `DOp` in `compile.rs` and `stepcache.rs`) must describe it, or the unit must mark the evaluation as not
   storable (`rec.bad`).
