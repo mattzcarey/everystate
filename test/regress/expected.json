@@ -2894,6 +2894,11 @@
   "generated": 4,
   "distinct": 4
  },
+ "unevaluated-function-shared": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
  "unevaluated-function-bag": {
   "exit": 0,
   "generated": 4,
@@ -3143,6 +3148,11 @@
   "exit": 0,
   "generated": 3,
   "distinct": 2
+ },
+ "primed-name-deep": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
  },
  "primed-name-split-kept": {
   "exit": 12,

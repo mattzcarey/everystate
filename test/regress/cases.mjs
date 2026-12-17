@@ -608,6 +608,8 @@ Prop == ${p}`) })),
     'function-inside': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = [x EXCEPT ![1] = {f, <<1, 1>>}]",
     'function-subsets': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = SUBSET {f}",
     'function-bound': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == \\E r \\in {[a |-> f]} : (r.a[2])' = y /\\ x' = x",
+    'function-shared': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nAp(G(_)) == G(1)\n"
+      + "Op(r) == LET P(g) == (g[2])'  s == {f} IN r # {} /\\ s # {} /\\ Ap(LAMBDA n : \\E g \\in r, h \\in s : P(g) + P(h) = 2 * y) = TRUE\nStep == Op({f}) /\\ x' = x",
     'function-bag': "f[i \\in 1..2] == IF i = 1 THEN y + 1 ELSE f[i - 1]\nStep == IsABag(f) /\\ x' = x",
     'function-argument': "RECURSIVE S(_, _)\nS(g, n) == IF n = 0 THEN 0 ELSE g[n] + S(g, n - 1)\n"
       + "Step == LET f[i \\in 0..100000] == IF i = 0 THEN y ELSE f[i - 1] IN x' = <<S(f, 2), 1>>",
@@ -643,6 +645,9 @@ Inv == y = 0`) },
     'unshared-let': "f[i \\in 1..2] == IF i = 1 THEN x ELSE f[i - 1]\n"
       + "Next == x < 3 /\\ x' = x + 1 /\\ LET r == {f} IN r # {} /\\ (x < 9 => \\E g \\in r : y' = (x - g[1])')",
     'unshared-argument': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nSend(q, v) == v.n >= 0 /\\ q' = v\nNext == y' = y /\\ Send(x, [a |-> f, n |-> y])",
+    // (the context of a fallback 20 calls deep is not made once per parameter at each of them)
+    'deep': "L0(a, b, c) == Len(SelectSeq(<<2>>, LAMBDA i : i = a + b + c))\n"
+      + Array.from({ length: 20 }, (_, i) => `L${i + 1}(a, b, c) == L${i}(a + 0, b + 0, c + 0)\n`).join('') + "Next == x' \\in 0..2 /\\ y' = L20(x', y, y)",
     // (actions split out of a LET whose last definition is a constant evaluated by then)
     'split-kept': "Set(v) == x' \\in 0..2 /\\ y' = v\nNext == \\E p \\in {1, 2} : LET a == x'  K == {1} IN \\E j \\in K : p = 2 /\\ Set(a)",
     'split-forall': "Next == \\E p \\in {1, 2} : LET A(i) == y' = i  K == {1} IN \\E j \\in K : (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",

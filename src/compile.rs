@@ -932,29 +932,43 @@ impl Share {
 }
 /// The tree-walker's context for a scope, from the current frame.
 fn build(sc: &Rc<Sc>, cx: &Cx, share: Share) -> R<C> {
+    build_with(sc, cx, share, &RefCell::default())
+}
+/// `callers`: the contexts made so far for the scopes of arguments. (Made again for each of k parameters,
+/// d calls deep, they would be k^d.)
+fn build_with(sc: &Rc<Sc>, cx: &Cx, share: Share, callers: &RefCell<Vec<(*const Sc, C)>>) -> R<C> {
+    let caller = |sc: &Rc<Sc>| -> R<C> {
+        if let Some((_, ctx)) = callers.borrow().iter().rfind(|c| c.0 == Rc::as_ptr(sc)) {
+            return Ok(ctx.clone());
+        }
+        let ctx = build_with(sc, cx, share, callers)?;
+        callers.borrow_mut().push((Rc::as_ptr(sc), ctx.clone()));
+        Ok(ctx)
+    };
     let below = |cx: &Cx| -> R<C> {
         match &sc.next {
-            Some(n) => build(n, cx, share),
+            Some(n) => build_with(n, cx, share, callers),
             None => Ok(None),
         }
     };
+    // (a recursive function that the tree-walker would have built reads the next state under a prime)
+    let unbuilt = |slot: usize| share < Share::Values && cx.ev.lazy_made.get() > 0 && delayed(&cx.f.get(slot));
     Ok(match &sc.k {
         ScK::Root(c) => c.clone(),
-        // (a recursive function that the tree-walker would have built reads the next state under a prime)
-        ScK::Slot { slot, .. } | ScK::At { slot } if share < Share::Values && cx.ev.lazy_made.get() > 0 && delayed(&cx.f.get(*slot)) => return bail(),
+        ScK::Slot { slot, .. } | ScK::At { slot } if unbuilt(*slot) => return bail(),
         ScK::Slot { name, slot } => cons(*name, cx.f.get(*slot), &below(cx)?),
         ScK::At { slot } => cons(cx.ev.at, cx.f.get(*slot), &below(cx)?),
         ScK::Arg { name, node, sc: asc, bd } => {
             let known = match bd {
                 ArgBd::Const(v) => return Ok(cons(*name, v.clone(), &below(cx)?)),
                 // (not a function that `f[x]` left unevaluated: the tree-walker makes its own of the thunk)
-                ArgBd::ByName { cache: Some(slot), .. } if share > Share::Nothing => Some(cx.f.get(*slot)).filter(|v| !matches!(v, Value::Undef | Value::LazyFcn(_))),
+                ArgBd::ByName { cache: Some(slot), .. } if share > Share::Nothing && !unbuilt(*slot) => Some(cx.f.get(*slot)).filter(|v| !matches!(v, Value::Undef | Value::LazyFcn(_))),
                 _ => None,
             };
             let v = match known {
                 Some(v) if share == Share::Values => v,
                 _ => {
-                    let arg = cx.ev.mk_arg(node, &build(asc, cx, share)?)?;
+                    let arg = cx.ev.mk_arg(node, &caller(asc)?)?;
                     if let (Value::Thunk(lz), Some(v)) = (&arg, known) {
                         lz.known_in(cx.cur, v);
                     }
@@ -980,14 +994,14 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: Share) -> R<C> {
         }
         ScK::Let { defs, below: b, head, .. } => {
             debug_assert!(*head);
-            let ctx = cx.ev.bind_let(defs, &build(b, cx, share)?);
+            let ctx = cx.ev.bind_let(defs, &build_with(b, cx, share, callers)?);
             // the LET definitions already evaluated: their cells start out filled
             let mut s = (share > Share::Nothing).then_some(sc);
             while let Some(node) = s {
                 match &node.k {
                     ScK::Let { d, cache, root: false, below: b2, .. } if Rc::ptr_eq(b2, b) => {
                         let v = cx.f.get(*cache);
-                        if !matches!(v, Value::Undef) {
+                        if !matches!(v, Value::Undef) && !unbuilt(*cache) {
                             let mut c = ctx.as_ref();
                             while let Some(cn) = c {
                                 if cn.name == d.name {
