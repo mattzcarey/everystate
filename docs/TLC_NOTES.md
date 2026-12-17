@@ -435,7 +435,13 @@ all successors were processed, so an invariant violation in a successor is repor
   from fingerprints; the action shown for a state is the **first action in `actions[]` order** whose
   successors of the predecessor contain it (TI/Tool.java:3785-3800, 3805-3833).
 - With `-continue` the invariant error and trace are printed and checking goes on
-  (T/Worker.java:556-565).
+  (T/Worker.java:556-565): the first invariant a successor violates, then the first action property
+  (:588-596), and the state is enqueued. No postcondition is evaluated then and no error is remembered, so
+  the run ends with the success message and exit status 0. An initial state is reported once for every
+  invariant it violates (T/ModelChecker.java:1218-1229). Everything else still ends the run, but
+  `setErrState` no longer refuses a second error (T/AbstractChecker.java:174). The simulator goes on with
+  the next behaviour after an invariant, an action property or a deadlock (T/Simulator.java:418-433), and
+  not after an initial state (:277-283).
 
 ### 4.6 Summary lines (T/ModelChecker.java:895-931)
 

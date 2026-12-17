@@ -161,6 +161,26 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
     when it prints the behaviour; everystate those up to that one.
   - An intermediate state of `A \cdot B` is not counted for an action, and after a stack overflow
     nothing is added for the behaviour printed; neither was compared with TLC.
+- `-continue`: the violations, their order and behaviours, the counts and the exit status 0 are TLC's
+  (docs/TLC_NOTES.md 4.5). Different:
+  - With several workers the violations of a level are printed when the level is done; TLC, and one
+    worker, print each as it is found. A run that is killed or runs out of memory in that level does not
+    show them. With `-json` such a run shows no violation at all, with any number of workers.
+  - What ends the run is reported once, with the exit status it has without the option. TLC's
+    `-continue` also turns off its guard against a second report, so it prints an evaluation error up
+    to four times, with the violations of its second pass in between, and exits with the status of the
+    last report. That is another one in three cases: an action that fails before the state has a
+    successor is also "Deadlock reached" (TLC 11, here the error's status); an invariant that cannot be
+    evaluated (TLC 255, or 14 for `Assert`; here 76); and a temporal counterexample found as a state is
+    expanded is followed by an exception of TLC's own (TLC 255, here 12).
+  - TLC evaluates the initial predicate and the actions again for every behaviour it prints, so what
+    they print or set (`Print`, `TLCSet`) is repeated. Here it is not, and where an action has such an
+    effect or uses `TLCGet`, `-coverage` adds nothing for those behaviours.
+  - An error in a predicate of a temporal property is found at the next check of the graph, so
+    violations behind the state TLC stops at may have been printed.
+  - An ALIAS whose `_format` throws ends TLC's run at the first behaviour (255, `PrintTraceException`).
+    Here the exception is printed for each behaviour and the run goes on.
+- An initial state whose violation ends the run is printed with its variables; TLC applies the ALIAS.
 - `TLCCache` in simulation: TLC's simulator keeps the value of a state-level expression on each state,
   so an expression that prints does so once per state there; everystate evaluates it at each use, as
   TLC's model checking does (once, where TLC's model checking evaluates it twice). The values, and so the

@@ -2,12 +2,21 @@
 //! clock or processes directly, so the same code runs natively and as WebAssembly.
 use std::rc::Rc;
 
+/// Writes the content of a file (`Host::stream_file`).
+pub type Content<'a> = &'a dyn Fn(&mut dyn std::io::Write) -> std::io::Result<()>;
+
 pub trait Host {
     fn read_file(&self, path: &str) -> Result<Vec<u8>, String>;
     /// (An error is the path and, in parentheses, the system's words for it, as Java's
     /// FileNotFoundException has them: "d/f (No such file or directory)".)
     fn write_file(&self, path: &str, data: &[u8]) -> Result<(), String>;
     fn append_file(&self, path: &str, data: &[u8]) -> Result<(), String>;
+    /// `write_file` for a file that may be too large to put together in memory first.
+    fn stream_file(&self, path: &str, content: Content) -> Result<(), String> {
+        let mut data = vec![];
+        content(&mut data).map_err(|e| format!("{} ({})", path, e))?;
+        self.write_file(path, &data)
+    }
     /// Makes the directory a file is to be written in, for the writers that do so in TLC (the Json and
     /// CBOR modules); the others fail in a directory that is not there.
     fn make_parent(&self, _path: &str) {}
@@ -72,6 +81,9 @@ impl Host for Quiet {
     }
     fn append_file(&self, path: &str, data: &[u8]) -> Result<(), String> {
         self.0.append_file(path, data)
+    }
+    fn stream_file(&self, path: &str, content: Content) -> Result<(), String> {
+        self.0.stream_file(path, content)
     }
     fn make_parent(&self, path: &str) {
         self.0.make_parent(path)
@@ -158,6 +170,20 @@ impl Host for NativeHost {
         use std::io::Write;
         let _whole = crate::memlimit::hold();
         std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(data)).map_err(|e| format!("{} ({})", path, os_words(&e)))
+    }
+    /// While it is written the file is called `NAME.part`, so that a run that is stopped meanwhile leaves
+    /// nothing that looks complete. It is the file itself that is renamed, once it is open, and not a new
+    /// one that replaces it: permissions, links, errors and what an error leaves are those of `write_file`.
+    /// A symbolic link, a pipe and a file that cannot be renamed keep their name.
+    fn stream_file(&self, path: &str, content: Content) -> Result<(), String> {
+        use std::io::Write;
+        let failed = |name: &str, e: std::io::Error| format!("{} ({})", name, os_words(&e));
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, std::fs::File::create(path).map_err(|e| failed(path, e))?);
+        let part = format!("{}.part", path);
+        let renamed = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && std::fs::rename(path, &part).is_ok();
+        let written = content(&mut out).and_then(|()| out.flush()).map_err(|e| failed(path, e));
+        let back = if renamed { std::fs::rename(&part, path).map_err(|e| failed(&part, e)) } else { Ok(()) };
+        written.and(back)
     }
     fn make_parent(&self, path: &str) {
         if let Some(p) = std::path::Path::new(path).parent() {
