@@ -41,7 +41,9 @@ checking"), then, after a run without a violation, the POSTCONDITIONs. After a v
 evaluated by whoever reports it (see "Trace, CounterExample and the postconditions").
 
 The core never touches files, the clock or processes directly. It asks a `Host` (`host.rs`), so the same
-code runs natively (`NativeHost`) and as WebAssembly.
+code runs natively (`NativeHost`) and as WebAssembly. The file of `-dump` and `-dump dot`, which can be
+many times the memory of the search, is written as its text is made (`Host::stream_file`); meanwhile it is
+called `NAME.part`, if it is a regular file that can be renamed.
 
 Almost everything is single-threaded by construction: values are `Rc`, the syntax tree carries `Cell` and
 `RefCell` caches, and there is one `Evaluator` per thread (`eval::ev()`, a leaked thread-local). The main

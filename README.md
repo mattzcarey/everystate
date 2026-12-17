@@ -292,8 +292,8 @@ number of workers. Under a VIEW or SYMMETRY a step leads to the state the search
 
 The search records the state graph for it as it does for `-dump dot`, but the file is written in a
 fraction of the time: on a model of 1.33 million states and 13.7 million steps the check takes 3.2 s,
-with `-dump projected:lifecycle` 7.6 s (the merge itself 0.3 s), and with `-dump dot,actionlabels` 3 min
-5 s for a 1.5 GB file. From JavaScript, `check({ root, modules, config, graph: 'lifecycle' })` returns
+with `-dump projected:lifecycle` 7.6 s (the merge itself 0.3 s), where `-dump dot,actionlabels` has to
+write a 1.5 GB file. From JavaScript, `check({ root, modules, config, graph: 'lifecycle' })` returns
 the same object as `graph` beside `result`.
 
 ## PlusCal
