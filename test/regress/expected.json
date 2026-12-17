@@ -2909,6 +2909,76 @@
   "generated": 4,
   "distinct": 4
  },
+ "lazy-function-primed-violated": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 2
+ },
+ "lazy-function-primed-except": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-primed-domain": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-primed-nested": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-bound-name": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-bound-recursive": {
+  "exit": 0,
+  "generated": 31,
+  "distinct": 10
+ },
+ "lazy-function-kept-in-record": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-domain-grows": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 2
+ },
+ "lazy-function-domain-shrinks": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "lazy-function-domain-of-next-state": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-outside-own-domain": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "lazy-function-enabled-in-body": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-handed-down": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "lazy-function-not-split": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
  "mutual-recursion-substituted": {
   "exit": 12,
   "generated": 5,

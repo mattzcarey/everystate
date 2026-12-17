@@ -23,7 +23,7 @@ const PAIR: u64 = 1 << 63;
 /// Interior mutability is confined to `get`/`set`, which never hand out references.
 pub struct StateData {
     /// a number no other state of this thread has had (what the evaluator keys its per-state caches on);
-    /// `refill_with` gives the state a new one
+    /// `refill_with` gives the state a new one, a `copy` has the same
     id: Cell<u64>,
     vals: UnsafeCell<Vec<Value>>,
 }
@@ -42,6 +42,10 @@ impl StateData {
     #[inline]
     pub fn id(&self) -> u64 {
         self.id.get()
+    }
+    /// The state as it is now, whatever is done to this buffer later.
+    fn copy(&self) -> StateRef {
+        Rc::new(StateData { id: self.id.clone(), vals: UnsafeCell::new(self.with(<[Value]>::to_vec)) })
     }
     /// `refill_with` the values of `row`.
     pub fn refill_from(&self, row: &[Value]) {
@@ -213,12 +217,15 @@ pub struct DefRef {
 pub struct LazyFcn {
     pub node: N,
     pub ctx: C, // without the binding of the function's own name (added per application)
-    memo: Rc<RefCell<HashMap<u64, Vec<(Value, Value)>>>>,
+    memo: RefCell<HashMap<u64, Vec<(Value, Value)>>>,
     forced: RefCell<Option<Value>>,
     /// [f EXCEPT ![k] = v] on a function that is not enumerated: later entries win
     over: Vec<(Value, Value)>,
-    /// the function `over` was put on: inside the body the function's own name is still that one
-    /// (`[f EXCEPT ![0] = 5][3]` is `f[3]`), which is also why the two can share `memo`
+    /// The states of a function that is a value (`tied`). None: those the evaluator is in, for a constant
+    /// and for a function that is applied or built where its expression is evaluated.
+    tie: Option<Tie>,
+    /// the function `over` or `tie` was put on, which does the evaluating (`enter`): inside the body the
+    /// function's own name is still that one (`[f EXCEPT ![0] = 5][3]` is `f[3]`)
     origin: Option<Rc<LazyFcn>>,
     /// the evaluated domain sets, one per bound (TLC evaluates them when it creates the function value)
     doms: RefCell<Option<Rc<Vec<Rc<SetV>>>>>,
@@ -228,6 +235,15 @@ pub struct LazyFcn {
     /// It is passed on as it is, not built where it is named, and what fails when it is built is the
     /// error's own unless a value that has a source builds it (`force_as`).
     pub kl: bool,
+}
+
+/// Where a lazy function became a value: copies of the states, as TLC's FcnLambdaValue has.
+#[derive(Clone)]
+struct Tie {
+    cur: StateRef,
+    /// None: the function does not read it
+    nxt: Option<StateRef>,
+    prime_depth: u32,
 }
 
 struct FnParts {
@@ -245,24 +261,62 @@ fn fn_parts(n: N) -> FnParts {
 impl LazyFcn {
     fn self_ctx(self: &Rc<Self>) -> C {
         match fn_parts(self.node).recname {
-            Some(rn) => cons(rn, Value::LazyFcn(self.origin.as_ref().unwrap_or(self).clone()), &self.ctx),
+            Some(rn) => cons(rn, Value::LazyFcn(self.clone()), &self.ctx),
             None => self.ctx.clone(),
         }
     }
     pub fn body(&self) -> N {
         fn_parts(self.node).body
     }
-    pub fn bind(self: &Rc<Self>, ev: &Evaluator, arg: &Value) -> R<C> {
+    /// The function as a value that is not built. Such a value can leave a prime (`f'[0]`) or be named under
+    /// one (`\E g \in {f} : g[0]'`), so it is tied to the states the evaluator is in now, if it reads them.
+    pub fn tied(self: &Rc<Self>, ev: &Evaluator) -> Value {
+        // (not on a guess, which would make a constant definition that holds it no constant)
+        let level = if self.origin.is_none() { ev.count_delayed(self.node, &self.ctx, 0) } else { 0 };
+        if level == 0 {
+            return Value::LazyFcn(self.clone());
+        }
+        // (cells keep it until a state changes: a recursion that hands it down would be exponential)
+        if (level > 1 || ev.prime_depth.get() > 0) && ev.pair_mark() == 0 {
+            ev.pair_seq.set(ev.pair_seq.get() + 1);
+            ev.tied_in.set(Some((ev.states(), PAIR | ev.pair_seq.get())));
+        }
+        let nxt = ev.nxt.borrow().as_ref().filter(|_| level > 1).map(|s| s.copy());
+        let tie = Tie { cur: ev.cur.borrow().copy(), nxt, prime_depth: ev.prime_depth.get() };
+        Value::LazyFcn(self.with(Vec::new(), Some(tie)))
+    }
+    /// `eval` of the function under its EXCEPTs, with the evaluator in the states it is tied to.
+    #[inline]
+    fn enter<T>(self: &Rc<Self>, ev: &Evaluator, eval: impl FnOnce(&Rc<Self>) -> T) -> T {
+        let back = self.tie.as_ref().map(|tie| {
+            let (cur, nxt) = (ev.cur.borrow().clone(), ev.nxt.borrow().clone());
+            // (a state that has not changed stays in its buffer, which `pair_mark` and `trace` know it by)
+            let other_nxt = tie.nxt.as_ref().filter(|s| s.id() != ev.nxt_id());
+            ev.set_state(if tie.cur.id() == cur.id() { &cur } else { &tie.cur }, other_nxt.or(nxt.as_ref()));
+            (cur, nxt, ev.prime_depth.replace(tie.prime_depth))
+        });
+        let f = self.origin.as_ref().unwrap_or(self);
+        // A cell keeps a function that is not tied from state to state. Its domain is that of one state,
+        // and so is the memo, whose arguments were found in that domain.
+        if f.doms_in.get().is_some_and(|(cur, nxt)| cur != ev.cur_id() || nxt.is_some_and(|n| n != ev.nxt_id())) {
+            f.doms_in.set(None);
+            f.doms.take();
+            f.memo.take();
+        }
+        let r = eval(f);
+        if let Some((cur, nxt, depth)) = back {
+            ev.set_state(&cur, nxt.as_ref());
+            ev.prime_depth.set(depth);
+        }
+        r
+    }
+    /// The context of the body at `arg` (inside `enter`).
+    fn bind(self: &Rc<Self>, ev: &Evaluator, arg: &Value) -> R<C> {
         let p = fn_parts(self.node);
         let bounds = p.bounds;
         let sc = self.self_ctx();
         let mut c = sc.clone();
         let not_in = || -> R<C> { eval_err(format!("Attempted to apply function to argument {}, which is not in the domain of the function.", fmt(arg))) };
-        // (a cell keeps the function from state to state, and under a prime; such a domain is that of one state)
-        if self.doms_in.get().is_some_and(|(cur, nxt)| cur != ev.cur_id() || nxt.is_some_and(|n| n != ev.nxt_id())) {
-            self.doms_in.set(None);
-            self.doms.take();
-        }
         let cached = self.doms.borrow().clone();
         let doms = match cached {
             Some(d) => d,
@@ -326,16 +380,19 @@ impl LazyFcn {
         }
         Ok(c)
     }
+    fn of(node: N, ctx: C) -> LazyFcn {
+        LazyFcn { node, ctx, memo: RefCell::default(), forced: RefCell::new(None), over: Vec::new(), tie: None, origin: None, doms: RefCell::new(None), doms_in: Cell::new(None), kl: false }
+    }
     pub fn new(node: N, ctx: C) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), doms_in: Cell::new(None), kl: false })
+        Rc::new(LazyFcn::of(node, ctx))
     }
     fn is_rec(&self) -> bool {
         matches!(&self.node.e, E::FnDef { is_rec, .. } if is_rec.get())
     }
-    /// The function is its constructor alone, outside any binding: no context, no EXCEPT on top. (Then
+    /// The function is its constructor alone, outside any binding: no context, no EXCEPT, no tie. (Then
     /// the node says all there is to say about it, and compiled code may apply it: `compile::FnPt`.)
     pub fn bare(&self) -> bool {
-        self.ctx.is_none() && self.over.is_empty()
+        self.ctx.is_none() && self.origin.is_none()
     }
     /// The domain sets, one per bound, evaluated by `eval` the first time (as `bind` does).
     pub fn doms_with(&self, eval: impl FnOnce() -> R<Vec<Rc<SetV>>>) -> R<Rc<Vec<Rc<SetV>>>> {
@@ -347,17 +404,22 @@ impl LazyFcn {
         Ok(d)
     }
     pub fn show(self: &Rc<Self>, ev: &Evaluator) -> String {
-        match self.force(ev) {
-            Ok(Value::LazyFcn(_)) => "<lazy function>".to_string(),
-            Ok(f) => crate::pprint::ppr(&fmt(&f)),
-            Err(e) if matches!(*e, Fail::Tla(_)) => "<lazy function>".to_string(),
-            Err(_) => "<lazy function>".to_string(),
+        // (building it may fail with the very error that shows it: `f[i \in 1..3] == f[i - 1]`)
+        let again = ev.showing.replace(true);
+        let built = if again { None } else { self.force(ev).ok() };
+        ev.showing.set(again);
+        match built {
+            None | Some(Value::LazyFcn(_)) => "<lazy function>".to_string(),
+            Some(f) => crate::pprint::ppr(&fmt(&f)),
         }
     }
     pub fn with_override(self: &Rc<Self>, key: Value, val: Value) -> Rc<LazyFcn> {
         let mut over = self.over.clone();
         over.push((key, val));
-        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), doms_in: self.doms_in.clone(), kl: self.kl })
+        self.with(over, self.tie.clone())
+    }
+    fn with(self: &Rc<Self>, over: Vec<(Value, Value)>, tie: Option<Tie>) -> Rc<LazyFcn> {
+        Rc::new(LazyFcn { over, tie, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), kl: self.kl, ..LazyFcn::of(self.node, self.ctx.clone()) })
     }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
@@ -366,6 +428,14 @@ impl LazyFcn {
                 return Ok(v.clone());
             }
         }
+        match self.enter(ev, |f| f.body_at(ev, arg, lazy)) {
+            // (a function that the body left unevaluated belongs to the same states)
+            Ok(Value::LazyFcn(g)) if self.tie.is_some() && g.origin.is_none() => Ok(Value::LazyFcn(g.with(Vec::new(), self.tie.clone()))),
+            r => r,
+        }
+    }
+    /// The value of the body at `arg` (inside `enter`).
+    fn body_at(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
         // The memo is what makes recursive function definitions (fib[n]) linear; a function that is not
         // recursive is evaluated at each application, as in TLC.
         let key = if self.is_rec() {
@@ -398,10 +468,9 @@ impl LazyFcn {
     }
     pub fn domain(self: &Rc<Self>, ev: &Evaluator) -> R<Rc<SetV>> {
         let p = fn_parts(self.node);
-        let sc = self.self_ctx();
         let mut sets: Vec<Rc<SetV>> = vec![];
         for b in p.bounds {
-            let s = ev.eval_set(b.set.as_ref().unwrap(), &sc)?;
+            let s = self.enter(ev, |f| ev.eval_set(b.set.as_ref().unwrap(), &f.ctx))?;
             // (only an application leaves the function as it is: for anything else TLC builds it,
             // which sorts a domain that is not sorted yet, or fails to)
             if s.as_made().is_some() {
@@ -423,7 +492,7 @@ impl LazyFcn {
         d.elems()?;
         Ok(())
     }
-    /// The enumerated function, or the lazy function itself when its domain cannot be enumerated.
+    /// The enumerated function, or the lazy function (`tied`) when its domain cannot be enumerated.
     pub fn force(self: &Rc<Self>, ev: &Evaluator) -> R<Value> {
         self.force_as(ev, true)
     }
@@ -444,7 +513,7 @@ impl LazyFcn {
         let (s0, p0) = (ev.st_touch.get(), ev.pr_touch.get());
         let d = self.domain(ev)?;
         if !d.enumerable() || d.long_pass() {
-            return Ok(Value::LazyFcn(self.clone())); // stays lazy: only application and EXCEPT are possible
+            return Ok(self.tied(ev)); // stays lazy: only application and EXCEPT are possible
         }
         d.counted()?;
         let dom = d.elems()?;
@@ -745,6 +814,11 @@ fn sany_memo(memo: &mut SanyMemo, at: usize, key: &[i8], f: impl FnOnce(&mut San
     memo.insert(key, v);
     v
 }
+/// The bindings `Evaluator::delayed_level` has looked at, and the level it takes for what it does not follow.
+struct Seen {
+    at: Vec<usize>,
+    guess: i8,
+}
 enum Looked {
     Val(Value),
     LetLazy(Rc<Ctx>, Rc<Ctx>),
@@ -827,6 +901,10 @@ pub struct Evaluator {
     /// `with_pair`): (id of `cur`, address of `nxt`, a number unique to this evaluation; 0 when none).
     pair: Cell<(u64, usize, u64)>,
     pair_seq: Cell<u64>,
+    /// the last states (`states`) in which `LazyFcn::tied` counted a primed read, and their `pair_mark`
+    tied_in: Cell<Option<((u64, u64, u32), u64)>>,
+    /// a lazy function is being built for the text of an error (`LazyFcn::show`)
+    showing: Cell<bool>,
     /// a number for each run of a compiled plan, in which its state does not change (`compile::FnMemo`);
     /// `plan_seq` the last one given. (Only in plans that have one: `Plans::fn_memo`.)
     pub plan_run: Cell<u64>,
@@ -911,6 +989,8 @@ impl Evaluator {
             st_touch: Cell::new(0),
             pair: Cell::new((0, 0, 0)),
             pair_seq: Cell::new(0),
+            tied_in: Cell::new(None),
+            showing: Cell::new(false),
             plan_run: Cell::new(0),
             plan_seq: Cell::new(0),
             lazy_made: Cell::new(0),
@@ -1064,6 +1144,9 @@ impl Evaluator {
     fn nxt_id(&self) -> u64 {
         self.nxt.borrow().as_ref().map_or(0, |s| s.id())
     }
+    fn states(&self) -> (u64, u64, u32) {
+        (self.cur_id(), self.nxt_id(), self.prime_depth.get())
+    }
 
     // ---------- context helpers ----------
     fn lookup(&self, ctx: &C, name: Name) -> R<Looked> {
@@ -1085,11 +1168,28 @@ impl Evaluator {
         }
         eval_err(format!("Internal error: unbound local identifier {}", name))
     }
+    /// Counts now the reads that `n`, the predicate of a lazy filter or a lazy function, will make later,
+    /// and gives its level. A cell or definition holding that value must not be taken for a constant (or for
+    /// a value of this state alone, when `n` has primes) and reused in another state. `guess`: see `Seen`.
+    fn count_delayed(&self, n: N, ctx: &C, guess: i8) -> i8 {
+        let mut lvl = crate::modules::level_of(n);
+        if lvl < 2 && ctx.is_some() {
+            lvl = lvl.max(self.delayed_level(n, ctx, &mut Seen { at: Vec::new(), guess }));
+        }
+        let primed = self.prime_depth.get() > 0;
+        if lvl > 0 && !primed {
+            self.st_touch.set(self.st_touch.get() + 1);
+        }
+        if lvl > 1 || (lvl > 0 && primed) {
+            self.pr_touch.set(self.pr_touch.get() + 1);
+        }
+        lvl
+    }
     /// The level of what the names in `n` stand for in `ctx` where that is delayed: 0, 1 (it reads the
     /// state) or 2 (the next state). `level_of` takes a local name for a constant, but an operator
     /// argument, a LET definition and the substitution of an instance are expressions, evaluated when the
-    /// name is used and in the state the evaluator is in then. `seen`: the bindings already looked at.
-    fn delayed_level(&self, n: N, ctx: &C, seen: &mut Vec<usize>) -> i8 {
+    /// name is used and in the state the evaluator is in then.
+    fn delayed_level(&self, n: N, ctx: &C, seen: &mut Seen) -> i8 {
         let mut l = 0;
         if let E::App { name, r, .. } = &n.e {
             match r.get() {
@@ -1116,7 +1216,7 @@ impl Evaluator {
         });
         l
     }
-    fn binding_level(&self, name: Name, ctx: &C, seen: &mut Vec<usize>) -> i8 {
+    fn binding_level(&self, name: Name, ctx: &C, seen: &mut Seen) -> i8 {
         let mut head: Option<&Rc<Ctx>> = None;
         let mut c = ctx.as_ref();
         while let Some(x) = c {
@@ -1128,32 +1228,32 @@ impl Evaluator {
                     Bind::Val(v) => self.value_level(v, seen),
                     Bind::LetLazy { body, .. } => self.node_level(body, &head.cloned(), Rc::as_ptr(x) as usize, seen),
                     Bind::LetOp(d) => self.node_level(&d.body, &head.cloned(), Rc::as_ptr(x) as usize, seen),
-                    Bind::LetInst(_) => 2,
+                    Bind::LetInst(d) => seen.guess.max(crate::modules::def_level(d)),
                 };
             }
             c = x.next.as_ref();
         }
         0 // bound inside the expression itself
     }
-    fn value_level(&self, v: &Value, seen: &mut Vec<usize>) -> i8 {
+    fn value_level(&self, v: &Value, seen: &mut Seen) -> i8 {
         match v {
             Value::Thunk(lz) => self.node_level(lz.e, &lz.ctx, Rc::as_ptr(lz) as usize, seen),
             Value::Closure(c) => self.node_level(c.body, &c.ctx, Rc::as_ptr(c) as usize, seen),
             Value::LazyFcn(f) => self.node_level(f.node, &f.ctx, Rc::as_ptr(f) as usize, seen),
-            Value::DefRef(d) if d.base.is_some() => 2,
+            Value::DefRef(d) if d.base.is_some() => seen.guess.max(crate::modules::def_level(d.def)),
             Value::DefRef(d) => crate::modules::def_level(d.def),
             _ => 0,
         }
     }
     /// The level of the delayed expression `n` in `ctx`, held by the binding or value at address `at`.
-    fn node_level(&self, n: N, ctx: &C, at: usize, seen: &mut Vec<usize>) -> i8 {
-        if seen.contains(&at) {
+    fn node_level(&self, n: N, ctx: &C, at: usize, seen: &mut Seen) -> i8 {
+        if seen.at.contains(&at) {
             return 0; // counted where it was first met (a recursive LET operator meets itself)
         }
-        if seen.len() >= 256 {
-            return 2;
+        if seen.at.len() >= 256 {
+            return seen.guess;
         }
-        seen.push(at);
+        seen.at.push(at);
         let l = crate::modules::level_of(n);
         if l < 2 {
             l.max(self.delayed_level(n, ctx, seen))
@@ -1345,9 +1445,13 @@ impl Evaluator {
         r
     }
     /// The mark of a cell computed from the frozen pair, when the evaluator is looking at exactly that
-    /// pair now (not inside a prime, an ENABLED or a lazy set evaluated in other states); else 0.
+    /// pair now (not inside a prime, an ENABLED or a lazy set evaluated in other states), or from the states
+    /// of `tied_in`; else 0.
     #[inline]
     fn pair_mark(&self) -> u64 {
+        if let Some((_, mark)) = self.tied_in.get().filter(|(at, _)| *at == self.states()) {
+            return mark;
+        }
         let (cur, nxt, seq) = self.pair.get();
         if seq == 0 || self.prime_depth.get() != 0 || self.init_mode.get() || self.cur_id() != cur {
             return 0;
@@ -2439,28 +2543,9 @@ impl Evaluator {
             E::SetFilter { bound, pred } => {
                 let s = self.eval_set(bound.set.as_ref().unwrap(), ctx)?;
                 if !s.reducible() {
-                    // The predicate is not evaluated now, so the reads it will make are not counted yet. Count
-                    // them here: a cell or definition holding this set must not be taken for a constant (or for
-                    // a value of this state alone, when the predicate has primes) and reused in another state.
-                    let mut lvl = crate::modules::level_of(pred);
-                    if lvl < 2 && ctx.is_some() {
-                        lvl = lvl.max(self.delayed_level(pred, ctx, &mut Vec::new()));
-                    }
-                    if lvl > 0 {
+                    if self.count_delayed(pred, ctx, 2) > 0 {
                         self.lazy_made.set(self.lazy_made.get() + 1);
                         self.filter_made.set(true);
-                    }
-                    if self.prime_depth.get() > 0 {
-                        if lvl > 0 {
-                            self.pr_touch.set(self.pr_touch.get() + 1);
-                        }
-                    } else {
-                        if lvl > 0 {
-                            self.st_touch.set(self.st_touch.get() + 1);
-                        }
-                        if lvl > 1 {
-                            self.pr_touch.set(self.pr_touch.get() + 1);
-                        }
                     }
                     // the predicate may depend on the state: capture it for later (lazy) evaluation
                     return Ok(Value::Set(Rc::new(SetV::new(SetK::Filter(Box::new(FilterSet {
@@ -3000,7 +3085,7 @@ impl Evaluator {
                 sets.push(s.clone());
             }
         }
-        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), doms_in: Cell::new(None), kl: true })))
+        Ok(Rc::new(LazyFcn { doms: RefCell::new(Some(Rc::new(sets))), kl: true, ..LazyFcn::of(n, ctx.clone()) }).tied(self))
     }
     /// `x = y` under `kl`: TLC asks `x.equals(y)`, so a `kl` function on the left is built by itself,
     /// and so is one on the right of it; on the right of anything else it is built by that value
@@ -3043,10 +3128,11 @@ impl Evaluator {
             E::FnDef { bounds, body, is_rec, .. } => (bounds, &**body, is_rec.get()),
             _ => unreachable!(),
         };
-        let lazy = || Value::LazyFcn(LazyFcn::new(n, ctx.clone()));
         if is_rec {
-            return Ok(lazy());
+            // (built or tied where it is named)
+            return Ok(Value::LazyFcn(LazyFcn::new(n, ctx.clone())));
         }
+        let lazy = || LazyFcn::new(n, ctx.clone()).tied(self);
         if self.kl.get() == 2 {
             return self.fn_def_kl(n, bounds, ctx);
         }
@@ -3356,7 +3442,11 @@ impl Evaluator {
         self.init_mode.set(false);
         self.n_assigned.set(-1_000_000_000); // no all-assigned shortcut inside ENABLED
         self.in_enabled.set(self.in_enabled.get() + 1);
+        // (under a prime too the action has a next state of its own to assign; its reads are primed ones)
+        let primes = self.prime_depth.replace(0);
         let r = run(ctx, &mut || Err(Box::new(Fail::Found)));
+        self.prime_depth.set(primes);
+        self.pr_touch.set(self.pr_touch.get() + primes as u64);
         *self.nxt.borrow_mut() = sn;
         self.init_mode.set(im);
         self.n_assigned.set(na);
@@ -3774,7 +3864,7 @@ impl Evaluator {
                         }
                         Value::Tuple(TupleV::rc(t))
                     };
-                    let c = lf.bind(self, &arg)?;
+                    let c = lf.enter(self, |f| f.bind(self, &arg))?;
                     return self.enumerate(lf.body(), &c, k);
                 }
             }

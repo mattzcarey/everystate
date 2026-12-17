@@ -614,6 +614,28 @@ Prop == ${p}`) })),
     'filter-in-domain': "Step == x' = [k \\in {{t \\in SUBSET {1, 2} : y' \\in t}} |-> 1]",
   }).map(([n, step]) => ({ name: 'unevaluated-' + n, cfg: INV,
     tla: m('Unevaluated', 'Naturals, Bags', `VARIABLES x, y\n${step}\nInit == x = <<1, 1>> /\\ y = 0\nNext == y < 3 /\\ y' = y + 1 /\\ Step\nInv == TRUE`) })),
+  // a function that is not built belongs to the states it became a value in, on either side of a prime
+  // (`LazyFcn::tied`), and one that a cell keeps has the domain of the state it is applied in
+  ...Object.entries({
+    'primed-violated': ["f == [i \\in Nat |-> x]", '0', "f'[0] = f[0]"],
+    'primed-except': ["f == [[i \\in Nat |-> x] EXCEPT ![1] = @ + 1]", '0', "f'[0] = x' /\\ f'[1] = x' + 1"],
+    'primed-domain': ["f == [i \\in Nat \\ {x} |-> 0]", '0', "x' \\notin DOMAIN f'"],
+    'primed-nested': ["f[n \\in Nat] == [i \\in 0..1 |-> IF n = 0 THEN x ELSE f[n - 1][i]]", '0', "f'[2][0] = x'"],
+    'bound-name': ["f == [i \\in Nat |-> x + 3 * x']", '0', "\\A g \\in {f} : g[0]' = x + 3 * x'"],
+    'bound-recursive': ["f[i \\in 1..2] == IF i = 1 THEN x ELSE f[i - 1]", "{g[2]' : g \\in {f}}", "y' = {x}"],
+    'kept-in-record': ["Op(r) == r.f[0] = x /\\ r.f[0]' = x'", '0', 'Op([f |-> [i \\in Nat |-> x]])'],
+    'enabled-in-body': ["f == [i \\in Nat |-> ENABLED (x = 1 /\\ x' = i)]", '0', "f'[0] = (x' = 1)"],
+    'handed-down': ['RECURSIVE Run(_, _)\nRun(r, n) == IF n = 0 THEN r ELSE Run([r EXCEPT !.c = r.c + 1], n - 1)',
+      "Run([f |-> [i \\in Nat |-> x'], c |-> 0], 40).f[0]", "y' = x'"],
+    'domain-grows': ["Same(f) == f[0] = 0 /\\ f' = f", '0', 'Same([i \\in 0..x |-> 0])'],
+    'domain-shrinks': ["f[i \\in 0..(2 - x)] == IF i = 0 THEN 0 ELSE f[i - 1]\nOp(g) == g[2] + g[2]'", 'Op(f)', "y' = 0"],
+    'domain-of-next-state': ["Op(f) == x' \\in 0..2 /\\ f[x'] = 2", '0', "ENABLED Op([i \\in 0..x' |-> i])"],
+    'outside-own-domain': ['f[i \\in 1..3] == f[i - 1]', 'f[2]', "y' = 0"],
+  }).map(([n, [defs, y, step]]) => ({ name: 'lazy-function-' + n, cfg: 'INIT Init\nNEXT Next\nPROPERTY Prop\n',
+    tla: m('LazyFunction', 'Naturals', `VARIABLES x, y\n${defs}\nInit == x = 0 /\\ y = 0\nNext == x' \\in 0..2 /\\ y' = ${y}\nProp == [][${step}]_x`) })),
+  // (TLC does not take a list of one item apart, so the function is made in a state)
+  { name: 'lazy-function-not-split', cfg: INV,
+    tla: m('LazyFunction', 'Naturals', "VARIABLE x\nInit == x = 0\nNext == /\\ \\E g \\in {[i \\in Nat |-> x]} : x < 3 /\\ x' = g[0] + 1\nInv == TRUE") },
   // the second of two mutually recursive operators was taken not to use a constant that the first does,
   // here one that stands for a variable, and Has for a constant
   { name: 'mutual-recursion-substituted', cfg: INV, also: ['Mutual.tla'], tla: m('MutualOuter', 'Naturals', `VARIABLES x, y
