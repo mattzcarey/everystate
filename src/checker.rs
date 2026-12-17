@@ -3,6 +3,7 @@ use crate::ast::{Node, Wrap, E, K, N};
 use crate::eval::*;
 use crate::intern::*;
 use crate::model::*;
+use crate::states::{Origin, Origins, States};
 use crate::value::*;
 use std::cmp::Ordering;
 use std::cell::{Cell, RefCell};
@@ -121,7 +122,7 @@ pub struct CheckOptions {
 }
 
 /// What `-coverage` counts during a search (`Checker::cover`). The states an action found are not
-/// here: they are counted at the end, from `Checker::act`.
+/// here: they are counted at the end, from `Checker::origins`.
 #[derive(Default)]
 pub(crate) struct Tally {
     /// per action: the successors it generated
@@ -826,6 +827,8 @@ pub struct Steps {
     start: Vec<usize>,
     to: Vec<u32>,
     act: Vec<u32>,
+    /// how many steps are no longer in `to` and `act` (`forget`); `start` counts them
+    gone: usize,
     /// the real successor state of each step, as a row of ids (only with VIEW/SYMMETRY + liveness)
     real: Option<IdStore>,
 }
@@ -838,7 +841,13 @@ impl Steps {
     #[inline]
     pub(crate) fn begin(&mut self, sid: usize) {
         assert_eq!(self.start.len(), sid, "the state graph is recorded in the order of the states");
-        self.start.push(self.to.len());
+        self.start.push(self.gone + self.to.len());
+    }
+    /// The steps pushed so far are not read again: only how many each state had is kept (`of`).
+    fn forget(&mut self) {
+        self.gone += self.to.len();
+        self.to.clear();
+        self.act.clear();
     }
     #[inline]
     pub(crate) fn push(&mut self, to: u32, act: u32) {
@@ -860,6 +869,7 @@ impl Steps {
         self.real.is_some()
     }
     pub(crate) fn clear(&mut self) {
+        self.gone = 0;
         self.start.clear();
         self.to.clear();
         self.act.clear();
@@ -867,22 +877,27 @@ impl Steps {
             *r = IdStore { nv: r.nv, ..Default::default() };
         }
     }
-    /// Where the steps of state `i` are in `to`, `act` and `real`.
+    /// The numbers of the steps of state `i`, among all steps.
     #[inline]
     pub fn of(&self, i: usize) -> std::ops::Range<usize> {
-        match self.start.get(i) {
-            Some(&a) => a..self.start.get(i + 1).copied().unwrap_or(self.to.len()),
-            None => 0..0,
-        }
+        let start = |i: usize| self.start.get(i).copied().unwrap_or(self.gone + self.to.len());
+        start(i)..start(i + 1)
+    }
+    /// Where the steps of state `i` are in `to` and `act`.
+    #[inline]
+    fn held(&self, i: usize) -> std::ops::Range<usize> {
+        let steps = self.of(i);
+        assert!(steps.start >= self.gone, "the steps of a state that were not kept");
+        steps.start - self.gone..steps.end - self.gone
     }
     /// The states the steps of state `i` lead to, and the actions they are steps of.
     #[inline]
     pub fn to(&self, i: usize) -> &[u32] {
-        &self.to[self.of(i)]
+        &self.to[self.held(i)]
     }
     #[inline]
     pub fn act(&self, i: usize) -> &[u32] {
-        &self.act[self.of(i)]
+        &self.act[self.held(i)]
     }
     /// The real successor state of step `j` (a position in `of`), when those are kept.
     pub(crate) fn real(&self, j: usize) -> Option<StateRef> {
@@ -937,12 +952,11 @@ pub struct Checker<'a> {
     pub model: &'a Model,
     pub ev: &'static Evaluator,
     pub opts: CheckOptions,
-    pub states: Vec<StateRef>,
-    pub parent: Vec<u32>,
+    pub states: States,
+    pub(crate) origins: Origins,
     /// The id of the first state of each level (level 1: the initial states). States are numbered level
     /// by level, so this gives every state's level (`level_of`) without a number per state.
     pub(crate) level_first: Vec<u32>,
-    pub act: Vec<i32>,
     /// the recorded graph (if record_graph)
     pub steps: Steps,
     pub inits: Vec<u32>,
@@ -966,17 +980,21 @@ pub struct Checker<'a> {
     /// Also the placeholder in `states` for a state that the parallel search holds in serialized form
     /// only (see `state_at`).
     pub(crate) empty: StateRef,
-    /// Index of the first state of the next level while the search may still go parallel; usize::MAX otherwise.
+    /// Index of the first state of the next level (or of the rest of a level the workers paused in, for a
+    /// periodic liveness check) while the search may still go parallel; usize::MAX otherwise.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) level_end: usize,
     pub(crate) last_progress: f64,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) t_start: f64,
-    /// Periodic liveness checking: the temporal formulas with what earlier checks computed, and the
-    /// number of expanded states (`head`) at which the next check runs; usize::MAX = never, which is
+    /// The temporal formulas that will be checked, with their graph so far, and the number of
+    /// expanded states (`head`) at which the next periodic check runs; usize::MAX = never, which is
     /// all a model without temporal properties pays (one comparison per expanded state).
     pub(crate) live: Option<Box<crate::liveness::PreparedLiveness>>,
     pub(crate) live_next: usize,
+    /// Nothing reads the recorded graph but the checks of `live`, if any, which have it in a form of their
+    /// own: the steps of a state go there when the next state is expanded, and `steps` does not keep them.
+    pub(crate) steps_to_live: bool,
     /// Safety-shaped temporal properties, checked as each state is expanded (liveness.rs, `Onfly`); None
     /// when the model has none, which is all other models pay (one test per expanded state).
     pub(crate) onfly: Option<Box<crate::liveness::Onfly>>,
@@ -996,7 +1014,7 @@ pub struct Checker<'a> {
     /// formulas in by then (all those expanded, `liveness::expanded`), or usize::MAX after a periodic
     /// check, which has looked at all of them (`liveness::model_check` looks again otherwise).
     pub(crate) live_ended: Option<usize>,
-    /// what a periodic check found while the parallel search was merging a level
+    /// what the check of `onfly` found while the parallel search was merging a level
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) live_hit: Option<CheckResult>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1062,9 +1080,6 @@ pub struct Checker<'a> {
     /// memos were asked about the state last given to `constraints_known`.
     con_pay: std::cell::Cell<(u32, u32, u64, u64)>,
     con_asked: std::cell::Cell<bool>,
-    /// `lean`: the fingerprint of every state, by which `rebuild_trace` knows a state again. (The
-    /// fingerprint set then holds no ids: see `FpSet`.) Also with `-continue` and workers (`steps_again`).
-    pub(crate) fp_of: Vec<u64>,
     /// A model that uses `Trace`: every state the search has numbered, with its parent, where the
     /// evaluator can read them (`Evaluator::trace`). Such a model keeps its states and is searched by
     /// one worker, on values: `Trace` may be asked for in any state, and its value is the order of
@@ -1128,14 +1143,14 @@ impl<'a> Checker<'a> {
                 Ok(make_record(&js_names(&["inits", "actions", "invariants", "impliedinits", "impliedactions", "impliedtemporals", "temporals", "constraints", "actionconstraints", "variables"]), sets))
             }));
         }
+        let empty = StateData::blank(0);
         Checker {
             model,
             ev,
             opts,
-            states: vec![],
-            parent: vec![],
+            states: States::new(empty.clone()),
+            origins: Origins::default(),
             level_first: vec![],
-            act: vec![],
             steps: Steps::default(),
             inits: vec![],
             fps: FpSet::new(),
@@ -1162,7 +1177,7 @@ impl<'a> Checker<'a> {
             }),
             outdeg: vec![],
             cur_level: 0,
-            empty: StateData::blank(0),
+            empty,
             plans: if crate::compile::enabled() { Some(crate::compile::compile(model, ext.is_none())) } else { None },
             act_now: Cell::new(0),
             vals_needed: Cell::new(false),
@@ -1182,7 +1197,6 @@ impl<'a> Checker<'a> {
             con_memo: Default::default(),
             con_pay: Default::default(),
             con_asked: Default::default(),
-            fp_of: vec![],
             tlog: {
                 let preds = preds_of(model);
                 (preds.iter().any(|p| crate::compile::reads_trace(p.e, &p.ctx)) || model.actions.iter().any(|a| crate::compile::reads_trace(a.e, &a.ctx))).then(Default::default)
@@ -1192,6 +1206,7 @@ impl<'a> Checker<'a> {
             t_start: 0.0,
             live: None,
             live_next: usize::MAX,
+            steps_to_live: false,
             onfly: None,
             onfly_lost: None,
             live_levels: false,
@@ -1415,13 +1430,6 @@ impl<'a> Checker<'a> {
             out
         })
     }
-    /// Temporal properties are checked during the search: a periodic liveness check is due at some
-    /// state, or safety-shaped properties are checked as each state is expanded. The parallel search
-    /// then merges a level one state at a time, in state order, with the checks between them.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) fn checks_during_search(&self) -> bool {
-        self.live_next != usize::MAX || self.onfly.is_some()
-    }
     /// See `Plans::verdicts` and `Plans::adopt`.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn verdicts(&self) -> Vec<crate::compile::Verdict> {
@@ -1641,20 +1649,19 @@ impl<'a> Checker<'a> {
     /// The result for a predicate of a temporal formula that cannot be evaluated: TLC evaluates it when
     /// it has expanded state `s` (Worker.doNextCheckLiveness) or found the initial state `s` (`init`),
     /// and stops there, with the states it has by then. Without `s` it is not known where.
-    /// `again`: the states were not kept (`bits`). The states found again so far, and how many states
+    /// `again`: the states were not kept (`bits`); those found again so far. `reached`: how many states
     /// the steps of the states up to `s` lead to. `stack`: the nested expressions of the evaluation
     /// that failed, which TLC prints first where it has expanded a state (and only there says where).
-    pub(crate) fn live_failed(&self, e: &Fail, init: bool, s: Option<usize>, mut again: Option<(&mut std::collections::HashMap<u32, StateRef>, usize)>, stack: Option<String>) -> CheckResult {
+    pub(crate) fn live_failed(&self, e: &Fail, init: bool, s: Option<usize>, mut again: Option<&mut std::collections::HashMap<u32, StateRef>>, reached: usize, stack: Option<String>) -> CheckResult {
         let Some(s) = s else {
             let mut r = self.error(self.describe_err(e, true), None);
             r.exit = Some(Self::first_exit(e));
             return r;
         };
-        let reached = again.as_ref().map(|a| a.1);
-        let lost = reached.is_some();
+        let lost = again.is_some();
         let mut state = |i: usize| -> R<StateRef> {
             match &mut again {
-                Some((memo, _)) => self.state_again(i, memo),
+                Some(memo) => self.state_again(i, memo),
                 None => Ok(self.state_at(i)),
             }
         };
@@ -1689,16 +1696,8 @@ impl<'a> Checker<'a> {
         r.exit = Some(Self::first_exit(e));
         // the states found when `s` had been expanded: those its steps and the steps before lead to
         let m = self.model;
-        let (mut generated, mut distinct) = (self.init_generated, self.init_distinct as usize);
-        if lost {
-            distinct = distinct.max(reached.unwrap_or(0));
-        } else {
-            for i in 0..=s {
-                let to = &self.steps.to(i);
-                generated += to.len() as u64;
-                distinct = to.iter().fold(distinct, |d, &t| d.max(t as usize + 1));
-            }
-        }
+        let distinct = reached.max(self.init_distinct as usize);
+        let mut generated = self.init_generated + self.steps.of(s).end as u64;
         let constrained = !m.constraints.is_empty() || !m.action_constraints.is_empty();
         if constrained || lost {
             // (a step out of the model is not recorded, and counts as a state generated; without the
@@ -1950,10 +1949,8 @@ impl<'a> Checker<'a> {
             generated[a as usize] += 1;
         }
         let mut found = vec![0u64; m.actions.len()];
-        for &a in &self.act {
-            if a >= 0 {
-                found[a as usize] += 1;
-            }
+        for (_, a) in self.origins.iter().filter_map(|o| o.from) {
+            found[a] += 1;
         }
         for (n, more) in found.iter_mut().zip(&c.found_again) {
             *n += more;
@@ -2130,17 +2127,17 @@ impl<'a> Checker<'a> {
         }
         self.outdeg[d as usize] += 1;
     }
-    /// The state just appended is of level `lvl` (only the first state of a level is noted) and has
-    /// fingerprint `fp`.
+    /// The state just appended is of level `lvl` (only the first state of a level is noted), was found
+    /// `from` a state by an action (None: an initial state) and has fingerprint `fp`.
     #[inline]
-    pub(crate) fn note_state(&mut self, lvl: u32, fp: u64) {
+    pub(crate) fn note_state(&mut self, lvl: u32, from: Option<(usize, usize)>, fp: u64) {
         debug_assert!(lvl as usize <= self.level_first.len() + 1);
         if lvl as usize > self.level_first.len() {
             self.level_first.push(self.states.len() as u32 - 1);
         }
-        if self.lean || self.opts.continuation && self.opts.par.is_some() {
-            self.fp_of.push(fp);
-        }
+        // (`-continue` with workers: `steps_again` knows the new states by it, released or not)
+        let keep_fp = self.lean || self.opts.continuation && self.opts.par.is_some();
+        self.origins.push(Origin { from, fp: keep_fp.then_some(fp) });
     }
     /// The id the fingerprint set is given for the state about to be appended: none when nothing
     /// will ask the set for it.
@@ -2154,22 +2151,34 @@ impl<'a> Checker<'a> {
         // (a recorded graph names the state every step leads to)
         !self.lean || self.opts.record_graph
     }
+    /// State `sid` of the recorded graph is about to be expanded (`Steps::begin`).
+    pub(crate) fn begin_steps(&mut self, sid: usize) {
+        if self.steps_to_live {
+            if let Some(live) = &mut self.live {
+                live.add_steps(&self.steps, sid);
+            }
+            self.steps.forget();
+        }
+        self.steps.begin(sid);
+    }
     /// The level of state `i` (1: an initial state).
     pub fn level_of(&self, i: usize) -> u32 {
         self.level_first.partition_point(|&f| f as usize <= i) as u32
     }
 
+    /// The states on the search's way to state `id`, from it back to an initial state, with the
+    /// action that led to each.
+    fn way_back(&self, id: usize) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        let mut next = Some(id);
+        std::iter::from_fn(move || {
+            let i = next?;
+            let (parent, action) = self.origins.get(i).from.unzip();
+            next = parent;
+            Some((i, action))
+        })
+    }
     pub fn trace_to(&self, id: usize) -> Vec<TraceStep> {
-        let mut out = vec![];
-        let mut i = id as u32;
-        loop {
-            let a = self.act[i as usize];
-            out.push(TraceStep { state: self.state_at(i as usize), action: if a >= 0 { Some(a as usize) } else { None }, id: i as i64 });
-            i = self.parent[i as usize];
-            if i == NO_PARENT {
-                break;
-            }
-        }
+        let mut out: Vec<TraceStep> = self.way_back(id).map(|(i, action)| TraceStep { state: self.state_at(i), action, id: i as i64 }).collect();
         out.reverse();
         out
     }
@@ -2534,10 +2543,8 @@ impl<'a> Checker<'a> {
                     } else {
                         self.states.push(s.clone());
                     }
-                    self.parent.push(NO_PARENT);
                     self.log_state(NO_PARENT, &s);
-                    self.note_state(1, fp);
-                    self.act.push(-1);
+                    self.note_state(1, None, fp);
                     self.inits.push(nid as u32);
                     self.depth = self.depth.max(1);
                     self.init_distinct += 1;
@@ -3159,7 +3166,7 @@ impl<'a> Checker<'a> {
             if !Rc::ptr_eq(&trace[j].state, &self.empty) {
                 continue;
             }
-            let id = trace[j].id as u32;
+            let fp = self.origins.get(trace[j].id as usize).fp;
             // the search's own test of a state it is about to store
             let is = |from: Option<&StateRef>, t: &StateRef| -> R<bool> {
                 for c in &m.constraints {
@@ -3174,7 +3181,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                Ok(self.fingerprint(t)? == self.fp_of[id as usize])
+                Ok(Some(self.fingerprint(t)?) == fp)
             };
             let mut found: Option<StateRef> = None;
             if j == 0 {
@@ -3216,17 +3223,14 @@ impl<'a> Checker<'a> {
         // the search's way to it, back to the last state on it that is at hand (the states of a
         // counterexample share most of their ways, which are long in a deep graph)
         let mut tr = vec![];
-        let mut i = id as u32;
-        loop {
-            let a = self.act[i as usize];
-            let state = match memo.get(&i) {
+        for (i, action) in self.way_back(id) {
+            let state = match memo.get(&(i as u32)) {
                 Some(s) => s.clone(),
-                None => self.state_at(i as usize),
+                None => self.state_at(i),
             };
             let known = !Rc::ptr_eq(&state, &self.empty);
-            tr.push(TraceStep { state, action: if a >= 0 { Some(a as usize) } else { None }, id: i as i64 });
-            i = self.parent[i as usize];
-            if known || i == NO_PARENT {
+            tr.push(TraceStep { state, action, id: i as i64 });
+            if known {
                 break;
             }
         }
@@ -3258,9 +3262,10 @@ impl<'a> Checker<'a> {
     /// constraints allow, as `rebuild_trace` finds it.
     fn inits_again(&self, memo: &mut std::collections::HashMap<u32, StateRef>) -> R<()> {
         let mut want: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
-        for &i in &self.inits {
+        // (the initial states are the first states)
+        for (&i, origin) in self.inits.iter().zip(self.origins.iter()) {
             if !memo.contains_key(&i) && Rc::ptr_eq(&self.state_at(i as usize), &self.empty) {
-                want.insert(self.fp_of[i as usize], i);
+                want.insert(origin.fp.expect("a released state has its fingerprint"), i);
             }
         }
         if want.is_empty() {
@@ -3274,11 +3279,7 @@ impl<'a> Checker<'a> {
                     return Ok(());
                 }
             }
-            let id = match want.get(&self.fingerprint(&t)?) {
-                Some(&id) => id,
-                None => return Ok(()),
-            };
-            want.remove(&self.fp_of[id as usize]);
+            let Some(id) = want.remove(&self.fingerprint(&t)?) else { return Ok(()) };
             memo.insert(id, t);
             if want.is_empty() {
                 return Err(Box::new(Fail::Found));
@@ -3480,21 +3481,18 @@ impl<'a> Checker<'a> {
         while self.head < self.states.len() && !ev.stats.stop_requested.get() {
             let sid = self.head;
             if sid == self.live_next {
-                // a periodic liveness check is due before state `sid` is expanded (par.rs: the same
-                // test in the merge, so that the check sees the same graph with any number of workers)
+                // a periodic liveness check is due before state `sid` is expanded (the workers pause
+                // here too, so that the check sees the same graph with any number of them)
                 self.sync_stats();
-                // the check reads the expanded states, which the parallel search may hold as bytes only
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.bits.is_none() {
-                    crate::par::materialize_upto(self, sid);
-                }
+                crate::par::hand_over(self);
                 if let Some(r) = crate::liveness::periodic(self, events) {
                     return r;
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
             if sid == self.level_end {
-                // a level starts here: it is searched by the workers when that pays
+                // a level starts here (or goes on after that check): it is searched by the workers when that pays
                 self.level_end = self.states.len();
                 if crate::par::level(self, events) {
                     if let Some(r) = self.live_hit.take().or_else(|| self.report_marked(events)) {
@@ -3527,10 +3525,10 @@ impl<'a> Checker<'a> {
             } else if self.rows {
                 self.store.state(sid)
             } else {
-                self.states[sid].clone()
+                self.state_at(sid)
             };
             if record && self.bits.is_none() {
-                self.steps.begin(sid);
+                self.begin_steps(sid);
             }
             step_states.clear();
             let lvl = self.level_of(sid);
@@ -3683,9 +3681,7 @@ impl<'a> Checker<'a> {
                             self.fps.put(fp, self.set_id());
                             self.store.push_row(ids, &r);
                             self.states.push(self.empty.clone());
-                            self.parent.push(sid as u32);
-                            self.note_state(lvl + 1, fp);
-                            self.act.push(ai as i32);
+                            self.note_state(lvl + 1, Some((sid, ai)), fp);
                             if lvl + 1 > self.depth {
                                 self.depth = lvl + 1;
                                 ev.stats.diameter.set(self.depth as i64);
@@ -3798,10 +3794,8 @@ impl<'a> Checker<'a> {
                                     // of the search; the step cache interns a state it meets later)
                                     self.states.push(t.clone());
                                 }
-                                self.parent.push(sid as u32);
                                 self.log_state(sid as u32, &t);
-                                self.note_state(lvl + 1, fp);
-                                self.act.push(ai as i32);
+                                self.note_state(lvl + 1, Some((sid, ai)), fp);
                                 if lvl + 1 > self.depth {
                                     self.depth = lvl + 1;
                                     ev.stats.diameter.set(self.depth as i64);
@@ -3910,7 +3904,7 @@ impl<'a> Checker<'a> {
             let mut also = None;
             if self.onfly.is_some() {
                 self.sync_stats();
-                match crate::liveness::expanded(self, sid, &mut |ck, i| ck.state_at(i)) {
+                match crate::liveness::expanded(self, sid) {
                     Some(r) if !dead => return r,
                     Some(r) if r.status == "liveness" => also = Some(Box::new(r)),
                     _ => {}
@@ -3935,7 +3929,7 @@ impl<'a> Checker<'a> {
                 if idmode {
                     self.store.release(sid + 1);
                 } else {
-                    self.states[sid] = self.empty.clone();
+                    self.states.release(sid + 1);
                 }
             }
             if sid & 1023 == 0 {

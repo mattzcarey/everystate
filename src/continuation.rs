@@ -138,9 +138,9 @@ impl Checker<'_> {
         let (mut succs, mut acts) = (vec![], vec![]);
         self.set_level(lvl);
         self.successors_again(s, &mut succs, &mut acts)?;
-        // the next new state: those with this parent have consecutive numbers, in the order they were met
-        let inits = self.init_distinct as usize;
-        let mut next = inits + self.parent[inits..].partition_point(|&p| p < sid);
+        // the new states, in the order they were met
+        let new: Vec<_> = self.origins.found_from(sid as usize).collect();
+        let mut next = 0;
         let mut steps = vec![];
         for (t, a) in succs.into_iter().zip(acts) {
             self.set_level(lvl + 1);
@@ -152,9 +152,9 @@ impl Checker<'_> {
             self.set_level(lvl + 1);
             let met = if !inside {
                 Met::Outside
-            } else if self.parent.get(next) == Some(&sid) && self.fingerprint(&t)? == self.fp_of[next] {
+            } else if next < new.len() && Some(self.fingerprint(&t)?) == new[next].1.fp {
                 next += 1;
-                Met::New(next as u32 - 1)
+                Met::New(new[next - 1].0 as u32)
             } else {
                 Met::Seen
             };

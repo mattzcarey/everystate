@@ -27,6 +27,7 @@ mod parser;
 mod pcal;
 mod pprint;
 mod simulate;
+mod states;
 mod stdlib;
 mod stepcache;
 mod stepmemo;

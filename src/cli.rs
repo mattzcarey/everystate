@@ -1346,71 +1346,60 @@ fn unfingerprinted(rep: &Reporter, res: &CheckResult) {
 }
 
 fn write_dump(model: &Model, checker: &Checker, dump: &Dump, host: &HostRef) -> Result<(), String> {
+    let write = |ext: &str, content: crate::host::Content| {
+        let file = if dump.file.ends_with(ext) { dump.file.clone() } else { format!("{}{}", dump.file, ext) };
+        host.make_parent(&file);
+        host.stream_file(&file, content)
+    };
     // (one state at a time: with a state store they are not in memory)
     let n = checker.states.len();
     if let Some(v) = dump.project {
-        let file = if dump.file.ends_with(".json") { dump.file.clone() } else { format!("{}.json", dump.file) };
-        host.make_parent(&file);
-        return host.write_file(&file, projected_graph(model, checker, v).as_bytes());
+        let graph = projected_graph(model, checker, v);
+        return write(".json", &|out| out.write_all(graph.as_bytes()));
     }
     if !dump.dot {
-        let mut out = String::new();
-        for i in 0..n {
-            out += &format!("State {}:\n{}\n", i + 1, state_text(model, &checker.state_at(i)));
-        }
-        let file = if dump.file.ends_with(".dump") { dump.file.clone() } else { format!("{}.dump", dump.file) };
-        host.make_parent(&file);
-        return host.write_file(&file, out.as_bytes());
+        return write(".dump", &|out| (0..n).try_for_each(|i| writeln!(out, "State {}:\n{}", i + 1, state_text(model, &checker.state_at(i)))));
     }
-    let labels = dump.opts.contains("actionlabels");
-    let esc = |s: &str| -> String { s.replace('\\', "\\\\").replace('"', "\\\"").trim().replace('\n', "\\n") };
-    let mut ids: Vec<String> = Vec::with_capacity(n);
+    let mut ids = Vec::with_capacity(n);
     for i in 0..n {
-        ids.push((crate::tshash::fingerprint(checker, &checker.state_at(i)).map_err(|_| "cannot fingerprint a state".to_string())?).to_string());
+        ids.push(crate::tshash::fingerprint(checker, &checker.state_at(i)).map_err(|_| "cannot fingerprint a state".to_string())?);
     }
-    let mut lines: Vec<String> = vec!["strict digraph DiskGraph {".into(), "nodesep=0.35;".into(), "subgraph cluster_graph {".into(), "color=\"white\";".into()];
-    // ranks: level -> state ids in insertion order
-    let mut ranks: Vec<(u32, Vec<usize>)> = vec![];
-    let rank = |i: usize, ranks: &mut Vec<(u32, Vec<usize>)>| {
-        let l = checker.level_of(i);
-        match ranks.iter_mut().find(|r| r.0 == l) {
-            Some(r) => {
-                if !r.1.contains(&i) {
-                    r.1.push(i);
-                }
-            }
-            None => ranks.push((l, vec![i])),
-        }
-    };
-    let mut written = vec![false; n];
+    write(".dot", &|out| write_dot(model, checker, &ids, dump.opts.contains("actionlabels"), out))
+}
+
+/// `-dump dot`. `ids`: the node of each state; `labels`: an edge is labelled with its action.
+fn write_dot(model: &Model, checker: &Checker, ids: &[i64], labels: bool, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+    let esc = |s: &str| -> String { s.replace('\\', "\\\\").replace('"', "\\\"").trim().replace('\n', "\\n") };
+    let state = |i: usize| esc(&state_text(model, &checker.state_at(i)));
+    writeln!(out, "strict digraph DiskGraph {{\nnodesep=0.35;\nsubgraph cluster_graph {{\ncolor=\"white\";")?;
+    let mut written = vec![false; ids.len()];
     for &i in &checker.inits {
         let i = i as usize;
-        lines.push(format!("{} [label=\"{}\",style = filled]", ids[i], esc(&state_text(model, &checker.state_at(i)))));
+        writeln!(out, "{} [label=\"{}\",style = filled]", ids[i], state(i))?;
         written[i] = true;
-        rank(i, &mut ranks);
     }
-    for s in 0..n {
+    for s in 0..ids.len() {
         let (su, sa) = (checker.steps.to(s), checker.steps.act(s));
         for j in 0..su.len() {
             let t = su[j] as usize;
             let a = &model.actions[sa[j] as usize];
-            lines.push(format!("{} -> {} [label=\"{}\",color=\"black\",fontcolor=\"black\"];", ids[s], ids[t], if labels { esc(&format!("{}{}", a.name, edge_args(a))) } else { String::new() }));
-            rank(s, &mut ranks);
+            writeln!(out, "{} -> {} [label=\"{}\",color=\"black\",fontcolor=\"black\"];", ids[s], ids[t], if labels { esc(&format!("{}{}", a.name, edge_args(a))) } else { String::new() })?;
             if !written[t] {
                 written[t] = true;
-                lines.push(format!("{} [label=\"{}\"];", ids[t], esc(&state_text(model, &checker.state_at(t)))));
+                writeln!(out, "{} [label=\"{}\"];", ids[t], state(t))?;
             }
         }
     }
-    ranks.sort_by_key(|r| r.0);
-    for (_, set) in &ranks {
-        lines.push(format!("{{rank = same; {}}}", set.iter().map(|i| format!("{};", ids[*i])).collect::<String>()));
+    // a rank per level, of the initial states and the states with a step (states are numbered level by level)
+    let mut ranked = (0..ids.len()).map(|i| (checker.level_of(i), i)).filter(|&(level, i)| level == 1 || !checker.steps.to(i).is_empty()).peekable();
+    while let Some(&(level, _)) = ranked.peek() {
+        write!(out, "{{rank = same; ")?;
+        while let Some((_, i)) = ranked.next_if(|r| r.0 == level) {
+            write!(out, "{};", ids[i])?;
+        }
+        writeln!(out, "}}")?;
     }
-    lines.push("}".into());
-    lines.push("}".into());
-    let file = if dump.file.ends_with(".dot") { dump.file.clone() } else { format!("{}.dot", dump.file) };
-    host.make_parent(&file);
-    host.write_file(&file, (lines.join("\n") + "\n").as_bytes())
+    writeln!(out, "}}\n}}")
 }
 
 /// The variable `name` of `-dump projected:VAR` (and of the `graph` option of the JavaScript API), or why

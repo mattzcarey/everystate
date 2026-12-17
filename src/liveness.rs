@@ -301,10 +301,38 @@ impl Tri {
     }
 }
 impl LiveGraph {
-    /// A graph whose edges are steps of `actions` actions: the largest number `e_act` holds is the
-    /// stuttering step.
-    fn new(actions: usize) -> LiveGraph {
-        LiveGraph { e_act: Narrow::new(actions as u32 + 1), ..LiveGraph::default() }
+    /// A graph without states, for the values of `atoms` atoms, whose edges are steps of `actions`
+    /// actions: the largest number `e_act` holds is the stuttering step.
+    fn new(actions: usize, atoms: usize) -> LiveGraph {
+        let tables = vec![Tri::default(); atoms];
+        LiveGraph { s: 0, e_start: vec![0], e_to: vec![], e_act: Narrow::new(actions as u32 + 1), state_cache: tables.clone(), edge_cache: tables }
+    }
+    /// Adds the states before `limit` that it does not have yet: their recorded steps and a stuttering
+    /// step each. With `limit` below the number of states it is the partial graph of a periodic check:
+    /// the states the search has expanded. An edge to a state outside is kept in the arrays, so that
+    /// edge numbers stay the same from one check to the next and the graph is only ever extended, and
+    /// is skipped when the graph is walked (`check_group`), as TLC skips a node that is not "done"
+    /// (LiveWorker.checkSccs).
+    fn extend(&mut self, steps: &Steps, limit: usize) {
+        let most = (self.s..limit).map(|i| steps.of(i).len() + 1).sum();
+        self.e_start.reserve(limit.saturating_sub(self.s));
+        self.e_to.reserve(most);
+        self.e_act.reserve(most);
+        // (with the real successor states kept, every recorded step is an edge, in the order of the
+        // steps: `eval_le` finds the state of an edge by its place)
+        let real = steps.keeps_real();
+        for i in self.s..limit {
+            let first = self.e_to.len();
+            let stutter = (i as u32, self.e_act.max());
+            for (t, a) in steps.to(i).iter().copied().zip(steps.act(i).iter().copied()).chain([stutter]) {
+                if real || !self.e_to[first..].contains(&t) {
+                    self.e_to.push(t);
+                    self.e_act.push(a);
+                }
+            }
+            self.e_start.push(self.e_to.len() as u32);
+            self.s = i + 1;
+        }
     }
     /// The action of edge `e`, none for the stuttering step.
     fn act(&self, e: usize) -> Option<usize> {
@@ -687,56 +715,6 @@ impl<'a, 'b> Liveness<'a, 'b> {
     }
 
     // ---- graph ----
-    /// The graph of the states `0..limit`: their recorded successors and a stuttering step each. With
-    /// `limit` below the number of states it is the partial graph of a periodic check: the states the
-    /// search has expanded. An edge to a state outside is kept in the arrays, so that edge numbers stay
-    /// the same from one check to the next and the graph is only ever extended (`graph_from` on), and
-    /// is skipped when the graph is walked (`check_group`), as TLC skips a node that is not "done"
-    /// (LiveWorker.checkSccs).
-    fn build_graph(&mut self, limit: usize) {
-        let c = self.checker;
-        let s_count = limit;
-        let from = self.lg.s.min(s_count);
-        self.lg.s = s_count;
-        let mut e_count = s_count - from;
-        for i in from..s_count {
-            e_count += c.steps.of(i).len();
-        }
-        // (with the real successor states kept, every recorded step is an edge, in the order of the
-        // steps: `eval_le` finds the state of an edge by its place)
-        let real = c.steps.keeps_real();
-        if self.lg.e_to.is_empty() {
-            self.lg.e_act = Narrow::new(self.model.actions.len() as u32 + 1);
-        }
-        self.lg.e_start.truncate(from);
-        self.lg.e_start.reserve(s_count + 1 - from);
-        self.lg.e_to.reserve(e_count);
-        self.lg.e_act.reserve(e_count);
-        for i in from..s_count {
-            self.lg.e_start.push(self.lg.e_to.len() as u32);
-            let (su, sa) = (c.steps.to(i), c.steps.act(i));
-            let mut seen: Vec<u32> = Vec::with_capacity(su.len());
-            for j in 0..su.len() {
-                if !real && seen.contains(&su[j]) {
-                    continue;
-                }
-                seen.push(su[j]);
-                self.lg.e_to.push(su[j]);
-                self.lg.e_act.push(sa[j]);
-            }
-            if !seen.contains(&(i as u32)) || real {
-                // stuttering self-loop
-                self.lg.e_to.push(i as u32);
-                self.lg.e_act.push(self.lg.e_act.max());
-            }
-        }
-        self.lg.e_start.push(self.lg.e_to.len() as u32);
-        // what earlier checks evaluated stays valid: a state or an edge keeps its number
-        self.lg.state_cache.resize(self.atoms.len(), Tri::default());
-        self.lg.edge_cache.resize(self.atoms.len(), Tri::default());
-        self.lg.fit();
-    }
-
     #[inline]
     fn eval_atom(&self, id: usize, s: &StateRef, t: Option<&StateRef>) -> R<bool> {
         let r = eval_atom(self.checker, &self.atoms[id], s, t);
@@ -804,8 +782,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
     /// its steps are evaluated one after the other in the same state, and what the evaluator has
     /// computed for a state it knows again by the state it is handed. Another state is built in the
     /// one kept, unless something still holds on to it (ours plus the evaluator's make two), or it is
-    /// not one built from a row: the checker holds the others (the parallel search loads the states a
-    /// periodic check reads past the rows), and they would change under it.
+    /// not one built from a row: the checker may hold the others, and they would change under it.
     fn state(&mut self, s: usize, next: bool) -> StateRef {
         let c = self.checker;
         match &mut self.recent[next as usize] {
@@ -990,8 +967,8 @@ impl<'a, 'b> Liveness<'a, 'b> {
             let holds = if t < self.lg.s {
                 self.eval_le(x, t, -1)?
             } else {
-                // (a state that is not expanded yet is not in the graph)
-                let st = self.shown(t)?;
+                // (a state that is not expanded yet is not in the graph, and has not been released)
+                let st = self.state(t, false);
                 eval_plain(self, x, &st)?
             };
             if !holds {
@@ -3426,8 +3403,8 @@ fn describe(e: &Fail) -> String {
 //   repeats only the graph work of the one before, not the evaluation of predicates (`Kept`). Measured
 //   in ARCHITECTURE.md, "Liveness checking".
 //
-// A check runs between two expansions, at exactly that count, in the one-thread search and in the merge
-// of the parallel search alike, so the verdict, the counts, the counterexample and the output are a
+// A check runs between two expansions, at exactly that count, in the one-thread search and in the
+// parallel search (which pauses there) alike, so the verdict, the counts, the counterexample and the output are a
 // function of the model alone: the same on every machine, every run and with any number of workers. A
 // model with fewer than 65536 states behaves as it did before (and as TLC does when it needs less than
 // 3 s). `EVERYSTATE_LNCHECK_FIRST` moves the first check (test hook).
@@ -3550,14 +3527,14 @@ impl OnflyGroup {
         (self.n_state.len() - 1) as u32
     }
     /// State `sid` has been expanded. Returns the pair that ends a counterexample, if there is one now.
-    fn step(&mut self, live: &Liveness, ck: &Checker, sid: usize, load: &mut dyn FnMut(&Checker, usize) -> StateRef) -> R<Option<u32>> {
+    fn step(&mut self, live: &Liveness, ck: &Checker, sid: usize) -> R<Option<u32>> {
         let n = ck.states.len();
         if self.pend.len() < n {
             self.pend.resize_with(n, Vec::new);
             self.seen.resize(n * self.words, 0);
         }
         let mut cand = std::mem::take(&mut self.pend[sid]);
-        if ck.parent[sid] == NO_PARENT {
+        if sid < ck.inits.len() {
             for i in 0..self.init.len() {
                 let p = self.init[i];
                 if self.mark(sid, p) {
@@ -3568,7 +3545,7 @@ impl OnflyGroup {
         if cand.is_empty() {
             return Ok(None);
         }
-        let s = load(ck, sid);
+        let s = ck.state_at(sid);
         let mut stack: Vec<(u32, u32)> = vec![];
         for (p, parent) in cand {
             ck.trace_here(sid, &s);
@@ -3595,7 +3572,7 @@ impl OnflyGroup {
                         self.pend[u].push((q, m));
                         continue;
                     }
-                    let us = if u == sid { s.clone() } else { load(ck, u) };
+                    let us = if u == sid { s.clone() } else { ck.state_at(u) };
                     ck.trace_here(u, &us);
                     if self.consistent(live, q, &us)? {
                         let m2 = self.add(u, m);
@@ -3615,7 +3592,7 @@ impl OnflyGroup {
     /// `step` under a VIEW: TLC's graph as `Liveness::view_product` describes it, built as TLC builds
     /// it (TableauLiveChecker.addNextState). A counterexample ends at a node that is expanded with a
     /// state of its own, not when the kept state is expanded, and has the empty particle as a future.
-    fn step_view(&mut self, live: &Liveness, ck: &Checker, sid: usize, load: &mut dyn FnMut(&Checker, usize) -> StateRef) -> R<Option<u32>> {
+    fn step_view(&mut self, live: &Liveness, ck: &Checker, sid: usize) -> R<Option<u32>> {
         let n = ck.states.len();
         if self.pend.len() < n {
             self.pend.resize_with(n, Vec::new);
@@ -3623,7 +3600,7 @@ impl OnflyGroup {
         if self.inits.is_none() {
             let mut inits = vec![];
             for &i in &ck.inits {
-                let st = load(ck, i as usize);
+                let st = ck.state_at(i as usize);
                 for k in 0..self.init.len() {
                     let p = self.init[k];
                     if self.consistent_at(live, p, &st, 1)? {
@@ -3655,7 +3632,7 @@ impl OnflyGroup {
         }
         // the steps of a state: the states they really lead to, and the states kept for those
         type Steps = Rc<(Vec<StateRef>, Vec<u32>)>;
-        let s = load(ck, sid);
+        let s = ck.state_at(sid);
         let steps = ck.steps.of(sid);
         let mut to: Vec<StateRef> = steps.clone().map(|j| ck.steps.real(j).unwrap()).collect();
         let mut class = ck.steps.to(sid).to_vec();
@@ -3800,8 +3777,8 @@ impl OnflyGroup {
 
 /// State `sid` has just been expanded (its successors are recorded, `ck.head` is past it). Returns the
 /// result that ends the run: a counterexample to a safety-shaped temporal property that this state
-/// completes, or an error in evaluating one. `load` gives an expanded state by its number.
-pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Checker, usize) -> StateRef) -> Option<CheckResult> {
+/// completes, or an error in evaluating one.
+pub(crate) fn expanded(ck: &mut Checker, sid: usize) -> Option<CheckResult> {
     let mut of = ck.onfly.take()?;
     let c: &Checker = ck;
     let mut live = Liveness::new(c.model, c);
@@ -3815,7 +3792,7 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Check
             g.skipped = sid; // TLC's exception left the later branches without this state
             continue;
         }
-        match if view { g.step_view(&live, c, sid, load) } else { g.step(&live, c, sid, load) } {
+        match if view { g.step_view(&live, c, sid) } else { g.step(&live, c, sid) } {
             Ok(None) => {}
             // (TLC prints one counterexample, also when it did not get to the end of it)
             Ok(Some(_)) if lost.is_some() => {}
@@ -3844,7 +3821,7 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Check
                 let mut steps: Vec<TraceStep> = vec![];
                 for (i, &s) in ids.iter().enumerate() {
                     let action = if i == 0 { None } else { c.steps.to(ids[i - 1]).iter().position(|t| *t as usize == s).map(|j| c.steps.act(ids[i - 1])[j] as usize) };
-                    let mut step = TraceStep { state: load(c, s), action, id: s as i64 };
+                    let mut step = TraceStep { state: c.state_at(s), action, id: s as i64 };
                     if let (true, Some(prev)) = (view, steps.last()) {
                         match live.view_shown(&prev.state, steps.len(), &step.state) {
                             Ok(Some((t, a))) => (step.state, step.action) = (t, Some(a)),
@@ -3884,7 +3861,7 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize, load: &mut dyn FnMut(&Check
     drop(live);
     let r = match found {
         Ok(r) => r,
-        Err(e) if evaluation_failed(&e) => Some(c.live_failed(&e, false, Some(sid), None, stack)),
+        Err(e) if evaluation_failed(&e) => Some(c.live_failed(&e, false, Some(sid), None, c.states.len(), stack)),
         Err(e) => Some(c.error(c.describe_err(&e, true), None)),
     };
     ck.onfly = Some(of);
@@ -3968,9 +3945,13 @@ pub fn model_check<'a>(model: &'a Model, opts: CheckOptions, events: &mut dyn Ev
     if need_live && (real || checker.live_levels) && checker.bits.is_none() {
         checker.steps.keep_real(model.vars.len());
     }
-    if let (LnCheck::Periodic { first }, true) = (lncheck, branches > 0) {
+    // (-dump and `Onfly` read the steps themselves, and so does `twin`)
+    checker.steps_to_live = !opts.record_graph && checker.onfly.is_none() && !checker.live_levels;
+    if branches > 0 && lncheck != LnCheck::Off {
         checker.live = prepared.take();
-        checker.live_next = first.max(1);
+        if let LnCheck::Periodic { first } = lncheck {
+            checker.live_next = first.max(1);
+        }
     }
     let mut result = checker.run(events);
     checker.live_next = usize::MAX;
@@ -3989,10 +3970,6 @@ pub fn model_check<'a>(model: &'a Model, opts: CheckOptions, events: &mut dyn Ev
             let upto = checker.live_ended.unwrap_or_else(|| bits.as_ref().map_or(checker.steps.begun().saturating_sub(1), |b| b.done()));
             // (an initial state that fails is reported as it is: TLC's order among them is not followed)
             if checker.head > 0 {
-                #[cfg(not(target_arch = "wasm32"))]
-                if bits.is_none() {
-                    crate::par::materialize_upto(&mut checker, upto);
-                }
                 if let Some(r) = p.error_before(model, &checker, upto, bits.as_deref_mut()) {
                     result = r;
                 }
@@ -4767,9 +4744,8 @@ pub(crate) struct LiveBits {
 }
 impl LiveBits {
     pub(crate) fn new(plan: LivePlan, real: bool) -> LiveBits {
-        let n = plan.atoms.len();
         // (`need` has an entry per action of the model)
-        let lg = LiveGraph { e_start: vec![0], state_cache: vec![Tri::default(); n], edge_cache: vec![Tri::default(); n], ..LiveGraph::new(plan.need.len()) };
+        let lg = LiveGraph::new(plan.need.len(), plan.atoms.len());
         LiveBits { plan, real, lg, row: vec![], to: vec![], act: vec![], aux: vec![], srow: vec![], step_rows: vec![], first: vec![], marked: vec![], seen: Filter::default(), failed: false }
     }
     /// The number of states expanded so far.
@@ -4777,7 +4753,7 @@ impl LiveBits {
         self.lg.s
     }
     /// State `sid` has been expanded: `row`, `to`, `act` and `aux` are its own (and are emptied). Its
-    /// edges are those `Liveness::build_graph` makes of recorded steps: without `real` one per state
+    /// edges are those `LiveGraph::extend` makes of recorded steps: without `real` one per state
     /// reached, then the stuttering step unless the state reaches itself.
     pub(crate) fn state_done(&mut self, sid: usize) {
         assert_eq!(sid, self.lg.s, "the states of the graph are expanded in the order of their numbers");
@@ -4905,7 +4881,7 @@ pub struct PreparedLiveness {
     /// `Liveness::props`
     props: Vec<L>,
     pub branches: usize,
-    /// what `check_upto` keeps from one check of a growing graph to the next
+    /// the graph of `check_upto`, which grows with the search; mostly the only copy (`add_steps`)
     kept: LiveGraph,
 }
 
@@ -4930,7 +4906,8 @@ impl PreparedLiveness {
             r.print_summary = false;
             return Err(r);
         }
-        Ok(Some(PreparedLiveness { atoms: live.atoms, atom_ids: live.atom_ids, groups: live.groups.take().unwrap_or_default(), props: live.props, branches, kept: LiveGraph::default() }))
+        let kept = LiveGraph::new(model.actions.len(), live.atoms.len());
+        Ok(Some(PreparedLiveness { atoms: live.atoms, atom_ids: live.atom_ids, groups: live.groups.take().unwrap_or_default(), props: live.props, branches, kept }))
     }
 
     /// Does a predicate or an action of the formulas read TLCGet("level") (`Liveness::lvl`)?
@@ -5101,10 +5078,14 @@ impl PreparedLiveness {
     /// Checks the graph recorded in `checker` (states, successors, initial states). Nothing is carried
     /// over from an earlier call: simulation calls this with a new graph every time.
     pub fn check<'a>(&mut self, model: &'a Model, checker: &Checker<'a>) -> R<Option<CheckResult>> {
-        self.kept = LiveGraph::default();
-        let r = self.check_graph(model, checker, checker.states.len(), None, false, Some(&mut || {}));
-        self.kept = LiveGraph::default();
-        r
+        self.kept = LiveGraph::new(model.actions.len(), self.atoms.len());
+        self.check_graph(model, checker, checker.states.len(), None, false, Some(&mut || {}))
+    }
+
+    /// Puts the steps of the first `limit` states into the graph of `check_upto` ahead of a check,
+    /// which then does not read them (`Checker::steps_to_live`).
+    pub(crate) fn add_steps(&mut self, steps: &Steps, limit: usize) {
+        self.kept.extend(steps, limit);
     }
 
     /// Checks the graph of the first `limit` states of `checker`, which must be the graph of the last
@@ -5145,14 +5126,14 @@ impl PreparedLiveness {
                 live.step_w = bits.plan.width();
                 live.lg = std::mem::take(&mut bits.lg);
                 live.known = !bits.failed;
-                // (the table of a predicate that an earlier check had to evaluate itself)
-                live.lg.fit();
             }
             None => {
                 live.lg = std::mem::take(&mut self.kept);
-                live.build_graph(limit);
+                live.lg.extend(&checker.steps, limit);
             }
         }
+        // (what earlier checks evaluated stays valid: a state or an edge keeps its number)
+        live.lg.fit();
         // (built once for both; a tableau that cannot be built is reported by the check of its group, as before)
         let mut tabs: Vec<Option<Tableau>> = if searched { self.groups.iter().map(|g| live.build_tableau(&g.tf).ok()).collect() } else { vec![] };
         let mut found = Ok(None);
@@ -5180,11 +5161,11 @@ impl PreparedLiveness {
             if let Err(e) = std::mem::replace(&mut found, Ok(None)) {
                 live.failed.borrow_mut().take();
                 let at = live.first_failure(&self.groups);
-                // (without the states: they are found again, and the states reached are those of the edges)
+                // (the states reached are those of the edges; without the states, they are found again)
                 let reached = |s: usize| live.lg.e_to[..live.lg.e_start[s + 1] as usize].iter().max().map_or(0, |&t| t as usize + 1);
                 found = Ok(Some(match at {
-                    Some((init, s, e, stack)) => checker.live_failed(&e, init, Some(s), live.again.as_mut().map(|memo| (memo, if init { 0 } else { reached(s) })), stack),
-                    None => checker.live_failed(&e, false, None, None, None),
+                    Some((init, s, e, stack)) => checker.live_failed(&e, init, Some(s), live.again.as_mut(), if init { 0 } else { reached(s) }, stack),
+                    None => checker.live_failed(&e, false, None, None, 0, None),
                 }));
             }
         }

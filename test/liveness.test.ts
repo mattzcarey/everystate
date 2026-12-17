@@ -239,8 +239,25 @@ test('Gossip with -lncheck off: the search evaluates no predicate (peak memory)'
   const { status, out, peak } = await peakOf('Gossip', gossip(3, 'Spec', 'Converge Spread'), ['-lncheck', 'off']);
   assert.equal(status, 0, out.slice(-2000));
   assert.match(out, /^616414 states generated, 204041 distinct states found, 0 states left on queue\.$/m);
-  assert.ok(peak > 30, `no reading of the peak memory (${peak} MB)`);
+  assert.ok(peak > 10, `no reading of the peak memory (${peak} MB)`);
   assert.ok(peak < 62, `peak resident memory ${peak.toFixed(0)} MB`);
+});
+
+// With the states kept the graph is held once, without repeated steps (Dense.tla): the run needs 40 MB,
+// and needed 100 MB when the search kept every step too. Exit statuses and counts are Java TLC's.
+const dense = (prop: string, k: number, d: number) => `CONSTANTS K = ${k}\nD = ${d}\nSPECIFICATION Spec\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n`;
+test('Dense: the steps are not kept beside the graph (peak memory)', { skip: !fs.existsSync('/proc/self/status') }, async () => {
+  const { status, out, peak } = await peakOf('Dense', dense('Ends', 100000, 30), [], { EVERYSTATE_STEP_CACHE: 'off' });
+  assert.equal(status, 0, out.slice(-2000));
+  assert.match(out, /^6000001 states generated, 100030 distinct states found, 0 states left on queue\.$/m);
+  assert.ok(peak > 0 && peak < 75, `peak resident memory ${peak.toFixed(0)} MB`);
+});
+test('Dense: repeated steps count as generated when a predicate cannot be evaluated', () => {
+  for (const [args, env] of [[[], {}], [[], OFTEN], [['-dump', 'states'], {}], [['-workers', '3'], { ...PAR, ...OFTEN }]] as [string[], Record<string, string>][]) {
+    const r = check('Dense', dense('Fails', 20, 3), args, env);
+    assert.equal(r.status, 255, r.stdout);
+    assert.match(r.stdout, /^43 states generated, 10 distinct states found, 3 states left on queue\.$/m);
+  }
 });
 
 // Temporal properties checked without the states (issue 101). Where the fairness conditions are of actions
@@ -453,9 +470,9 @@ for (const [spec, prop, first] of FAILS) {
   });
 }
 
-// Loaded.tla: with workers, a periodic check reads states the parallel search holds as values (not yet
-// rows); the check built the next state of a step in the one it had kept, which could be one of those,
-// and so changed a state of the search (a counterexample that does not exist). Java TLC: no error.
+// Loaded.tla: with workers, a periodic check reads states that are not expanded yet; it once built the
+// next state of a step in one that the search held, and so changed a state of the search (a
+// counterexample that does not exist). Java TLC: no error.
 test('Loaded: a periodic check during a parallel search does not change the states it reads', () => {
   const cfg = 'CONSTANT N = 6\nSPECIFICATION Spec\nPROPERTY Spread\n';
   for (const workers of ['1', '3']) {
@@ -463,6 +480,32 @@ test('Loaded: a periodic check during a parallel search does not change the stat
     assert.equal(r.status, 0, r.stdout);
     assert.match(r.stdout, /^2497 states generated, 576 distinct states found, 0 states left on queue\.$/m);
   }
+});
+
+// Broad.tla: the queue of the parallel search is not made values all at once, for a violation or for a
+// periodic check with or without the states. The runs need about 105 MB; they needed 255, 185
+// and 330 MB. Exit statuses and counts are Java TLC's.
+for (const [what, exit, counts, limit] of [
+  ['INVARIANT Going', 12, '27932 states generated, 27932 distinct states found, 26999', 180],
+  ['PROPERTY Stops', 0, '81931 states generated, 54931 distinct states found, 0', 150],
+  ['PROPERTY Starts', 0, '81931 states generated, 54931 distinct states found, 0', 220],
+] as [string, number, string, number][]) {
+  test(`Broad, ${what} with four workers: the queue is not held as values (peak memory)`, { skip: !fs.existsSync('/proc/self/status') }, async () => {
+    const { status, out, peak } = await peakOf('Broad', `CONSTANT K = 30\nSPECIFICATION Spec\n${what}\n`, ['-workers', '4'], { EVERYSTATE_PAR_MIN: '1', EVERYSTATE_LNCHECK_FIRST: '1000', EVERYSTATE_STEP_CACHE: 'off' });
+    assert.equal(status, exit, out.slice(-2000));
+    assert.ok(out.includes(`\n${counts} states left on queue.\n`), out.slice(-2000));
+    assert.ok(peak > 0 && peak < limit, `peak resident memory ${peak.toFixed(0)} MB`);
+  });
+}
+
+// The report of an error in a safety-shaped property reads states of the level that is being merged
+// (with workers it found them blank, and panicked). Java TLC: exit 255 and these counts.
+test('Broad: a safety-shaped property that cannot be evaluated, with workers as with one', () => {
+  const cfg = 'CONSTANT K = 3\nSPECIFICATION Lazy\nPROPERTY Fails\nCONSTRAINT NoLimit\n';
+  const [one, four] = [check('Broad', cfg), check('Broad', cfg, ['-workers', '4'], PAR)];
+  assert.deepEqual([one.status, four.status], [255, 255], four.stderr);
+  assert.match(one.stdout, /^16 states generated, 16 distinct states found, 11 states left on queue\.$/m);
+  assert.equal(scrub(four.stdout), scrub(one.stdout));
 });
 
 // Fairness of a next-state relation of 70,000 actions (Wide.tla, K = 17,500): the actions of WF and
@@ -506,16 +549,21 @@ for (const prop of ['Never', 'Cycles']) {
   });
 }
 
-// ManyInits.tla, 30,001 initial states: with workers a periodic check finds the released initial states
-// again in one pass of the initial predicate (one at a time it took minutes). Java TLC: no error, 90003
-// states.
-test('ManyInits: a check with workers finds many initial states again in one pass', () => {
-  const t = Date.now();
-  const r = check('ManyInits', 'CONSTANT K = 30000\nSPECIFICATION Spec\nPROPERTY Done\nCHECK_DEADLOCK FALSE\n', ['-workers', '4'], { ...PAR, ...OFTEN });
-  assert.ok(Date.now() - t < 20000, `took ${Date.now() - t} ms`);
-  assert.equal(r.status, 0, r.stdout);
-  assert.match(r.stdout, /^90003 states generated, 90003 distinct states found, 0 states left on queue\.$/m);
-});
+// ManyInits.tla, 30,001 initial states: periodic checks pause the first level several times, and the
+// report of an error finds the released initial states again in one pass of the initial predicate (one
+// at a time it took minutes). Exit statuses and counts are Java TLC's.
+for (const [prop, status, counts] of [
+  ['Done', 0, /^90003 states generated, 90003 distinct states found, 0 states left on queue\.$/m],
+  ['Fails', 255, /^60003 states generated, 60003 distinct states found, 30001 states left on queue\.$/m],
+] as [string, number, RegExp][]) {
+  test(`ManyInits ${prop}: a check with workers is not quadratic in the initial states`, () => {
+    const t = Date.now();
+    const r = check('ManyInits', `CONSTANT K = 30000\nSPECIFICATION Spec\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n`, ['-workers', '4'], { ...PAR, ...OFTEN });
+    assert.ok(Date.now() - t < 20000, `took ${Date.now() - t} ms`);
+    assert.equal(r.status, status, r.stdout);
+    assert.match(r.stdout, counts);
+  });
+}
 
 // Revisit.tla (issue 226): 0 -> 1 -> 2 -> 1 with each action weakly fair, []<>(x = 0) violated. The lasso
 // is the fair one round 1 -> 2 -> 1: -json's loopTo counts from 0 and the text's "Back to state" from 1,
