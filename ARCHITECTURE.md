@@ -392,7 +392,8 @@ counts and traces. `Symmetry::orbit_sum` takes the image whose *words* are least
 the small variables first. A word is a sum, so that of an image is computed without building or sorting
 the image (`image_word`), and is remembered in a table of a fixed size. The key there is a number that
 only equal values have (`Numbers`): the tag of an interned value, else that of a value met lately (about
-4 MB of them are kept) which is the same node or equal to it by `val_eq`.
+4 MB of them are kept, not counting the values nested in them, which can be far more) which is the same
+node or equal to it by `val_eq`.
 
 The images are built and compared (`least_image`) only where that shows:
 
