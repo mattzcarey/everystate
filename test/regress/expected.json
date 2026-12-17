@@ -3129,6 +3129,16 @@
   "generated": 10,
   "distinct": 3
  },
+ "primed-name-unshared-let": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "primed-name-unshared-argument": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
  "primed-name-split-kept": {
   "exit": 12,
   "generated": 3,
