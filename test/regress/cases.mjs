@@ -639,6 +639,10 @@ Inv == y = 0`) },
       + "Op(q) == q >= 0 /\\ y' = R(1, ENABLED (q' = 7))\nNext == x' \\in 0..2 /\\ Op(x)",
     'forall-let': "Next == LET A(i) == y' = i IN (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
     'forall-parameter': "All(A) == \\A i \\in {0} : A\nNext == All(y' = 0) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
+    // (what the plan has computed is not for an action left to the tree-walker: a function may be built or not)
+    'unshared-let': "f[i \\in 1..2] == IF i = 1 THEN x ELSE f[i - 1]\n"
+      + "Next == x < 3 /\\ x' = x + 1 /\\ LET r == {f} IN r # {} /\\ (x < 9 => \\E g \\in r : y' = (x - g[1])')",
+    'unshared-argument': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nSend(q, v) == v.n >= 0 /\\ q' = v\nNext == y' = y /\\ Send(x, [a |-> f, n |-> y])",
     // (actions split out of a LET whose last definition is a constant evaluated by then)
     'split-kept': "Set(v) == x' \\in 0..2 /\\ y' = v\nNext == \\E p \\in {1, 2} : LET a == x'  K == {1} IN \\E j \\in K : p = 2 /\\ Set(a)",
     'split-forall': "Next == \\E p \\in {1, 2} : LET A(i) == y' = i  K == {1} IN \\E j \\in K : (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",

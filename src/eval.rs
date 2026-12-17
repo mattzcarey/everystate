@@ -493,7 +493,8 @@ pub fn check_stack() -> R<()> {
 }
 
 /// `v` with every lazy filtered set in it enumerated and every recursive function built; None when there is none.
-fn settle_value(v: &Value) -> R<Option<Value>> {
+/// `filters`: the run has made such a set.
+fn settle_value(v: &Value, filters: bool) -> R<Option<Value>> {
     fn lazy(s: &SetV) -> bool {
         match &s.k {
             SetK::Filter(_) => true,
@@ -504,15 +505,19 @@ fn settle_value(v: &Value) -> R<Option<Value>> {
             _ => false,
         }
     }
-    fn all(vs: &[Value]) -> R<Option<Vec<Value>>> {
+    // (what has a fingerprint, as the parts taken over from the current state do, holds no unbuilt function)
+    if !filters && v.meta().is_some_and(|m| m.h.get() != 0) {
+        return Ok(None);
+    }
+    let all = |vs: &[Value]| -> R<Option<Vec<Value>>> {
         let mut out: Option<Vec<Value>> = None;
         for (i, x) in vs.iter().enumerate() {
-            if let Some(n) = settle_value(x)? {
+            if let Some(n) = settle_value(x, filters)? {
                 out.get_or_insert_with(|| vs.to_vec())[i] = n;
             }
         }
         Ok(out)
-    }
+    };
     Ok(match v {
         Value::Set(s) if !s.reducible() && lazy(s) => {
             if !s.enumerable() {
@@ -532,10 +537,10 @@ fn settle_value(v: &Value) -> R<Option<Value>> {
             (Some(dom), vals) => Some(make_fcn(&dom, vals.unwrap_or_else(|| f.vals.to_vec()))),
             (None, vals) => vals.map(|e| Value::Fcn(Rc::new(FcnV::new(f.dom.clone(), e)))),
         },
-        Value::LazyFcn(f) if f.is_rec() => match f.force(ev())? {
-            // (its domain cannot be enumerated)
-            Value::LazyFcn(_) => None,
-            built => Some(settle_value(&built)?.unwrap_or(built)),
+        // (one that cannot be built stays as it is: the rest of the action may still rule the state out)
+        Value::LazyFcn(f) if f.is_rec() => match f.force(ev()) {
+            Ok(Value::LazyFcn(_)) | Err(_) => None,
+            Ok(built) => Some(settle_value(&built, filters)?.unwrap_or(built)),
         },
         _ => None,
     })
@@ -817,6 +822,8 @@ pub struct Evaluator {
     /// lazy filtered sets made so far whose predicate reads the state, and recursive functions that
     /// compiled code has left unevaluated (see `settle`)
     pub lazy_made: Cell<u64>,
+    /// one of them was a set
+    filter_made: Cell<bool>,
     /// the argument of the last `TLCDefer` evaluated, not yet run (simulate.rs)
     pub deferred: RefCell<Option<Value>>,
     pub pr_touch: Cell<u64>,
@@ -895,6 +902,7 @@ impl Evaluator {
             plan_run: Cell::new(0),
             plan_seq: Cell::new(0),
             lazy_made: Cell::new(0),
+            filter_made: Cell::new(false),
             deferred: RefCell::new(None),
             pr_touch: Cell::new(0),
             call_depth: Cell::new(0),
@@ -2424,6 +2432,7 @@ impl Evaluator {
                     }
                     if lvl > 0 {
                         self.lazy_made.set(self.lazy_made.get() + 1);
+                        self.filter_made.set(true);
                     }
                     if self.prime_depth.get() > 0 {
                         if lvl > 0 {
@@ -3240,7 +3249,7 @@ impl Evaluator {
         if self.lazy_made.get() == 0 {
             return Ok(v);
         }
-        Ok(settle_value(&v)?.unwrap_or(v))
+        Ok(settle_value(&v, self.filter_made.get())?.unwrap_or(v))
     }
 
     // ---------- lazy filtered sets ----------
