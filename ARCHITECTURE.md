@@ -659,8 +659,8 @@ cannot, because a hit yields exactly what the evaluation would.
 A trial also costs memory, which the times do not show: a state taken with the cache is interned, with
 the values of its successors, and the table of `hashcons` keeps them for the rest of the check. Where
 the search runs on ids or keeps its states that is the memory the states take anyway. Where it runs on
-values and lets them go (`Plans::spare`: a worker that expands on values, and one thread under a VIEW,
-SYMMETRY or a constraint that may not give the same every time, when the states are released), it is
+values and lets them go (`Plans::spare`: a worker that expands on values, and one thread under a VIEW
+or a constraint that may not give the same every time, when the states are released), it is
 memory nothing else would hold, so there a warm-up and trial that have added more than the cache's
 budget to the table (`hashcons::kept`) end without the cache. With large states that share little (600 numbers each in `test/liveness/Padded.tla`)
 this comes before the times can decide; without it the memory of such a run followed the length of
@@ -671,7 +671,7 @@ interning got cheaper and the trials longer; 300 MB now).
 measurement (for testing). The WebAssembly build has no clock, so the cache is off there.
 
 **4. The flat path (`checker.rs`, `flat`).** How the search loop consumes successors. When nothing but
-the fingerprint set looks at a generated state (no ACTION_CONSTRAINT, VIEW, SYMMETRY, recorded graph),
+the fingerprint set looks at a generated state (no ACTION_CONSTRAINT, VIEW, recorded graph),
 `successors_flat` writes the variables of all successors of a state into one
 reusable buffer, the loop computes each fingerprint incrementally from the parent's, probes the set, and
 allocates a state only if it is new. Otherwise `successors` allocates a state per successor first, because
@@ -696,6 +696,13 @@ the state's values are built only when a unit misses or does not use the cache. 
 is fingerprinted from its changes and probed in the set first; only a new state, about one in seven on
 the actor-style models, has its row built (`Recipe`, `Plans::build_recipe`). A state is rebuilt as
 values only to be expanded on values or to have its invariants checked.
+
+Under SYMMETRY the search runs on ids too, unless an action has an effect, but every successor has its row
+built and is fingerprinted from its values (`Checker::symmetric_fingerprint`), after its constraints: one
+that is not symmetric leaves out states with the fingerprint of a state inside, and TLC checks the
+invariants of those. Where the search is not on ids it is not flat either. The table of values keeps
+every distinct value to the end, so a history, new in every state, takes more memory on ids than on
+values (3.6 times on a model with one). That is why a VIEW, which often hides one, stays on values.
 
 An action property `[][A]_v` looks at every step, also one to a state seen before, so with one the
 search drops no successor early and builds every row. Evaluating the property on each step would
@@ -959,7 +966,7 @@ A safety check reads a state it has already expanded for one thing only: to prin
 So unless something else will read the states, the search does not keep them (`Checker::lean`):
 
 - **What is released.** The values of a state once it is expanded (`states[i]` becomes the
-  placeholder), its row of ids (`IdStore::release`), and in the parallel search the bytes or numbers of
+  placeholder), its row of ids and its values that have none (`IdStore::release`), and in the parallel search the bytes or numbers of
   a level once every state of it is expanded (`Par::release`). What stays per state is its
   fingerprint in the set, the fingerprint again by state id (`fp_of`), its parent and its action. The
   fingerprint set then stores no ids (`set_id` gives 0, and `FpSet::keep_ids` leaves out the id array:

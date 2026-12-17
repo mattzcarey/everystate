@@ -677,7 +677,13 @@ impl IdStore {
         self.gone = upto;
         let (dead, held) = (upto - self.base, self.ids.len() / self.nv.max(1));
         if dead >= 1 << 12 && dead * 2 >= held {
-            self.ids.drain(..dead * self.nv);
+            use crate::hashcons::NOT_INTERNED;
+            // (`opaque` has one value for each such id, in the order of the rows)
+            let values = self.ids.drain(..dead * self.nv).filter(|&x| x >= NOT_INTERNED).count();
+            if values > 0 {
+                self.opaque.drain(..values);
+                self.ids.iter_mut().filter(|x| **x >= NOT_INTERNED).for_each(|x| *x -= values as u32);
+            }
             self.base = upto;
         }
     }
@@ -991,10 +997,12 @@ pub struct Checker<'a> {
     pub(crate) par: Option<Box<crate::par::Par>>,
     /// Successors are kept as rows of a reusable buffer and a state is allocated only when its fingerprint
     /// is new. Possible when nothing but the fingerprint set looks at a generated state: no
-    /// ACTION_CONSTRAINT, VIEW, SYMMETRY, action property or recorded graph. Otherwise every successor is
+    /// ACTION_CONSTRAINT, VIEW or recorded graph. Otherwise every successor is
     /// allocated before it is looked up. A CONSTRAINT that gives the same every time in the same state
     /// is no obstacle: a state outside it is never put in the set, so a successor found in the set is
     /// inside it, and only one that may be new is built and has the constraint evaluated.
+    /// Under SYMMETRY only rows of ids are used (`symmetric_fingerprint`), and not with an action that has
+    /// an effect, which `search` would repeat when an action fails.
     flat: bool,
     /// the action `successors_with` is evaluating, or evaluated last
     act_now: Cell<u32>,
@@ -1154,7 +1162,11 @@ impl<'a> Checker<'a> {
             act_now: Cell::new(0),
             vals_needed: Cell::new(false),
             nxt_spare: Cell::new(None),
-            flat: !opts_record && model.constraints.iter().all(|c| crate::compile::same_again_in(c.e, &c.ctx)) && model.action_constraints.is_empty() && model.view.is_none() && model.symmetry.is_none(),
+            flat: !opts_record
+                && model.constraints.iter().all(|c| crate::compile::same_again_in(c.e, &c.ctx))
+                && model.action_constraints.is_empty()
+                && model.view.is_none()
+                && (model.symmetry.is_none() || model.actions.iter().all(|a| crate::compile::same_again_in(a.e, &a.ctx))),
             idmode: false,
             store: IdStore { nv: model.vars.len(), ..Default::default() },
             rows: false,
@@ -1528,6 +1540,31 @@ impl<'a> Checker<'a> {
                 }
             })
         });
+    }
+
+    /// In place of `id_fingerprints` under SYMMETRY: the fingerprint of successor `i` of the state with ids
+    /// `cur`, whose values are put in `buf`; None when it is outside the constraints. They come first here:
+    /// where a constraint is not symmetric, a state outside it has the fingerprint of one inside.
+    pub(crate) fn symmetric_fingerprint(&self, cur: &[crate::hashcons::Id], rows: &crate::stepcache::Rows, i: usize, buf: &mut StateRef) -> R<Option<u64>> {
+        let row = rows.row(i, self.nvars).expect("a successor without a fingerprint has a row");
+        self.refill_row(buf, row, rows);
+        if !self.model.constraints.is_empty() {
+            let known = self.constraints_known(cur, row);
+            debug_assert!(known.is_none() || known == self.eval_constraints(buf, None).ok(), "a state known to satisfy the constraints or not does otherwise");
+            if !known.map_or_else(|| self.eval_constraints(buf, Some(row)), Ok)? {
+                return Ok(None);
+            }
+        }
+        self.fingerprint(buf).map(Some)
+    }
+    /// Makes `buf` the successor `row` of `rows`.
+    #[inline]
+    fn refill_row(&self, buf: &mut StateRef, row: &[crate::hashcons::Id], rows: &crate::stepcache::Rows) {
+        // (the buffer is used again unless something kept it: ours and the evaluator's make two)
+        if Rc::strong_count(buf) > 2 {
+            *buf = StateData::blank(self.nvars);
+        }
+        buf.refill_with(|v| v.extend(row.iter().map(|&x| rows.value(x))));
     }
 
     pub fn result(&self, status: &'static str) -> CheckResult {
@@ -2834,11 +2871,7 @@ impl<'a> Checker<'a> {
         let mut make = |buf: &mut StateRef| {
             fill();
             if t.is_none() && !made {
-                // (the buffer is used again unless something kept it: ours and the evaluator's make two)
-                if Rc::strong_count(buf) > 2 {
-                    *buf = StateData::blank(self.nvars);
-                }
-                buf.refill_with(|v| v.extend(row.iter().map(|&x| rows.value(x))));
+                self.refill_row(buf, row, rows);
                 made = true;
             }
         };
@@ -3395,7 +3428,8 @@ impl<'a> Checker<'a> {
         events.init_done(self.init_generated, self.init_distinct);
         let mut succs: Vec<StateRef> = vec![];
         let mut succ_act: Vec<u32> = vec![];
-        let flat = self.flat;
+        let symmetric = m.symmetry.is_some();
+        let flat = self.flat && !symmetric;
         let nv = self.nvars;
         // flat mode: the variables of all successors of the current state, and the fingerprint terms of
         // the current state's variables
@@ -3412,7 +3446,7 @@ impl<'a> Checker<'a> {
         let mut idbuf = StateData::blank(nv);
         // id mode: the state being expanded has its values
         let s_full = Cell::new(false);
-        // with action properties: the successor of a step to a state seen before
+        // a successor that may be a state seen before, for action properties and `symmetric_fingerprint`
         let mut stepbuf = StateData::blank(nv);
         let mut row_fps: Vec<Option<u64>> = vec![];
         let record = self.opts.record_graph;
@@ -3506,9 +3540,9 @@ impl<'a> Checker<'a> {
                     Ok(()) => {
                         let fill = || self.fill_state(&s, &s_full, sid);
                         // (a graph is recorded with every successor's id, and an action property looks at
-                        // every step: no successor is dropped)
+                        // every step: no successor is dropped; under SYMMETRY the changes give no fingerprint)
                         let fpx = pterms.fp_ctx(&self.fps);
-                        self.successors_ids(&s, Some(&fill), &mut cur_ids, &idrows, if record || props { None } else { Some(&fpx) })
+                        self.successors_ids(&s, Some(&fill), &mut cur_ids, &idrows, if record || props || symmetric { None } else { Some(&fpx) })
                     }
                     Err(e) => Err(e),
                 };
@@ -3548,7 +3582,7 @@ impl<'a> Checker<'a> {
             }
             self.generated += extra;
             let mut fresh = 0u32;
-            if idmode && !succ_act.is_empty() {
+            if idmode && !symmetric && !succ_act.is_empty() {
                 // (`pterms` are the parent's, from its ids: see above)
                 self.id_fingerprints(&s, &cur_ids, &pterms, &idrows.borrow(), &mut row_fps);
             } else if flat && !succ_act.is_empty() {
@@ -3575,7 +3609,15 @@ impl<'a> Checker<'a> {
                 let mut keyed = false;
                 let mut cons_known = None;
                 let t = if idmode {
-                    let seen = row_fps[i].is_some_and(|fp| self.fps.contains(fp));
+                    let row_fp = if symmetric {
+                        // (an evaluation that fails is made again below, and reported there)
+                        let fp = self.symmetric_fingerprint(&cur_ids, &idrows.borrow(), i, &mut stepbuf).ok();
+                        cons_known = fp.map(|fp| fp.is_some());
+                        fp.flatten()
+                    } else {
+                        row_fps[i]
+                    };
+                    let seen = row_fp.is_some_and(|fp| self.fps.contains(fp));
                     if seen && !props {
                         self.generated += 1;
                         continue;
@@ -3622,14 +3664,14 @@ impl<'a> Checker<'a> {
                     let quiet = m.invariants.is_empty() || self.invariants_known(Some(&cur_ids), ids, &[]) && !cfg!(debug_assertions);
                     // (the constraints likewise; when they are not known they are evaluated below, on the
                     // state built)
-                    cons_known = if m.constraints.is_empty() { Some(true) } else { self.constraints_known(&cur_ids, ids) };
+                    cons_known = if m.constraints.is_empty() { Some(true) } else { cons_known.or_else(|| self.constraints_known(&cur_ids, ids)) };
                     let debug = cfg!(debug_assertions) && !m.constraints.is_empty();
                     if cons_known == Some(false) && quiet && !props && !debug {
                         // outside the constraints, and its invariants are known to hold: nothing to do
                         continue;
                     }
                     let quiet = quiet && cons_known == Some(true) && !debug;
-                    match row_fps[i] {
+                    match row_fp {
                         Some(fp) if quiet => {
                             // a new state that nothing looks at, or whose invariants are known to hold
                             // (`invariants_known`): no values are built for it

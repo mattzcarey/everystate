@@ -1241,6 +1241,33 @@ Next == \\/ x < Len(Vals) /\\ x' = x + 1 /\\ msgs' = msgs \\cup {Vals[x + 1]} /\
     'branch-violated': ['Fair', 'Many', ''], 'infinitely-often-violated': ['Weak', 'Live', ''], 'eventually-always': ['Fair', 'Stable', ''],
     error: ['Fair', 'Erring', ''], 'error-kept': ['Fair', 'Erring', 'CONSTRAINT Always\n'], 'error-leads-to': ['Weak', 'Erring2', ''],
   }).map(([n, [spec, prop, more]]) => ({ name: 'live-product-' + n, file: 'LiveProduct.tla', cfg: `SPECIFICATION ${spec}\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n${more}` })),
+  // Values without an id go with the rows of their states (`IdStore::release`); later rows keep theirs
+  { name: 'values-without-ids-released', cfg: INV, tla: m('T', 'Naturals', `VARIABLES i, j, s
+Init == i = 0 /\\ j = 0 /\\ s = 0..0
+Next == /\\ s = i..(i + j)
+        /\\ (i < 99 /\\ i' = i + 1 /\\ j' = j) \\/ (j < 99 /\\ j' = j + 1 /\\ i' = i)
+        /\\ s' = IF j' % 3 = 0 THEN {k + i' : k \\in 0..j'} ELSE i'..(i' + j')
+Inv == i \\in s`) },
+  // SYMMETRY in the search on ids (`symmetric_fingerprint`). A successor symmetric to a known state is
+  // not checked again, unless a constraint that is not symmetric leaves it out (or fails on it).
+  ...Object.entries({
+    holds: ['\\A p \\in P : x[p] < 3', '\\A p \\in P : x[p] <= 3'],
+    violated: ['TRUE', '\\E p \\in P : x[p] < 2'],
+    'known-state-not-checked': ['TRUE', 'x[c] <= x[a]'],
+    'known-state-outside': ['x[c] <= x[a]', 'x[c] <= x[a]'],
+    'known-state-outside-later': ['x[c] <= x[a] \\/ x[a] < 2', 'x[c] <= x[a]'],
+    'first-state-outside': ['x[a] <= x[c]', 'TRUE'],
+    'constraint-fails-on-known-state': ['1 \\div (1 + x[a] - x[c]) >= 0', 'TRUE'],
+    'step-to-known-state': ['TRUE', 'TRUE', 'PROPERTY Prop\n'],
+  }).map(([n, [con, inv, more = '']]) => ({ name: 'symmetric-ids-' + n, cfg: INV + 'SYMMETRY Sym\nCONSTRAINT Con\nCONSTANTS a = a b = b c = c\n' + more, tla: m('T', 'Integers, TLC', `CONSTANTS a, b, c
+VARIABLE x
+P == {a, b, c}
+Sym == Permutations(P)
+Init == x = [p \\in P |-> 0]
+Next == \\E p \\in P : x[p] < 4 /\\ x' = [x EXCEPT ![p] = @ + 1]
+Con == ${con}
+Inv == ${inv}
+Prop == [][x'[c] <= x'[a] \\/ x[a] < 2]_x`) })),
   // Values that come back after a level without them: the search on ids lets go of a value no state
   // left to expand is made of (`hashcons::sweep`) and an equal value takes its id again
   { name: 'values-let-go-come-back', cfg: INV, tla: m('ValuesBack', 'Naturals', `VARIABLES msgs, x, f

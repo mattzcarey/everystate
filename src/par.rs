@@ -922,15 +922,15 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
     level.set(lvl as i64);
     succs.clear();
     acts.clear();
-    if ck.is_flat() && !flags.record {
+    if !scratch.cur.is_empty() {
+        return expand_ids(ck, s, sb, lvl, fps, local, firsts, numbers, out, flags, scratch);
+    }
+    if ck.is_flat() && !flags.record && m.symmetry.is_none() {
         // As the sequential loop in flat mode: the successors are rows of a buffer, their fingerprints
         // are the parent's with the changed variables replaced, and a state is built (for the
         // invariants and the constraints) only for a successor that may be new. (A state outside the
         // constraints is never in the set: `in_model`.)
         let nv = ck.model.vars.len();
-        if !scratch.cur.is_empty() {
-            return expand_ids(ck, s, sb, lvl, fps, local, firsts, numbers, out, flags, scratch);
-        }
         scratch.rows.clear();
         if ck.successors_flat(s, &mut scratch.rows, acts).is_err() {
             return Some(Event::Check);
@@ -1132,7 +1132,8 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
     };
     // (an action property looks at every step, also one to a known state: no successor is dropped)
     let props = !m.implied_actions.is_empty();
-    if ck.successors_ids(s, if lazy { Some(&fill) } else { None }, cur, &scratch.idrows, if props { None } else { Some(&fpx) }).is_err() {
+    let symmetric = m.symmetry.is_some();
+    if ck.successors_ids(s, if lazy { Some(&fill) } else { None }, cur, &scratch.idrows, if props || symmetric { None } else { Some(&fpx) }).is_err() {
         return Some(Event::Check);
     }
     let extra = ev.extra_generated.replace(0);
@@ -1140,7 +1141,9 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
     let rows = scratch.idrows.borrow();
     let n = rows.len();
     if n > 0 {
-        ck.id_fingerprints(s, cur, &scratch.terms, &rows, &mut scratch.fps);
+        if !symmetric {
+            ck.id_fingerprints(s, cur, &scratch.terms, &rows, &mut scratch.fps);
+        }
         if numbers.is_none() {
             var_spans(sb, nv, &mut scratch.spans);
         }
@@ -1178,9 +1181,17 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
                 return Some(Event::Check);
             }
         }
-        let fp = match scratch.fps[i] {
-            Some(fp) => fp,
-            None => return Some(Event::Check),
+        let fp = if symmetric {
+            let t = scratch.step.get_or_insert_with(|| StateData::blank(nv));
+            match ck.symmetric_fingerprint(cur, &rows, i, t) {
+                Ok(Some(fp)) => fp,
+                // (outside the constraints: its invariants are looked at wherever it is met)
+                Ok(None) if rows.row(i, nv).is_some_and(|row| invariants_hold(ck, &rows, cur, row, Some(t.clone()))) => continue,
+                _ => return Some(Event::Check),
+            }
+        } else {
+            let Some(fp) = scratch.fps[i] else { return Some(Event::Check) };
+            fp
         };
         if fps.get(fp).is_some() {
             continue;
@@ -1202,7 +1213,7 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         let mut built = None;
         // (whether the values of the successor were interned to ask the memos by ids: `Keying`)
         let mut keyed = None;
-        if !m.constraints.is_empty() {
+        if !m.constraints.is_empty() && !symmetric {
             let Some(row) = row_of(ck, &rows, i, nv, cur, &mut scratch.recipe_row) else { return Some(Event::Check) };
             // (known by the values the constraints read, as in the sequential search; with debug
             // assertions evaluated all the same)
@@ -1222,11 +1233,8 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
                 }
             };
             if !inside {
-                if !m.invariants.is_empty() && (!ck.invariants_known(Some(cur), row, &[]) || cfg!(debug_assertions)) {
-                    let t = t.unwrap_or_else(|| StateData::new(row.iter().map(|&x| rows.value(x)).collect()));
-                    if ck.broken_invariant(&t, Some(row)).is_some() {
-                        return Some(Event::Check);
-                    }
+                if !invariants_hold(ck, &rows, cur, row, t) {
+                    return Some(Event::Check);
                 }
                 continue;
             }
@@ -1299,6 +1307,16 @@ fn expand_ids(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, loca
         out.cover(rows.meta.found.iter().map(|f| f.act));
     }
     None
+}
+
+/// Whether the invariants hold in the successor `row` of the state with ids `cur`; `built`: that
+/// successor, when its values are at hand.
+fn invariants_hold(ck: &Checker, rows: &crate::stepcache::Rows, cur: &[crate::hashcons::Id], row: &[crate::hashcons::Id], built: Option<StateRef>) -> bool {
+    if ck.model.invariants.is_empty() || ck.invariants_known(Some(cur), row, &[]) && !cfg!(debug_assertions) {
+        return true;
+    }
+    let t = built.unwrap_or_else(|| StateData::new(row.iter().map(|&x| rows.value(x)).collect()));
+    ck.broken_invariant(&t, Some(row)).is_none()
 }
 
 /// The row of successor `i`: its own, or built from its recipe in `buf`; None when the recipe's changes

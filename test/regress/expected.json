@@ -5399,6 +5399,51 @@
   "generated": 9,
   "distinct": 8
  },
+ "symmetric-ids-holds": {
+  "exit": 0,
+  "generated": 31,
+  "distinct": 10
+ },
+ "symmetric-ids-violated": {
+  "exit": 12,
+  "generated": 44,
+  "distinct": 20
+ },
+ "symmetric-ids-known-state-not-checked": {
+  "exit": 0,
+  "generated": 85,
+  "distinct": 35
+ },
+ "symmetric-ids-known-state-outside": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 2
+ },
+ "symmetric-ids-known-state-outside-later": {
+  "exit": 12,
+  "generated": 57,
+  "distinct": 24
+ },
+ "symmetric-ids-first-state-outside": {
+  "exit": 0,
+  "generated": 85,
+  "distinct": 35
+ },
+ "symmetric-ids-constraint-fails-on-known-state": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 2
+ },
+ "symmetric-ids-step-to-known-state": {
+  "exit": 13,
+  "generated": 57,
+  "distinct": 24
+ },
+ "values-without-ids-released": {
+  "exit": 0,
+  "generated": 19801,
+  "distinct": 10000
+ },
  "values-let-go-come-back": {
   "exit": 0,
   "generated": 49741,
