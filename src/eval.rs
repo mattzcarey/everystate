@@ -222,6 +222,8 @@ pub struct LazyFcn {
     origin: Option<Rc<LazyFcn>>,
     /// the evaluated domain sets, one per bound (TLC evaluates them when it creates the function value)
     doms: RefCell<Option<Rc<Vec<Rc<SetV>>>>>,
+    /// if the domain read a state: the id of the current one, and that of the next one if it read that
+    doms_in: Cell<Option<(u64, Option<u64>)>>,
     /// Made under TLC's keep-lazy evaluation (`Evaluator::kl`): TLC's FcnLambdaValue without a source.
     /// It is passed on as it is, not built where it is named, and what fails when it is built is the
     /// error's own unless a value that has a source builds it (`force_as`).
@@ -256,13 +258,23 @@ impl LazyFcn {
         let sc = self.self_ctx();
         let mut c = sc.clone();
         let not_in = || -> R<C> { eval_err(format!("Attempted to apply function to argument {}, which is not in the domain of the function.", fmt(arg))) };
+        // (a cell keeps the function from state to state, and under a prime; such a domain is that of one state)
+        if self.doms_in.get().is_some_and(|(cur, nxt)| cur != ev.cur_id() || nxt.is_some_and(|n| n != ev.nxt_id())) {
+            self.doms_in.set(None);
+            self.doms.take();
+        }
         let cached = self.doms.borrow().clone();
         let doms = match cached {
             Some(d) => d,
             None => {
+                let (s0, p0) = (ev.st_touch.get(), ev.pr_touch.get());
                 let mut d = Vec::with_capacity(bounds.len());
                 for b in bounds {
                     d.push(ev.eval_set(b.set.as_ref().unwrap(), &sc)?);
+                }
+                let primed = ev.pr_touch.get() != p0;
+                if primed || ev.st_touch.get() != s0 {
+                    self.doms_in.set(Some((ev.cur_id(), primed.then(|| ev.nxt_id()))));
                 }
                 let d = Rc::new(d);
                 // a lazy set keeps the context it was built in, which for a recursive function holds the
@@ -315,7 +327,7 @@ impl LazyFcn {
         Ok(c)
     }
     pub fn new(node: N, ctx: C) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false })
+        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), doms_in: Cell::new(None), kl: false })
     }
     fn is_rec(&self) -> bool {
         matches!(&self.node.e, E::FnDef { is_rec, .. } if is_rec.get())
@@ -345,7 +357,7 @@ impl LazyFcn {
     pub fn with_override(self: &Rc<Self>, key: Value, val: Value) -> Rc<LazyFcn> {
         let mut over = self.over.clone();
         over.push((key, val));
-        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl })
+        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), doms_in: self.doms_in.clone(), kl: self.kl })
     }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
@@ -1047,6 +1059,10 @@ impl Evaluator {
     #[inline]
     fn cur_id(&self) -> u64 {
         self.cur.borrow().id()
+    }
+    /// 0: there is no next state
+    fn nxt_id(&self) -> u64 {
+        self.nxt.borrow().as_ref().map_or(0, |s| s.id())
     }
 
     // ---------- context helpers ----------
@@ -2987,7 +3003,7 @@ impl Evaluator {
                 sets.push(s.clone());
             }
         }
-        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true })))
+        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), doms_in: Cell::new(None), kl: true })))
     }
     /// `x = y` under `kl`: TLC asks `x.equals(y)`, so a `kl` function on the left is built by itself,
     /// and so is one on the right of it; on the right of anything else it is built by that value

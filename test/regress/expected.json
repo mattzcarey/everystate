@@ -3154,6 +3154,16 @@
   "generated": 4,
   "distinct": 3
  },
+ "primed-name-domain-action": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-domain-expression": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
  "primed-name-split-kept": {
   "exit": 12,
   "generated": 3,
