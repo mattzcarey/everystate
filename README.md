@@ -374,6 +374,7 @@ fail, report the counterexample in the code's words. It comes with a worked exam
 everystate [options] SPEC[.tla]
   -config FILE     configuration file (default: SPEC.cfg)
   -deadlock        do not check for deadlock
+  -continue        report every violation and go on (exit status 0, as in TLC: see below)
   -json            one JSON result object
   -tool            TLC's machine-readable message framing
   -dump dot,actionlabels FILE   write the state graph
@@ -385,8 +386,8 @@ everystate [options] SPEC[.tla]
 ```
 
 TLC's other options are accepted. Those that would change what is checked or reported and are not
-implemented (`-continue`, `-difftrace`, `-dfid`, `-recover`, `-maxSetSize`, `-dumpTrace`, ...) give a
-line `Warning: the option -continue is not supported by everystate: ...` before anything else, and
+implemented (`-difftrace`, `-dfid`, `-recover`, `-maxSetSize`, `-dumpTrace`, ...) give a
+line `Warning: the option -difftrace is not supported by everystate: ...` before anything else, and
 with `-json` the same text in an array `warnings` of the result.
 
 Exit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 150 parse error,
@@ -397,6 +398,15 @@ deadlock or a violation found later, also when checking the property would not n
 condition of fairness only where the check asks for it). As in TLC, an invariant or property that is
 constant is decided before the search: TRUE is not checked, anything else is a config error (151),
 and a property that holds of every behaviour is refused with 77.
+
+`-continue` prints every violation of an invariant or an action property with its behaviour and
+searches on, through the violating states too, so `-dump` writes the whole graph. A deadlock, any other
+violated property and an evaluation error still end the run. **A run that gets to its end says "No error
+has been found" and exits with 0 whatever it printed before, as TLC does.** To fail on a violation use
+`-json` or `everystate test`: their result is the first violation, as without the option, with the
+final counts (or the evaluation error, if one ends the run). With `-workers N` the search stays
+parallel and prints the same, a level at a time; an ALIAS with `TLCGet`, `Trace` or an effect sends it
+back to one worker. `-simulate` goes on with the next behaviour, also after a deadlock.
 
 `-coverage N` (TLC: a report every N minutes and at the end) prints TLC's report once, at the end,
 where TLC prints its last one: a line for the initial predicate and one for each action,

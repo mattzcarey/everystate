@@ -55,6 +55,8 @@ pub struct SimOptions {
     pub trace_file: Option<String>,
     /// `-generate`: one successor of the chosen action is made, by random choices, instead of all.
     pub generate: bool,
+    /// `-continue`: a violated invariant or action property, or a deadlock, ends the behaviour and not the run.
+    pub continuation: bool,
 }
 
 /// splitmix64: small, seedable and identical on every target.
@@ -117,6 +119,8 @@ pub trait SimEvents {
     fn init_computed(&mut self, _generated: u64) {}
     fn init_done(&mut self, _usable: u64) {}
     fn progress(&mut self, _stats: &SimStats) {}
+    /// `-continue`: a violation that the run goes on after.
+    fn violation(&mut self, _model: &Model, _out: SimOutcome) {}
 }
 
 pub struct SimOutcome {
@@ -651,7 +655,7 @@ impl<'a, 'o> Sim<'a, 'o> {
 /// Generates random behaviours of `model` and checks them.
 pub fn simulate(model: &Model, opts: &SimOptions, events: &mut dyn SimEvents) -> SimOutcome {
     let ev = model.ev;
-    let ck = Checker::new(model, CheckOptions { check_deadlock: opts.check_deadlock, record_graph: true, lncheck: crate::checker::LnCheck::Final, par: None, store: None, coverage: false });
+    let ck = Checker::new(model, CheckOptions { check_deadlock: opts.check_deadlock, record_graph: true, lncheck: crate::checker::LnCheck::Final, par: None, store: None, coverage: false, continuation: false });
     let mut rng = Rng::new(opts.seed, opts.aril);
     // RandomElement and the Randomization module follow the seed too
     ev.rng.set(rng.next() | 1);
@@ -757,7 +761,7 @@ fn run(sim: &mut Sim, events: &mut dyn SimEvents) -> SimOutcome {
     let mut trace: Vec<TraceStep> = vec![];
     let (mut succs, mut keep): (Vec<StateRef>, Vec<StateRef>) = (vec![], vec![]);
     let limit = opts.num.map(|n| n.max(1));
-    while limit.map_or(true, |n| sim.stats.traces < n) && !ev.stats.stop_requested.get() {
+    'behaviours: while limit.map_or(true, |n| sim.stats.traces < n) && !ev.stats.stop_requested.get() {
         sim.stats.traces += 1;
         ev.stats.traces.set(sim.stats.traces as i64);
         trace.clear();
@@ -766,6 +770,12 @@ fn run(sim: &mut Sim, events: &mut dyn SimEvents) -> SimOutcome {
         while opts.depth.map_or(true, |d| steps < d) && !ev.stats.stop_requested.get() {
             steps = steps.saturating_add(1);
             match sim.step(&trace, &mut succs, &mut keep) {
+                Err(out) if opts.continuation && matches!(out.result.status, "invariant" | "action-property" | "deadlock") => {
+                    // (as in TLC, no temporal property is checked on this behaviour and it is not written)
+                    sim.stats.longest = out.stats.longest;
+                    events.violation(model, out);
+                    continue 'behaviours;
+                }
                 Err(out) => return out,
                 Ok(None) => break,
                 Ok(Some((t, a))) => trace.push(TraceStep { state: t, action: Some(a), id: trace.len() as i64 }),
@@ -861,7 +871,7 @@ impl SimArgs {
 
     /// The options of the run, or `None` without `-simulate` or `-generate`. A run without `num=` goes on until it
     /// finds an error, as in TLC, except with `-json`, whose single result needs the run to end.
-    pub fn options(&self, json: bool, now_ms: f64) -> Option<SimOptions> {
+    pub fn options(&self, json: bool, continuation: bool, now_ms: f64) -> Option<SimOptions> {
         if !self.on {
             return None;
         }
@@ -877,13 +887,26 @@ impl SimArgs {
             check_deadlock: true,
             trace_file: self.file.clone(),
             generate: self.generate,
+            continuation,
         })
     }
 }
 
 struct CliSim<'r> {
     rep: &'r Reporter,
+    opts: &'r SimOptions,
     json: bool,
+    t0: f64,
+    /// `-json -continue`: the first violation
+    violation: Option<CheckResult>,
+}
+impl CliSim<'_> {
+    fn summary(&self, st: &SimStats) {
+        if self.rep.tool {
+            progress_line(self.rep, st);
+        }
+        self.rep.msg(2210, 0, &format!("The number of states generated: {}\nSimulation using seed {} and aril {}", st.generated, self.opts.seed, self.opts.aril));
+    }
 }
 fn progress_line(rep: &Reporter, st: &SimStats) {
     if rep.tool {
@@ -918,6 +941,14 @@ impl SimEvents for CliSim<'_> {
             progress_line(self.rep, stats);
         }
     }
+    fn violation(&mut self, model: &Model, out: SimOutcome) {
+        if self.json {
+            self.violation.get_or_insert(out.result);
+        } else {
+            report(self.rep, model, &out.result, self.t0);
+            self.summary(&out.stats);
+        }
+    }
 }
 
 /// The `-json` result of a simulation: the fields of a model-checking result, with `mode`, the number
@@ -942,21 +973,18 @@ pub(crate) fn run_cli(rep: &Reporter, model: &Model, opts: &SimOptions, deadlock
     let mut opts = opts.clone();
     opts.check_deadlock = deadlock && model.check_deadlock;
     *rep.init_label.borrow_mut() = Some(init_label(model));
-    let out = simulate(model, &opts, &mut CliSim { rep, json });
-    let res = &out.result;
-    let code = crate::cli::exit_of(res);
+    let mut events = CliSim { rep, opts: &opts, json, t0, violation: None };
+    let mut out = simulate(model, &opts, &mut events);
     if json {
         // (a postcondition after a violation is evaluated for what it does; the result is the violation)
         out.postconditions(model);
+        out.result = crate::cli::or_violation(out.result, events.violation);
         rep.json(&sim_json(model, &out, &opts, false));
-        return code;
+        return crate::cli::exit_of(&out.result);
     }
-    let summary = || {
-        if rep.tool {
-            progress_line(rep, &out.stats);
-        }
-        rep.msg(2210, 0, &format!("The number of states generated: {}\nSimulation using seed {} and aril {}", out.stats.generated, opts.seed, opts.aril));
-    };
+    let res = &out.result;
+    let code = crate::cli::exit_of(res);
+    let summary = || events.summary(&out.stats);
     if res.status == "ok" {
         if out.final_progress {
             progress_line(rep, &out.stats);

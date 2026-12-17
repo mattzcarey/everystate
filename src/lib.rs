@@ -12,6 +12,7 @@ mod cli;
 mod community;
 mod compile;
 mod conform;
+mod continuation;
 mod eval;
 mod hashcons;
 mod host;

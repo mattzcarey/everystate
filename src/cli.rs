@@ -289,6 +289,20 @@ fn json_str(s: &str, o: &mut String) {
     o.push('"');
 }
 
+/// The exit status of a run that came to a verdict, and not to an error.
+pub(crate) fn is_verdict(exit: i32) -> bool {
+    matches!(exit, 0 | 10..=13)
+}
+
+/// `-json -continue`: TLC forgets the violations it goes on after. The result here is the `first` one,
+/// with the counts of the whole run `res`, unless that ended with an error.
+pub(crate) fn or_violation(res: CheckResult, first: Option<CheckResult>) -> CheckResult {
+    match first {
+        Some(v) if is_verdict(exit_of(&res)) => CheckResult { generated: res.generated, distinct: res.distinct, queue: res.queue, depth: res.depth, print_summary: res.print_summary, ..v },
+        _ => res,
+    }
+}
+
 /// The `-json` result line (also what the WebAssembly API returns).
 pub fn result_json(model: &Model, res: &CheckResult, extended: bool) -> String {
     let counts = format!(",\"generated\":{},\"distinct\":{},\"queue\":{},\"depth\":{}", res.generated, res.distinct, res.queue, res.depth);
@@ -384,15 +398,36 @@ struct CliEvents<'r> {
     rep: &'r Reporter,
     json: bool,
     first: bool,
+    t0: f64,
+    /// `-json -continue`: the first violation
+    violation: Option<CheckResult>,
+}
+impl CliEvents<'_> {
+    /// TLC's line in front of whatever it says about the initial states, once.
+    fn computing_init(&mut self) {
+        if std::mem::take(&mut self.first) {
+            self.rep.msg(2189, 0, "Computing initial states...");
+        }
+    }
 }
 impl Events for CliEvents<'_> {
+    fn violation(&mut self, model: &Model, r: CheckResult) {
+        if self.json {
+            self.violation.get_or_insert(r);
+        } else {
+            self.computing_init();
+            report(self.rep, model, &r, self.t0);
+        }
+    }
+    fn wants_violation(&self) -> bool {
+        self.violation.is_none()
+    }
     fn init_done(&mut self, init_generated: u64, init_distinct: u64) {
         if self.json {
             return;
         }
-        self.first = false;
+        self.computing_init();
         let rep = self.rep;
-        rep.msg(2189, 0, "Computing initial states...");
         if init_generated == init_distinct {
             rep.msg(2190, 0, &format!("Finished computing initial states: {} distinct state{} generated at {}.", init_distinct, if init_distinct == 1 { "" } else { "s" }, rep.now()));
         } else {
@@ -456,7 +491,7 @@ impl Events for CliEvents<'_> {
     }
 }
 
-const USAGE: &str = concat!("everystate ", env!("CARGO_PKG_VERSION"), " - a TLA+ model checker (TLC-compatible command line)\n\nUsage: everystate [options] SPEC[.tla]\n\n  -config FILE        configuration file (default: SPEC.cfg)\n  -deadlock           do not check for deadlock\n  -simulate [num=N][,file=PREFIX]   random simulation: generate N behaviors instead of all states\n                      (without num=N it runs until an error is found; with -json the default is 1000)\n  -generate [num=N]   like -simulate, but each step makes one successor by random choices instead of\n                      all successors of an action (TLC's generator, for statistics over behaviors)\n  -depth N            simulation: maximal length of a behavior (default 100)\n  -seed N, -aril N    simulation: seed of the random choices (the same seed repeats the run)\n  -tool               machine-readable output (TLC's -tool message framing)\n  -dump [dot[,actionlabels]] FILE   write the reachable state graph\n  -dump projected:VAR FILE   write the state graph merged on the values of variable VAR, as JSON\n                      (FILE.json: the initial values, and the changes of VAR with their actions)\n  -json               print a single JSON result object instead of TLC-style output\n  -workers N|auto     search with N threads (auto: one per core); the result is the same as with 1\n  -store sqlite:FILE  keep the states found in the SQLite database FILE instead of in memory\n                      (one worker; needs a build with the sqlite feature)\n  -lncheck default|final|off   when temporal properties are checked: during the search and at the\n                      end (default), at the end only (final), never (off)\n  -DTLA-Library=DIR[:DIR...]   more directories to look for modules in (TLC's java option)\n  -fp N, -metadir DIR, ...   accepted for compatibility\n\n       everystate conform [options] -trace TRACE SPEC[.tla]\n\n  checks that a recorded run of the real system (JSON Lines) is a behaviour of the spec;\n  exit status 0 conforms, 20 does not conform (see: everystate conform -help)\n\nExit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 14 Assert, 75 evaluation error, 150 parse error, 151 config error.\n");
+const USAGE: &str = concat!("everystate ", env!("CARGO_PKG_VERSION"), " - a TLA+ model checker (TLC-compatible command line)\n\nUsage: everystate [options] SPEC[.tla]\n\n  -config FILE        configuration file (default: SPEC.cfg)\n  -deadlock           do not check for deadlock\n  -continue           report every violation of an invariant or an action property and go on;\n                      as in TLC the exit status is then 0 (with -json: that of the first violation)\n  -simulate [num=N][,file=PREFIX]   random simulation: generate N behaviors instead of all states\n                      (without num=N it runs until an error is found; with -json the default is 1000)\n  -generate [num=N]   like -simulate, but each step makes one successor by random choices instead of\n                      all successors of an action (TLC's generator, for statistics over behaviors)\n  -depth N            simulation: maximal length of a behavior (default 100)\n  -seed N, -aril N    simulation: seed of the random choices (the same seed repeats the run)\n  -tool               machine-readable output (TLC's -tool message framing)\n  -dump [dot[,actionlabels]] FILE   write the reachable state graph\n  -dump projected:VAR FILE   write the state graph merged on the values of variable VAR, as JSON\n                      (FILE.json: the initial values, and the changes of VAR with their actions)\n  -json               print a single JSON result object instead of TLC-style output\n  -workers N|auto     search with N threads (auto: one per core); the result is the same as with 1\n  -store sqlite:FILE  keep the states found in the SQLite database FILE instead of in memory\n                      (one worker; needs a build with the sqlite feature)\n  -lncheck default|final|off   when temporal properties are checked: during the search and at the\n                      end (default), at the end only (final), never (off)\n  -DTLA-Library=DIR[:DIR...]   more directories to look for modules in (TLC's java option)\n  -fp N, -metadir DIR, ...   accepted for compatibility\n\n       everystate conform [options] -trace TRACE SPEC[.tla]\n\n  checks that a recorded run of the real system (JSON Lines) is a behaviour of the spec;\n  exit status 0 conforms, 20 does not conform (see: everystate conform -help)\n\nExit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 14 Assert, 75 evaluation error, 150 parse error, 151 config error.\n");
 
 /// `-store sqlite:FILE`: the provider that keeps the states in that database.
 #[cfg(feature = "sqlite")]
@@ -553,6 +588,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     let mut dump: Option<Dump> = None;
     let mut workers: usize = 1;
     let mut coverage = false;
+    let mut continuation = false;
     // EVERYSTATE_LNCHECK_FIRST: the number of expanded states at the first periodic liveness check (test hook)
     let mut lncheck = match std::env::var("EVERYSTATE_LNCHECK_FIRST").ok().and_then(|v| v.parse::<usize>().ok()) {
         Some(first) => LnCheck::Periodic { first },
@@ -645,6 +681,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                 };
             }
             "-deadlock" => deadlock = false,
+            "-continue" => continuation = true,
             "-cdot" | "-Dtlc2.tool.impl.Tool.cdot=true" => crate::eval::CDOT.store(true, std::sync::atomic::Ordering::Relaxed),
             "-tool" => tool = true,
             "-json" => json = true,
@@ -689,7 +726,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                 return 0;
             }
             // TLC options that change what is checked or reported, and are not implemented
-            "-continue" | "-difftrace" | "-view" => ignored.push(a),
+            "-difftrace" | "-view" => ignored.push(a),
             "-dfid" | "-recover" | "-inv" | "-invlevel" | "-postCondition" => {
                 ignored.push(a);
                 i += 1;
@@ -756,7 +793,6 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     let mut warnings: Vec<String> = vec![];
     for o in &ignored {
         let what = match *o {
-            "-continue" => "the check stops at the first violation",
             "-difftrace" => "traces print every variable in every state",
             "-dumpTrace" | "-loadTrace" => "no trace file is written or read",
             "-recover" => "the check starts from the initial states",
@@ -791,7 +827,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     let resolve = file_resolver(host.clone(), libs, parsed.clone());
     // -workers N: the worker threads build their own copy of the model from what is read here
     // (simulation runs on one thread, whatever the number of workers asked for)
-    let sim = sim.options(json, host.now_ms());
+    let sim = sim.options(json, continuation, host.now_ms());
     // -store: a store is read and written by one thread, in state order; simulation keeps no states
     let mut notes: Vec<&str> = vec![];
     if store_file.is_some() && sim.is_some() {
@@ -959,7 +995,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         let code = crate::simulate::run_cli(&rep, &model, o, deadlock, json, t0);
         return if json { code } else { finish(code) };
     }
-    let mut events = CliEvents { rep: &rep, json, first: true };
+    let mut events = CliEvents { rep: &rep, json, first: true, t0, violation: None };
     let par = par_config(workers, &root_name, cfg_text.take(), sources.take());
     let store = match store_file.as_deref().map(open_store) {
         None => None,
@@ -976,8 +1012,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             return finish(151);
         }
     };
-    let (res, checker) = model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: dump.is_some(), lncheck, par, store, coverage }, &mut events);
-    let first = events.first;
+    let (res, checker) = model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: dump.is_some(), lncheck, par, store, coverage, continuation }, &mut events);
     if let Some(d) = &dump {
         if let Err(e) = write_dump(&model, &checker, d, &host) {
             rep.msg(1000, 1, &format!("Failed to write the state dump: {}", e));
@@ -986,6 +1021,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     if json {
         // (a postcondition after a violation is evaluated for what it does; the result is the violation)
         crate::liveness::postconditions_after(&model, &res);
+        let res = or_violation(res, events.violation);
         let mut o = result_json(&model, &res, false);
         if let Some(lines) = checker.coverage().filter(|_| res.print_summary) {
             o.insert_str(o.len() - 1, &coverage_json(&lines));
@@ -994,9 +1030,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         return exit_of(&res);
     }
     *rep.coverage.borrow_mut() = checker.coverage();
-    if first {
-        rep.msg(2189, 0, "Computing initial states...");
-    }
+    events.computing_init();
     report(&rep, &model, &res, t0);
     if res.exit == Some(1) {
         return 1; // liveness.rs, `not_recovered`: TLC ends with the exception, without its last line
@@ -1168,11 +1202,16 @@ pub(crate) fn report(rep: &Reporter, model: &Model, res: &CheckResult, t0: f64) 
             }
         }
     };
-    let first_state = || res.trace.as_ref().map(|t| state_text(model, &t[0].state)).unwrap_or_default();
+    let first_state = || {
+        let Some(t) = &res.trace else { return String::new() };
+        // (TLC applies the ALIAS also when the run ends with the state: CONFORMANCE.md)
+        let alias = res.continued.then(|| crate::liveness::eval_alias(model, res, &crate::liveness::trace_records(model, res), 0)).flatten();
+        alias_text(model, &t[0].state, alias).ok().flatten().unwrap_or_else(|| state_text(model, &t[0].state))
+    };
     let name = res.name.as_deref().unwrap_or("undefined");
     // (simulation evaluates the postconditions after its statistics: simulate.rs)
     let post = |r: &CheckResult| {
-        if rep.init_label.borrow().is_none() {
+        if rep.init_label.borrow().is_none() && !r.continued {
             post_violation(rep, model, r);
         }
     };

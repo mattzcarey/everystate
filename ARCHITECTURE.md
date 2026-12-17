@@ -121,6 +121,7 @@ and giving each check a fresh instance in a worker thread.
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
 | `src/community.rs` | The remaining CommunityModules operators (Json, CSV, IOUtils, CBOR, SVG, GraphViz, graphs, ...), and some that TLC evaluates from their TLA+ definitions (`or_definition`), in Rust, with TLC's FP64 fingerprint of a value for `DotDiGraph` (`Fp64`; the polynomial is that of `-fp`, `FP_INDEX`). Host access goes through `ev.host`. |
 | `src/checker.rs` | `Checker`: fingerprint set, initial states, the sequential search loop (on rows of ids in the flat case: `IdStore`, `successors_ids`), invariants, constraints, symmetry, traces, the recorded state graph (`Steps`). |
+| `src/continuation.rs` | `-continue`: reports a violation in the middle of the search, with its behaviour found again. See "Going on after a violation". |
 | `src/codec.rs` | States and values as bytes (`ser_var`, `ser_state`, `De`): how states cross threads and how the state store keeps them. A string is written as a code, its number among the strings written so far in the process (`put_str`): its id is a place among all the tokens TLC interns and would take two or three bytes. |
 | `src/store.rs` | The state store: the provider interface (`StateStore`), the search's side of it (`Stored`: records, chunks), and the SQL providers (`sql`: the schema, the statements, the SQLite file of `-store sqlite:FILE`). See "The state store". |
 | `src/par.rs` | `-workers N`: value numbers (`Dict`), worker threads and which values a worker keeps (`Nums::end_level`), the level-by-level merge, in the flat case the claim of new states by segment of the fingerprint set (`level_ids`), and for a recorded graph the states as rows of ids (`to_rows`). |
@@ -1119,6 +1120,26 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
 - **Not modelled**: when TLC's second pass over the initial states fails inside a value's own code
   (a tuple applied outside its domain, a stack overflow) it goes on and counts every initial state.
 
+## Going on after a violation
+
+With `-continue` (`CheckOptions::continuation`, `continuation.rs`) a violated invariant or action property
+does not end the search. `Checker::violation` marks the result `continued`, and `Checker::go_on` hands it
+to `Events::violation` at once; nothing is kept of it. The run's own result is then "ok", as TLC's, which
+`-json` (`cli::or_violation`) and `everystate test` (`suite::first_violation`) replace by the first violation.
+
+- **A state that is expanded may violate an invariant.** So `invariants_known` does not take a conjunct
+  that the step left alone for true, and the invariants of an initial state after its first broken one
+  (TLC reports them all) are evaluated by the tree-walker, since a plan counts on those before it.
+- **The behaviour.** States are released as in any safety check, but for the initial ones (rows of ids).
+  `Checker::behaviour` finds them again and keeps, per level, the state on the last behaviour and its
+  siblings. Violations come in the order of the states, so those of one level expand no ancestor twice;
+  `rebuild_trace` for each would be quadratic with many initial states or many successors of one state.
+- **Workers** do not hand a violation back. They mark the state they are expanding and go on
+  (`par::stops`), and the main thread takes the steps of the marked states again, in order, to report
+  them (`report_marked`): after the level, and in the merge before a check of temporal properties. A
+  state outside the constraints is reported every time it is generated, so `Firsts` does not drop it.
+  `steps_again` and `report_steps` must do with a successor what the loop of `Checker::search` does.
+
 ## Trace, CounterExample and the postconditions
 
 `TLCExt!Trace` is the behaviour from an initial state to the state the evaluator is in, a sequence of
@@ -1656,7 +1677,7 @@ Read by the binary:
 | `EVERYSTATE_VERIFY_DELTAS` | Check every fingerprint the step cache computes from changes against the one of the successor built (testing; slow). |
 | `EVERYSTATE_LNCHECK_FIRST` | Number of expanded states at the first periodic liveness check (default 65536). Test hook. |
 | `EVERYSTATE_STORE_CHUNK` | Bytes per chunk of `-store sqlite:FILE` (default 65536). Test hook: with small chunks a small model reads its states back from the database. |
-| `EVERYSTATE_SIM_REPLAY=1` | Simulation replays every trace it reports against the exhaustive successor function (self-check used by `scripts/gates/simulate-check.mjs`). |
+| `EVERYSTATE_SIM_REPLAY=1` | Simulation replays the trace it ends with against the exhaustive successor function (self-check used by `scripts/gates/simulate-check.mjs`). |
 
 Read by the launcher and the scripts:
 
@@ -1671,7 +1692,7 @@ Read by the launcher and the scripts:
 ## Tests and gates
 
 `npm test` needs only the built binary and `wasm/everystate.wasm`: unit tests of the CLI, pretty-printer,
-PlusCal translator, simulation, conformance, liveness (`liveness.test.ts`, `lncheck.test.ts`), the coverage report (`coverage.test.ts`), the suite runner and `checkSuite` (`suite.test.ts`) and the WebAssembly API (`test/*.test.ts`), the
+PlusCal translator, simulation, conformance, liveness (`liveness.test.ts`, `lncheck.test.ts`), the coverage report (`coverage.test.ts`), `-continue` (`continue.test.ts`), the suite runner and `checkSuite` (`suite.test.ts`) and the WebAssembly API (`test/*.test.ts`), the
 regression suite (`test/regress.test.ts`), the community-module fixtures (`test/community.mjs`) and the
 worker tests (`test/workers.mjs`). `test/store.test.ts` compares the state store with memory; its
 native half runs only when the binary was built with `--features sqlite` (CI builds that after the
