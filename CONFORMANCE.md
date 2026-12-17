@@ -163,6 +163,9 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
     nothing is added for the behaviour printed; neither was compared with TLC.
 - `-continue`: the violations, their order and behaviours, the counts and the exit status 0 are TLC's
   (docs/TLC_NOTES.md 4.5). Different:
+  - With several workers the violations of a level are printed when the level is done; TLC, and one
+    worker, print each as it is found. A run that is killed or runs out of memory in that level does not
+    show them. With `-json` such a run shows no violation at all, with any number of workers.
   - What ends the run is reported once, with the exit status it has without the option. TLC's
     `-continue` also turns off its guard against a second report, so it prints an evaluation error up
     to four times, with the violations of its second pass in between, and exits with the status of the

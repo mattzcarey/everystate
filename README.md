@@ -404,9 +404,10 @@ searches on, through the violating states too, so `-dump` writes the whole graph
 violated property and an evaluation error still end the run. **A run that gets to its end says "No error
 has been found" and exits with 0 whatever it printed before, as TLC does.** To fail on a violation use
 `-json` or `everystate test`: their result is the first violation, as without the option, with the
-final counts (or the evaluation error, if one ends the run). With `-workers N` the search stays
-parallel and prints the same, a level at a time; an ALIAS with `TLCGet`, `Trace` or an effect sends it
-back to one worker. `-simulate` goes on with the next behaviour, also after a deadlock.
+final counts (or only the error, if one ends the run). With `-workers N` the search stays parallel
+and prints the same, but the violations of a level only when that level is done: a run that is killed
+or runs out of memory before then does not show them. An ALIAS with `TLCGet`, `Trace` or an effect
+sends it back to one worker. `-simulate` goes on with the next behaviour, also after a deadlock.
 
 `-coverage N` (TLC: a report every N minutes and at the end) prints TLC's report once, at the end,
 where TLC prints its last one: a line for the initial predicate and one for each action,
