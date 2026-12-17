@@ -363,7 +363,10 @@ fp(state) = mix64((sum over variables of term(i, value_i), mod 2^64) xor 0x243F6
 ```
 
 `mix64` is the splitmix64 finaliser; `entry_term` and `elem_term` are one 128-bit multiplication each,
-folded (`value.rs`, `mum`). Because the fingerprint is a sum, a successor's fingerprint is its parent's
+folded and put through that finaliser (both are in `value.rs`). A term of a sum has to be mixed that well: the
+product alone is nearly linear in a small number, which gave `{121, 137}` and `{32, 222}` one word, and
+states were dropped (`fingerprint-...` in `test/regress/cases.mjs`).
+Because the fingerprint is a sum, a successor's fingerprint is its parent's
 with the terms of the changed variables replaced (`row_fingerprint`); an unchanged variable costs one
 comparison. Because a composite's word is a sum too, the word of a value changed in a few places is the
 old word with those terms replaced: a step-cache hit computes a successor's fingerprint from its

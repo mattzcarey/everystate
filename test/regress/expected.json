@@ -389,6 +389,21 @@
   "generated": null,
   "distinct": null
  },
+ "fingerprint-of-sets": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "fingerprint-of-tuples": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "fingerprint-of-flags": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
  "issue61-tlcfp-distinguishes-values": {
   "exit": 12,
   "generated": 2,

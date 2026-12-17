@@ -2361,19 +2361,21 @@ pub fn fn_tag(n: usize) -> u64 {
 pub fn set_tag(n: usize) -> u64 {
     mix_word(0x05E7_5E75_0000_0007 ^ ((n as u64) << 8))
 }
-/// The folded 128-bit product of `a` and `b` (as wyhash mixes two words): one multiplication.
+/// One term of such a sum: the folded 128-bit product of `a` and `b`, mixed. The product alone is not
+/// enough: it is nearly linear in a small number, so that sums of different terms come out equal
+/// (those of `{121, 137}` and `{32, 222}` do).
 #[inline]
-fn mum(a: u64, b: u64) -> u64 {
+fn term(a: u64, b: u64) -> u64 {
     let m = (a as u128).wrapping_mul(b as u128);
-    (m as u64) ^ ((m >> 64) as u64)
+    mix_word((m as u64) ^ ((m >> 64) as u64))
 }
 #[inline]
 pub fn entry_term(wk: u64, wv: u64) -> u64 {
-    mum(wk ^ 0xA076_1D64_78BD_642F, wv ^ 0xE703_7ED1_A0B4_28DB)
+    term(wk ^ 0xA076_1D64_78BD_642F, wv ^ 0xE703_7ED1_A0B4_28DB)
 }
 #[inline]
 pub fn elem_term(we: u64) -> u64 {
-    mum(we ^ 0x8EBC_6AF0_9C88_C6E3, 0x5899_65CC_7537_4CC3)
+    term(we ^ 0x8EBC_6AF0_9C88_C6E3, 0x5899_65CC_7537_4CC3)
 }
 /// The words of an integer and a string (as `value_word` has them).
 #[inline]
@@ -2733,5 +2735,29 @@ pub fn fmt_into(v: &Value, o: &mut String) {
         Value::DefRef(d) => o.push_str(&format!("<operator {}>", d.def.name)),
         Value::LazyFcn(_) => o.push_str("<lazy function>"),
         Value::Thunk(_) => o.push_str("<operator>"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fault in the words shows in 32 of their bits long before two of them are equal: of 2^17 random
+    /// words, two pairs agree in any given 32 bits.
+    #[test]
+    fn words_of_similar_values_look_random() {
+        let families: [(&str, fn(i64, i64) -> Value); 3] = [
+            ("sets", |a, b| SetV::of(vec![Value::Int(a), Value::Int(b)])),
+            ("tuples", |a, b| Value::Tuple(TupleV::rc(vec![Value::Int(a), Value::Int(b)]))),
+            ("functions", |a, b| make_fcn(&[Value::Int(a), Value::Int(b)], vec![Value::Bool(true); 2])),
+        ];
+        for (name, make) in families {
+            let words: Vec<u64> = (0..512).flat_map(|b| (0..b).map(move |a| value_word(&make(a, b)).unwrap())).collect();
+            for shift in [0, 16, 32] {
+                let distinct: std::collections::HashSet<u32> = words.iter().map(|w| (w >> shift) as u32).collect();
+                let repeated = words.len() - distinct.len();
+                assert!(repeated < 16, "{}: {} words repeat the 32 bits from bit {}", name, repeated, shift);
+            }
+        }
     }
 }
