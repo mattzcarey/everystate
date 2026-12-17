@@ -118,6 +118,7 @@ and giving each check a fresh instance in a worker thread.
 | `src/compile.rs` | Actions, invariants and state constraints compiled to closures; the step cache's recording and its on/off policy. |
 | `src/stepcache.rs` | The step cache: its set-associative table of templates and leaves keyed on value ids, the entry format (successors as ids, or as changes with their words), and the memos of changes applied (`Applied`, `Words`, `Located`). |
 | `src/stepmemo.rs` | Action properties, invariants and state constraints in a search on ids: which variables a predicate reads (`Reads`), the conjuncts of an invariant, and the memo of the value combinations a predicate was found to hold for (`StepMemo`). See "The flat path". |
+| `src/mapping.rs` | What an instance substitutes for a variable, remembered by the values of the variables it reads (`Mapping`). See "Refinement mappings". |
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
 | `src/community.rs` | The remaining CommunityModules operators (Json, CSV, IOUtils, CBOR, SVG, GraphViz, graphs, ...), and some that TLC evaluates from their TLA+ definitions (`or_definition`), in Rust, with TLC's FP64 fingerprint of a value for `DotDiGraph` (`Fp64`; the polynomial is that of `-fp`, `FP_INDEX`). Host access goes through `ev.host`. |
 | `src/checker.rs` | `Checker`: fingerprint set, initial states, the sequential search loop (on rows of ids in the flat case: `IdStore`, `successors_ids`), invariants, constraints, symmetry, traces, the recorded state graph (`Steps`). |
@@ -953,6 +954,29 @@ parts of it must stay in step:
   clears `gen` while they run. Anything new that `enumerate` keeps in the evaluator across a call of its
   continuation has to be put back there too.
 
+## Refinement mappings
+
+With `I == INSTANCE Abstract WITH token <- e`, the thunk for `token` keeps the value of `e` for one
+state and never under a prime, so `[I!Next]_I!vars` would evaluate `e` several times on every step.
+Where the thunk has no value, `Evaluator::force_mapped` first asks a `Mapping` (`mapping.rs`, kept on the
+node of `e`), which has the values of `e` by the values of the variables it reads. It is asked wherever
+the variable is evaluated: in action properties, invariants, fairness conditions, actions, simulation.
+(Not for the key of a `StepMemo`, which evaluates `e` once per step: that made `Refines` 12% slower.)
+What makes it right:
+
+- `e` is a function of those variables and of nothing else: it stands in no context (an instance
+  without parameters, not in a LET or inside another instance), and `stepmemo::Reads` can tell what it
+  reads, so it reaches no ENABLED and no operator with an effect or a register.
+- The key is the values, compared in full and by form (`1..2` is not `{1, 2}`), not a state: it does not
+  matter which state the evaluator is in, or that the state is still being built.
+- A value with something left to evaluate (a lazy set or function) is not kept, nor is an error, and a
+  value found counts as a read of the state (rule 2).
+
+`e` is still evaluated only where it is used. An `e` that binds no name (`x`, `r.f`, `Len(q)`) has no memo,
+and there is none with `EVERYSTATE_EVAL=tree`. A memo is emptied when it holds about 2^16 values, parts
+included (a few MB per mapping and thread, or one entry if that is larger), and before a worker lets go
+of values (`Nums::end_level`).
+
 ## Which states are kept
 
 A safety check reads a state it has already expanded for one thing only: to print a counterexample.
@@ -1645,7 +1669,7 @@ Read by the binary:
 
 | variable | effect |
 |---|---|
-| `EVERYSTATE_EVAL=tree` | Tree-walker only: no compiled plans, no step cache. |
+| `EVERYSTATE_EVAL=tree` | Tree-walker only: no compiled plans, no step cache, no memo of refinement mappings. |
 | `EVERYSTATE_STEP_CACHE` | `off`: no step cache. `always`: every unit uses it whether or not it pays (testing). `on`: as the default, and also with `EVERYSTATE_EVAL=tree` (which then still compiles). |
 | `EVERYSTATE_STEP_CACHE_MB` | Budget of the step cache per worker in MB (default 32); also what a trial may add to the table of values on a thread that keeps no states. |
 | `EVERYSTATE_EVAL_STATS` | Print on standard error, at the end, how many evaluations were compiled, redone or fell back, and the step cache's counters. |

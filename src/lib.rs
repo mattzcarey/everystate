@@ -18,6 +18,7 @@ mod host;
 mod intern;
 mod lexer;
 mod liveness;
+mod mapping;
 mod model;
 mod modules;
 #[cfg(not(target_arch = "wasm32"))]

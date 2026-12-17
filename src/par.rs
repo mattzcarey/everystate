@@ -287,6 +287,8 @@ impl Nums {
         if self.pause > 0 {
             self.pause -= 1;
         } else {
+            // (a value that something holds now is not tried again)
+            crate::mapping::forget_all();
             for &id in &self.before {
                 if self.met[id as usize] != self.level {
                     self.let_go += crate::hashcons::release(id, self.nums[id as usize] - 1) as u64;
