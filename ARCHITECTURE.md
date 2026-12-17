@@ -390,7 +390,9 @@ does) to a state, and fingerprints the least image. The search keeps the first s
 fingerprint, not that image, so any fingerprint that exactly the symmetric states share gives the same
 counts and traces. `Symmetry::orbit_sum` takes the image whose *words* are least, variable by variable,
 the small variables first. A word is a sum, so that of an image is computed without building or sorting
-the image (`image_word`), and is remembered by the word of the value in a table of a fixed size.
+the image (`image_word`), and is remembered in a table of a fixed size. The key there is a number that
+only equal values have (`Numbers`): the tag of an interned value, else that of a value met lately (about
+4 MB of them are kept) which is the same node or equal to it by `val_eq`.
 
 The images are built and compared (`least_image`) only where that shows:
 
@@ -400,7 +402,8 @@ The images are built and compared (`least_image`) only where that shows:
   the kind of the first value met at each *place* of a variable (its elements, the field `f` of those
   with certain field names, ...). Only parts at one place are compared with each other, so nothing can
   fail in a state whose parts all have the kind of their place. The kinds are learnt afresh, between two
-  states, when there are many places or many states that do not fit.
+  states, when there are many places or many states that do not fit. A place is named by a hash; two
+  with one name are one place, which only adds comparisons.
 
 ## What TLC decides before the search
 
@@ -1650,11 +1653,9 @@ Where a rule was learned from a bug, the bug is named.
 
 4. **A cache compares full keys; a hash only finds the entry.** A step-cache hit compares the unit, the
    bound ids, the template version and the id found at every location; ids of one table are equal
-   exactly when the values are (see "Value ids"). The memo of permuted values (`Symmetry::image`)
-   confirms with `val_eq`. The exception is the fingerprint set itself, which is 64-bit hashes only, as
-   in TLC, with the collision probability printed, and with it the two tables by which the fingerprint is
-   computed under SYMMETRY (`symmetry::Memo`: a lookup is wrong as often as one in a set of 2^15
-   fingerprints). TLC's own `Unicode*Fingerprint` tests show what a
+   exactly when the values are (see "Value ids"). The symmetry memos (`Symmetry::image`, `Numbers`)
+   confirm with `val_eq`. The exception is the fingerprint set itself, which is 64-bit hashes only, as
+   in TLC, with the collision probability printed. TLC's own `Unicode*Fingerprint` tests show what a
    weak hash does there: TLC fingerprints strings by their low bytes and drops reachable states;
    everystate deliberately does not copy that (CONFORMANCE.md).
 

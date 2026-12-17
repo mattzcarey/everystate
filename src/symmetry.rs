@@ -6,7 +6,7 @@
 //! the words of the images (`value_word`), which are sums: no image is built, sorted or compared. What
 //! does show of TLC's comparisons is one that fails, so they are still made for a state where one might
 //! (`survey`).
-use crate::checker::{fp_sum, var_term};
+use crate::checker::{fp_sum, same_value, var_term};
 use crate::codec::FxBuild;
 use crate::intern::{model_type, StrId, R};
 use crate::value::*;
@@ -21,9 +21,10 @@ pub struct Symmetry {
     moved: Vec<bool>,
     /// Each of `perms` is one-to-one and keeps the type of a model value (TLC asks for neither).
     proper: bool,
-    /// `image_word`, by the word of the value and the permutation
+    numbers: Numbers,
+    /// `image_word`, by the value and the permutation
     words: Memo<u64>,
-    /// `survey`, by the word of the value and the place
+    /// `survey`, by the value and the place
     surveys: Memo<Survey>,
     /// the kind of the first value met at each place (`survey`), and how many states were `MIXED` since
     kinds: HashMap<u64, Kind, FxBuild>,
@@ -36,20 +37,67 @@ pub struct Symmetry {
     best: Vec<u32>,
 }
 
-/// Results by a 64-bit key; one takes the slot of another. The key is made of the word of a value, and
-/// stands for the value as it does in the fingerprint being computed.
-struct Memo<T>(Vec<(u64, T)>);
+/// Numbers for composite values, to remember results by: two values with one number are equal. (One
+/// value may get several, and no number is given out twice.)
+#[derive(Default)]
+struct Numbers {
+    /// by word: a value met lately that is not interned, and its number
+    recent: HashMap<u64, (Value, u64), FxBuild>,
+    /// bytes of the nodes put in `recent`, about
+    bytes: usize,
+    given: u64,
+}
+impl Numbers {
+    #[inline(always)]
+    fn of(&mut self, v: &Value, word: u64) -> u64 {
+        match crate::hashcons::tag(v) {
+            0 => match self.recent.get(&word) {
+                Some((kept, number)) if same_value(kept, v) => *number,
+                _ => self.keep(v, word),
+            },
+            tag => tag,
+        }
+    }
+    #[inline(never)]
+    fn keep(&mut self, v: &Value, word: u64) -> u64 {
+        let (kept, number) = self.recent.entry(word).or_insert((Value::Undef, 0));
+        // the word only finds the entry; equality decides
+        if *number == 0 || !matches!(val_eq(kept, v), Ok(true)) {
+            // (above the tags of interned values)
+            *number = 1 << 63 | self.given;
+            self.given += 1;
+        }
+        // (also in place of an equal one: this node is asked about again for the next permutation)
+        *kept = v.clone();
+        self.bytes += 96 + if is_interval(v) { 0 } else { size(v).unwrap_or(0) * std::mem::size_of::<Value>() };
+        *number
+    }
+    /// Lets go of the values when they take too much memory.
+    fn trim(&mut self) {
+        if self.bytes > 4 << 20 {
+            self.recent.clear();
+            self.bytes = 0;
+        }
+    }
+}
+
+/// Results by the number of a value (`Numbers`) and a permutation or a place; one takes the slot of another.
+struct Memo<T>(Vec<((u64, u64), T)>);
 impl<T: Copy + Default> Memo<T> {
     const SLOTS: usize = 1 << 15;
     fn new() -> Self {
-        Memo(vec![(0, T::default()); Self::SLOTS])
+        Memo(vec![((0, 0), T::default()); Self::SLOTS])
     }
-    fn get(&self, key: u64) -> Option<T> {
-        let (k, x) = self.0[key as usize % Self::SLOTS];
+    /// (the permutations of a value are next to each other)
+    fn slot(key: (u64, u64)) -> usize {
+        (key.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - Self::SLOTS.ilog2())).wrapping_add(key.1) as usize % Self::SLOTS
+    }
+    fn get(&self, key: (u64, u64)) -> Option<T> {
+        let (k, x) = self.0[Self::slot(key)];
         (k == key).then_some(x)
     }
-    fn put(&mut self, key: u64, x: T) -> T {
-        self.0[key as usize % Self::SLOTS] = (key, x);
+    fn put(&mut self, key: (u64, u64), x: T) -> T {
+        self.0[Self::slot(key)] = (key, x);
         x
     }
 }
@@ -89,6 +137,7 @@ impl Symmetry {
             perms,
             moved,
             proper: group.iter().all(|p| p.keys().collect::<HashSet<_>>() == p.values().collect() && p.iter().all(|(x, y)| model_type(*x) == model_type(*y))),
+            numbers: Numbers::default(),
             words: Memo::new(),
             surveys: Memo::new(),
             kinds: Default::default(),
@@ -107,6 +156,7 @@ impl Symmetry {
         if !self.proper || vals.iter().any(|v| value_word(v).is_err()) {
             return fp_sum(self.least_image(vals, false)?.as_deref().unwrap_or(vals));
         }
+        self.numbers.trim();
         // (the kinds are learnt afresh when there are many places, or when they do not fit: those met
         // first may be of placeholders in the initial state)
         if self.kinds.len() > 1 << 14 || self.mixed > 256 {
@@ -165,8 +215,7 @@ impl Symmetry {
         if p == 0 || v.meta().is_none() {
             return Ok(word);
         }
-        // (the images of a value are in slots next to each other)
-        let key = word.wrapping_add(p as u64);
+        let key = (self.numbers.of(v, word), p as u64);
         match self.words.get(key) {
             Some(w) => Ok(w),
             None => self.composite_image_word(v, p).map(|w| self.words.put(key, w)),
@@ -174,7 +223,7 @@ impl Symmetry {
     }
     #[inline(never)]
     fn composite_image_word(&mut self, v: &Value, p: u32) -> R<u64> {
-        if matches!(v, Value::Set(s) if matches!(s.k, SetK::Interval(..))) {
+        if is_interval(v) {
             return value_word(v);
         }
         let word = word_of_parts(v, |x| self.image_word(x, p))?;
@@ -186,8 +235,8 @@ impl Symmetry {
     /// can be compared with each other, as an image of a variable is sorted or compared with another,
     /// are at the same one. So no such comparison fails for a variable that is not `MIXED`.
     fn survey(&mut self, v: &Value, at: u64) -> R<Survey> {
-        let key = value_word(v)? ^ at;
-        if let Some(found) = self.surveys.get(key) {
+        let key = if v.meta().is_some() { Some((self.numbers.of(v, value_word(v)?), at)) } else { None };
+        if let Some(found) = key.and_then(|key| self.surveys.get(key)) {
             return Ok(found);
         }
         // (functions of different sizes are compared no further; the long ones share their places)
@@ -243,7 +292,7 @@ impl Symmetry {
             _ => unreachable!("a value with a word"),
         };
         found |= kind.map_or(0, |kind| self.meet(kind, at));
-        Ok(self.surveys.put(key, found))
+        Ok(key.map_or(found, |key| self.surveys.put(key, found)))
     }
     /// A value of this kind is at the place `at`.
     fn meet(&mut self, kind: Kind, at: u64) -> Survey {
@@ -309,9 +358,14 @@ impl Symmetry {
     }
 }
 
-/// The name of place number `n` below the place `at` (`Symmetry::survey`).
+/// The name of place number `n` below the place `at` (`Symmetry::survey`). Two places with one name are
+/// one place, which can only make more states `MIXED`.
 fn place(at: u64, n: usize) -> u64 {
     var_term(n, at)
+}
+
+fn is_interval(v: &Value) -> bool {
+    matches!(v, Value::Set(s) if matches!(s.k, SetK::Interval(..)))
 }
 
 /// The number of elements or keys of `v`, which no permutation changes.
@@ -394,6 +448,23 @@ mod tests {
             12 | 13 => make_fcn_from_pairs((0..n).map(|_| Ok((part(0)?, part(1)?))).collect::<R<_>>()?)?,
             _ => make_fcn_from_pairs(models.iter().map(|m| Ok((Value::Model(*m), part(0)?))).collect::<R<_>>()?)?,
         })
+    }
+
+    #[test]
+    fn values_with_one_word_are_told_apart() {
+        let [a, b] = ["m1", "m2"].map(str_id);
+        let mut sym = Symmetry::new(&[HashMap::from([(a, b), (b, a)])]);
+        let pair = |m, x: &Value| Value::Tuple(TupleV::rc(vec![Value::Model(m), x.clone()]));
+        for (x, found) in [(Value::Int(1), MOVED), (Value::Bool(true), MOVED | MIXED), (Value::Int(2), MOVED)] {
+            let v = pair(a, &x);
+            v.meta().unwrap().h.set(7);
+            assert_eq!(sym.image_word(&v, 1).unwrap(), value_word(&pair(b, &x)).unwrap());
+            assert_eq!(sym.survey(&v, 0).unwrap(), found);
+            // (an equal node has the same number; and so by its tag, once it is interned)
+            assert_eq!(sym.numbers.of(&pair(a, &x), 7), sym.numbers.of(&v, 7));
+            let v = crate::hashcons::canon(&v).unwrap();
+            assert_eq!(sym.image_word(&v, 1).unwrap(), value_word(&pair(b, &x)).unwrap());
+        }
     }
 
     #[test]

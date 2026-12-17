@@ -541,7 +541,7 @@ pub(crate) fn fp_sum(vals: &[Value]) -> R<u64> {
 }
 /// The two values are certainly equal: the same scalar or the same shared composite.
 #[inline]
-fn same_value(a: &Value, b: &Value) -> bool {
+pub(crate) fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Bool(x), Value::Bool(y)) => x == y,
