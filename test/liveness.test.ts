@@ -239,8 +239,25 @@ test('Gossip with -lncheck off: the search evaluates no predicate (peak memory)'
   const { status, out, peak } = await peakOf('Gossip', gossip(3, 'Spec', 'Converge Spread'), ['-lncheck', 'off']);
   assert.equal(status, 0, out.slice(-2000));
   assert.match(out, /^616414 states generated, 204041 distinct states found, 0 states left on queue\.$/m);
-  assert.ok(peak > 30, `no reading of the peak memory (${peak} MB)`);
+  assert.ok(peak > 10, `no reading of the peak memory (${peak} MB)`);
   assert.ok(peak < 62, `peak resident memory ${peak.toFixed(0)} MB`);
+});
+
+// With the states kept the graph is held once, without repeated steps (Dense.tla): the run needs 40 MB,
+// and needed 100 MB when the search kept every step too. Exit statuses and counts are Java TLC's.
+const dense = (prop: string, k: number, d: number) => `CONSTANTS K = ${k}\nD = ${d}\nSPECIFICATION Spec\nPROPERTY ${prop}\nCHECK_DEADLOCK FALSE\n`;
+test('Dense: the steps are not kept beside the graph (peak memory)', { skip: !fs.existsSync('/proc/self/status') }, async () => {
+  const { status, out, peak } = await peakOf('Dense', dense('Ends', 100000, 30), [], { EVERYSTATE_STEP_CACHE: 'off' });
+  assert.equal(status, 0, out.slice(-2000));
+  assert.match(out, /^6000001 states generated, 100030 distinct states found, 0 states left on queue\.$/m);
+  assert.ok(peak > 0 && peak < 75, `peak resident memory ${peak.toFixed(0)} MB`);
+});
+test('Dense: repeated steps count as generated when a predicate cannot be evaluated', () => {
+  for (const [args, env] of [[[], {}], [[], OFTEN], [['-dump', 'states'], {}], [['-workers', '3'], { ...PAR, ...OFTEN }]] as [string[], Record<string, string>][]) {
+    const r = check('Dense', dense('Fails', 20, 3), args, env);
+    assert.equal(r.status, 255, r.stdout);
+    assert.match(r.stdout, /^43 states generated, 10 distinct states found, 3 states left on queue\.$/m);
+  }
 });
 
 // Temporal properties checked without the states (issue 101). Where the fairness conditions are of actions

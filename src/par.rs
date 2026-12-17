@@ -1790,7 +1790,7 @@ fn merge_state(ck: &mut Checker, de: &RefCell<De>, c: &ChunkOut, k: usize, at: &
         t.count(c.acts_of(k));
     }
     if record && ck.bits.is_none() {
-        ck.steps.begin(sid);
+        ck.begin_steps(sid);
     }
     let mut fresh = 0u32;
     for _ in 0..entries {

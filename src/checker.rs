@@ -815,6 +815,8 @@ pub struct Steps {
     start: Vec<usize>,
     to: Vec<u32>,
     act: Vec<u32>,
+    /// how many steps are no longer in `to` and `act` (`forget`); `start` counts them
+    gone: usize,
     /// the real successor state of each step, as a row of ids (only with VIEW/SYMMETRY + liveness)
     real: Option<IdStore>,
 }
@@ -827,7 +829,13 @@ impl Steps {
     #[inline]
     pub(crate) fn begin(&mut self, sid: usize) {
         assert_eq!(self.start.len(), sid, "the state graph is recorded in the order of the states");
-        self.start.push(self.to.len());
+        self.start.push(self.gone + self.to.len());
+    }
+    /// The steps pushed so far are not read again: only how many each state had is kept (`of`).
+    fn forget(&mut self) {
+        self.gone += self.to.len();
+        self.to.clear();
+        self.act.clear();
     }
     #[inline]
     pub(crate) fn push(&mut self, to: u32, act: u32) {
@@ -849,6 +857,7 @@ impl Steps {
         self.real.is_some()
     }
     pub(crate) fn clear(&mut self) {
+        self.gone = 0;
         self.start.clear();
         self.to.clear();
         self.act.clear();
@@ -856,22 +865,27 @@ impl Steps {
             *r = IdStore { nv: r.nv, ..Default::default() };
         }
     }
-    /// Where the steps of state `i` are in `to`, `act` and `real`.
+    /// The numbers of the steps of state `i`, among all steps.
     #[inline]
     pub fn of(&self, i: usize) -> std::ops::Range<usize> {
-        match self.start.get(i) {
-            Some(&a) => a..self.start.get(i + 1).copied().unwrap_or(self.to.len()),
-            None => 0..0,
-        }
+        let start = |i: usize| self.start.get(i).copied().unwrap_or(self.gone + self.to.len());
+        start(i)..start(i + 1)
+    }
+    /// Where the steps of state `i` are in `to` and `act`.
+    #[inline]
+    fn held(&self, i: usize) -> std::ops::Range<usize> {
+        let steps = self.of(i);
+        assert!(steps.start >= self.gone, "the steps of a state that were not kept");
+        steps.start - self.gone..steps.end - self.gone
     }
     /// The states the steps of state `i` lead to, and the actions they are steps of.
     #[inline]
     pub fn to(&self, i: usize) -> &[u32] {
-        &self.to[self.of(i)]
+        &self.to[self.held(i)]
     }
     #[inline]
     pub fn act(&self, i: usize) -> &[u32] {
-        &self.act[self.of(i)]
+        &self.act[self.held(i)]
     }
     /// The real successor state of step `j` (a position in `of`), when those are kept.
     pub(crate) fn real(&self, j: usize) -> Option<StateRef> {
@@ -960,11 +974,14 @@ pub struct Checker<'a> {
     pub(crate) last_progress: f64,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) t_start: f64,
-    /// Periodic liveness checking: the temporal formulas with what earlier checks computed, and the
-    /// number of expanded states (`head`) at which the next check runs; usize::MAX = never, which is
+    /// The temporal formulas that will be checked, with their graph so far, and the number of
+    /// expanded states (`head`) at which the next periodic check runs; usize::MAX = never, which is
     /// all a model without temporal properties pays (one comparison per expanded state).
     pub(crate) live: Option<Box<crate::liveness::PreparedLiveness>>,
     pub(crate) live_next: usize,
+    /// Nothing reads the recorded graph but the checks of `live`, if any, which have it in a form of their
+    /// own: the steps of a state go there when the next state is expanded, and `steps` does not keep them.
+    pub(crate) steps_to_live: bool,
     /// Safety-shaped temporal properties, checked as each state is expanded (liveness.rs, `Onfly`); None
     /// when the model has none, which is all other models pay (one test per expanded state).
     pub(crate) onfly: Option<Box<crate::liveness::Onfly>>,
@@ -1179,6 +1196,7 @@ impl<'a> Checker<'a> {
             t_start: 0.0,
             live: None,
             live_next: usize::MAX,
+            steps_to_live: false,
             onfly: None,
             onfly_lost: None,
             live_levels: false,
@@ -1614,20 +1632,19 @@ impl<'a> Checker<'a> {
     /// The result for a predicate of a temporal formula that cannot be evaluated: TLC evaluates it when
     /// it has expanded state `s` (Worker.doNextCheckLiveness) or found the initial state `s` (`init`),
     /// and stops there, with the states it has by then. Without `s` it is not known where.
-    /// `again`: the states were not kept (`bits`). The states found again so far, and how many states
+    /// `again`: the states were not kept (`bits`); those found again so far. `reached`: how many states
     /// the steps of the states up to `s` lead to. `stack`: the nested expressions of the evaluation
     /// that failed, which TLC prints first where it has expanded a state (and only there says where).
-    pub(crate) fn live_failed(&self, e: &Fail, init: bool, s: Option<usize>, mut again: Option<(&mut std::collections::HashMap<u32, StateRef>, usize)>, stack: Option<String>) -> CheckResult {
+    pub(crate) fn live_failed(&self, e: &Fail, init: bool, s: Option<usize>, mut again: Option<&mut std::collections::HashMap<u32, StateRef>>, reached: usize, stack: Option<String>) -> CheckResult {
         let Some(s) = s else {
             let mut r = self.error(self.describe_err(e, true), None);
             r.exit = Some(Self::first_exit(e));
             return r;
         };
-        let reached = again.as_ref().map(|a| a.1);
-        let lost = reached.is_some();
+        let lost = again.is_some();
         let mut state = |i: usize| -> R<StateRef> {
             match &mut again {
-                Some((memo, _)) => self.state_again(i, memo),
+                Some(memo) => self.state_again(i, memo),
                 None => Ok(self.state_at(i)),
             }
         };
@@ -1662,16 +1679,8 @@ impl<'a> Checker<'a> {
         r.exit = Some(Self::first_exit(e));
         // the states found when `s` had been expanded: those its steps and the steps before lead to
         let m = self.model;
-        let (mut generated, mut distinct) = (self.init_generated, self.init_distinct as usize);
-        if lost {
-            distinct = distinct.max(reached.unwrap_or(0));
-        } else {
-            for i in 0..=s {
-                let to = &self.steps.to(i);
-                generated += to.len() as u64;
-                distinct = to.iter().fold(distinct, |d, &t| d.max(t as usize + 1));
-            }
-        }
+        let distinct = reached.max(self.init_distinct as usize);
+        let mut generated = self.init_generated + self.steps.of(s).end as u64;
         let constrained = !m.constraints.is_empty() || !m.action_constraints.is_empty();
         if constrained || lost {
             // (a step out of the model is not recorded, and counts as a state generated; without the
@@ -2122,6 +2131,16 @@ impl<'a> Checker<'a> {
     fn set_ids(&self) -> bool {
         // (a recorded graph names the state every step leads to)
         !self.lean || self.opts.record_graph
+    }
+    /// State `sid` of the recorded graph is about to be expanded (`Steps::begin`).
+    pub(crate) fn begin_steps(&mut self, sid: usize) {
+        if self.steps_to_live {
+            if let Some(live) = &mut self.live {
+                live.add_steps(&self.steps, sid);
+            }
+            self.steps.forget();
+        }
+        self.steps.begin(sid);
     }
     /// The level of state `i` (1: an initial state).
     pub fn level_of(&self, i: usize) -> u32 {
@@ -3483,7 +3502,7 @@ impl<'a> Checker<'a> {
                 self.states[sid].clone()
             };
             if record && self.bits.is_none() {
-                self.steps.begin(sid);
+                self.begin_steps(sid);
             }
             step_states.clear();
             let lvl = self.level_of(sid);

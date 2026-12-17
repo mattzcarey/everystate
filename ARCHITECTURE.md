@@ -1266,7 +1266,11 @@ instead, and the result is the same: verdict, counts, depth, counterexample.
 
 With temporal properties the search records the state graph (`Checker::steps`: for every expanded
 state the states its steps lead to and their actions, in flat arrays, eight bytes per step; with VIEW or
-SYMMETRY also the state each step really leads to, as a row of value ids). `liveness.rs` turns the negation of "fairness implies the
+SYMMETRY also the state each step really leads to, as a row of value ids). Unless `-dump` (or the `graph`
+option), `Onfly` or a formula with `TLCGet("level")` reads them there, the steps of a state move to the
+graph of the checks (`LiveGraph`) when the next state is expanded, and `steps` keeps only how many they
+were, and those rows (`Checker::steps_to_live`).
+`liveness.rs` turns the negation of "fairness implies the
 properties" into a disjunction of branches, each a tableau formula plus possible-error models of `[]<>`
 and `<>[]` conditions, as TLC does. A check (`check_group`) builds the product of the state graph and the
 tableau, finds its strongly connected components (edges that break a `<>[]` condition are left out) and
@@ -1375,11 +1379,11 @@ Where the values of the predicates come from is one of two things, decided befor
   taking a step again may have an effect ("Which states are kept"). `test/liveness.test.ts` compares
   the two on the same models.
 
-What a check holds while it runs, beyond the states and the steps: its own copy of the graph without
+What a check holds while it runs, beyond the states: the graph without
 repeated steps and with the stuttering step (`e_to`, `e_act`: five bytes per edge where the model has
 at most 255 actions, six where it has at most 65,535, `Narrow`; kept with the predicates' values
-from one periodic check to the next, `LiveGraph`; without the states this is the only
-copy, `LiveBits`), two bits per state or edge for every predicate evaluated (`Tri`), and for one branch
+from one periodic check to the next, `LiveGraph`; unless something else reads the steps this is the only
+copy), two bits per state or edge for every predicate evaluated (`Tri`), and for one branch
 at a time what `no_violation` needs per node of the product: four bytes for its number, a byte for
 whether its state is consistent with its particle and two bits, and its depth-first path. Only for a branch that is
 violated is the product graph built, which has several times the edges of the state graph: per node
@@ -1547,7 +1551,7 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   (`LivePlan::eval_state`), and give every step in the model its word (`LivePlan::step_word`, and
   under VIEW or SYMMETRY its class); `Checker::search` and `par::merge_state` hand them to
   `LiveBits::state_done` once per expanded state, in the order of the state numbers. `state_done`
-  must make the edges that `Liveness::build_graph` makes of recorded steps (one per state reached,
+  must make the edges that `LiveGraph::extend` makes of recorded steps (one per state reached,
   or one per step when the states the steps lead to are told apart; then the stuttering step), since
   the counterexample depends on their order. A worker makes its own `LivePlan` from its own copy of
   the model, so `PreparedLiveness::new` and `plan` must number atoms and places the same way on every
@@ -1560,10 +1564,12 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   and `par::merge_state`). `test/liveness.test.ts` (Turns, Flips, Unkept) compares all of them.
   With `Checker::live_levels` both also give every state they evaluate in the level TLC has for it
   (`LevelAt`), and leave out the same stuttering steps (`Liveness::twin`); `Levels` compares them.
-- **The recorded graph** (`Steps`): `begin` is called once for every expanded state, in the order of the
+- **The recorded graph** (`Steps`): `Checker::begin_steps` is called once for every expanded state, in the order of the
   state numbers, by the loop of `Checker::search` and by `par::merge_state`, and `push_real` once per
-  step when the real successor states are kept. `liveness::build_graph` and `eval_le` rely on it: with
+  step when the real successor states are kept. `LiveGraph::extend` and `eval_le` rely on it: with
   real successor states the edges of a state are its recorded steps in their order, then stuttering.
+  Whatever reads `Steps::to` or `Steps::act` of an earlier state must turn `steps_to_live` off
+  (`model_check`); they panic otherwise.
 - **Where something is evaluated in a state of a behaviour**: outside the expansion of a state by
   `Checker::search`, say which behaviour leads there (`trace_here`), or `Trace` is that of the last
   place that did.
