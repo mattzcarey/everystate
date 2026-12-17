@@ -304,11 +304,7 @@ impl StepMemo {
     /// For a predicate on one state (a conjunct of an invariant), asked about the state a step leads
     /// to. None as for `of`. `room`: shared with the other such predicates of the model.
     pub(crate) fn of_state(ev: &Evaluator, e: N, ctx: &C, nvars: usize, room: &Rc<Room>) -> Option<StepMemo> {
-        let mut r = Reads::new(ev, nvars);
-        if !r.expr(e, false, ctx) || r.out[1].contains(&true) {
-            return None;
-        }
-        let reads: Vec<u32> = r.out[0].iter().enumerate().filter(|x| *x.1).map(|x| x.0 as u32).collect();
+        let reads = Reads::new(ev, nvars).of_state(e, ctx)?;
         let each = match &e.e {
             E::Op(K::In, a) => match &a[1].e {
                 E::Op(K::Powerset, s) => Some((&a[0], &s[0], Parts::Elems)),
@@ -542,6 +538,13 @@ pub(crate) fn conjuncts(ev: &Evaluator, e: N, ctx: &C, depth: u32, out: &mut Vec
     }
 }
 
+/// The variables that `e`, in no context, is a function of, for a `Mapping`. None as for `StepMemo::of_state`,
+/// and for an expression without a loop (`r.f`, `Len(q) + 1`, `Get(mem, 1)`): looking it up may cost more.
+pub(crate) fn mapping_reads(ev: &Evaluator, e: N) -> Option<Vec<u32>> {
+    let mut r = Reads { unprimed: true, ..Reads::new(ev, ev.nvars.get()) };
+    r.of_state(e, &None).filter(|_| r.loops)
+}
+
 /// Which variables evaluating an expression on a step may read: `out[0]` in the first state, `out[1]`
 /// in the second. It follows what the evaluator would: definitions, the substitutions of an instance,
 /// and what the names of a context stand for.
@@ -570,23 +573,29 @@ struct Reads<'a> {
     terms: Option<Vec<(Rc<Lazy>, bool)>>,
     /// something an instance substitutes was met
     via: bool,
+    /// a loop was met outside the constant definitions: a quantifier, a constructor, a recursion, an
+    /// operator given as an argument
+    loops: bool,
+    /// any prime is refused, so no recursive definition can put its arguments under one
+    unprimed: bool,
 }
 fn at(c: &C) -> usize {
     c.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize)
 }
 impl<'a> Reads<'a> {
     fn new(ev: &'a Evaluator, nvars: usize) -> Self {
-        Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000, terms: None, via: false }
+        Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000, terms: None, via: false, loops: false, unprimed: false }
+    }
+    /// The variables an expression on one state reads. None when it reads the next state, and as for `expr`.
+    fn of_state(&mut self, e: N, ctx: &C) -> Option<Vec<u32>> {
+        (self.expr(e, false, ctx) && !self.out[1].contains(&true)).then(|| self.out[0].iter().enumerate().filter(|x| *x.1).map(|x| x.0 as u32).collect())
     }
     /// `v`, what an instance substitutes for a variable, noted as a term (see `terms`): it is an
     /// expression on one state that reads two variables or more and gives the same every time.
     fn term(&mut self, v: &Value, primed: bool) -> bool {
         let (Some(terms), Value::Thunk(lz)) = (&self.terms, v) else { return false };
-        if !terms.iter().any(|t| Rc::ptr_eq(&t.0, lz)) {
-            let mut r = Reads::new(self.ev, self.out[0].len());
-            if !(r.expr(lz.e, false, &lz.ctx) && !r.out[1].contains(&true) && r.out[0].iter().filter(|&&b| b).count() >= 2) {
-                return false;
-            }
+        if !terms.iter().any(|t| Rc::ptr_eq(&t.0, lz)) && Reads::new(self.ev, self.out[0].len()).of_state(lz.e, &lz.ctx).is_none_or(|r| r.len() < 2) {
+            return false;
         }
         let terms = self.terms.as_mut().unwrap();
         if !terms.iter().any(|t| Rc::ptr_eq(&t.0, lz) && t.1 == primed) {
@@ -597,10 +606,15 @@ impl<'a> Reads<'a> {
     /// False when it cannot be told, or the expression has an operator that does not give the same
     /// every time (`compile::same_again`).
     fn expr(&mut self, n: N, primed: bool, ctx: &C) -> bool {
-        if self.left == 0 {
+        if self.left == 0 || primed && self.unprimed {
             return false;
         }
         self.left -= 1;
+        self.loops |= match &n.e {
+            E::App { args, r, .. } => matches!(r.get(), Res::Def(d) if args.len() < d.params.len() || d.resolved().builtin.get().is_some_and(|b| b.ops != 0)),
+            E::Let { defs, .. } => defs.iter().any(|d| matches!(d, LetDef::Def(d) if d.rec.is_some())),
+            e => matches!(e, E::Quant { .. } | E::FnDef { .. } | E::SetMap { .. } | E::Choose { .. } | E::SetFilter { .. } | E::Lambda { .. }),
+        };
         match &n.e {
             E::Op(K::Prime, a) => self.expr(&a[0], true, ctx),
             E::Op(K::Unchanged, a) => !primed && self.expr(&a[0], false, ctx) && self.expr(&a[0], true, ctx),
@@ -637,7 +651,9 @@ impl<'a> Reads<'a> {
                         }),
                     },
                     Res::Def(d) => {
+                        let loops = self.loops;
                         let under = self.def(d, primed, &base_of(ctx), false);
+                        self.loops = loops || self.loops && (!args.is_empty() || crate::modules::def_level(d) > 0);
                         self.again(under, args, ctx)
                     }
                     Res::Local => self.local(n, *name, primed, ctx),
@@ -746,7 +762,9 @@ impl<'a> Reads<'a> {
             _ => d,
         };
         if d.builtin.get().is_some() {
-            return crate::compile::builtin_same_again(d).then(Vec::new);
+            // (through an instance too, `apply_def` evaluates what the configuration replaces a builtin by)
+            let constant = |o: &'static Def| crate::modules::def_level(o) == 0 && o.body.get().is_some_and(crate::compile::same_again);
+            return (crate::compile::builtin_same_again(d) && d.over.get().is_none_or(constant)).then(Vec::new);
         }
         if let Some(inst) = &d.inst {
             if inst.nparams > 0 {
@@ -765,7 +783,10 @@ impl<'a> Reads<'a> {
         match self.under.get(&(me, at(base))) {
             Some(Some(u)) => return Some(u.clone()),
             // (a recursive definition, met again inside itself: any of its arguments may be)
-            Some(None) => return Some(vec![true; d.params.len()]),
+            Some(None) => {
+                self.loops = true;
+                return Some(vec![!self.unprimed; d.params.len()]);
+            }
             None => {}
         }
         self.under.insert((me, at(base)), None);

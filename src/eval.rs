@@ -1,6 +1,7 @@
 //! Expression evaluator and action (next-state / initial-state) enumerator. Port of eval.ts.
 use crate::ast::*;
 use crate::intern::*;
+use crate::mapping::Mapping;
 use crate::modules::{BFn, Builtin, Decl, Def};
 use crate::value::*;
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -1316,6 +1317,11 @@ impl Evaluator {
         }
     }
     fn force_cell(&self, e: N, ctx: &C, v: &RefCell<Value>, st: &Cell<u64>, lazy: bool) -> R<Value> {
+        self.cell_or(v, st, || if lazy { self.eval_lazy(e, ctx) } else { self.eval(e, ctx) })
+    }
+    /// The value a cell has for the state the evaluator is in, or else that of `eval`, which the cell keeps.
+    #[inline(always)]
+    fn cell_or(&self, v: &RefCell<Value>, st: &Cell<u64>, eval: impl FnOnce() -> R<Value>) -> R<Value> {
         let s = st.get();
         if s != 0 {
             if s == ANY {
@@ -1336,7 +1342,7 @@ impl Evaluator {
         // (while the initial states are enumerated, TLC evaluates such a value at every use: one with an
         // effect, as `PrintT` or `TLCSet`, or that reads a register or makes a random choice, is not kept)
         let fx = if self.init_mode.get() { effects() } else { 0 };
-        let val = if lazy { self.eval_lazy(e, ctx)? } else { self.eval(e, ctx)? };
+        let val = eval()?;
         if self.pr_touch.get() == p0 {
             if self.st_touch.get() == s0 {
                 *v.borrow_mut() = val.clone();
@@ -1359,6 +1365,26 @@ impl Evaluator {
     #[inline]
     pub fn force(&self, lz: &Lazy) -> R<Value> {
         self.force_cell(lz.e, &lz.ctx, &lz.v, &lz.st, false)
+    }
+    /// `force` of what an instance substitutes for a variable: evaluated only for values of the variables
+    /// it reads that its `Mapping` does not know.
+    fn force_mapped(&self, lz: &Lazy) -> R<Value> {
+        let Some(m) = Mapping::of(self, lz).filter(|_| self.kl.get() == 0) else { return self.force(lz) };
+        self.cell_or(&lz.v, &lz.st, || {
+            // (a value found counts as the read of the state it stands for)
+            let reads = if self.prime_depth.get() > 0 { &self.pr_touch } else { &self.st_touch };
+            let before = reads.get();
+            if let Some(v) = self.cur.borrow().with(|s| m.borrow().get(s)) {
+                reads.set(before + 1);
+                return Ok(v);
+            }
+            let v = self.eval(lz.e, &None)?;
+            // (not a constant, which the cell keeps, nor what may hold a string private to a worker)
+            if reads.get() != before && !impure_pending() {
+                self.cur.borrow().with(|s| m.borrow_mut().put(s, &v));
+            }
+            Ok(v)
+        })
     }
     pub fn force_lazy(&self, lz: &Lazy) -> R<Value> {
         self.force_cell(lz.e, &lz.ctx, &lz.v, &lz.st, true)
@@ -1880,6 +1906,7 @@ impl Evaluator {
                                 }
                             }
                             return match &b {
+                                Value::Thunk(lz) if d.is_var => self.force_mapped(lz),
                                 Value::Thunk(lz) => self.force(lz),
                                 Value::Closure(_) | Value::DefRef(_) => self.apply_op(&b, &self.mk_args(args, ctx)?),
                                 _ => Ok(b),

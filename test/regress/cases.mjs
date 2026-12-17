@@ -251,6 +251,10 @@ Inv == y[3] = y[1] + 5`) },
   ...[['CanJ', 'INVARIANT'], ['FairJ', 'PROPERTY']].map(([p, kind]) => ({ name: `enabled-substituted-nested-${p.toLowerCase()}`, also: ['EnabledSubst.tla', 'EnabledSubstMid.tla'],
     cfg: `INIT Init\nNEXT Next\n${kind} P\nCHECK_DEADLOCK FALSE\n`,
     tla: m('Subst', 'Naturals', `VARIABLE x\nI == INSTANCE EnabledSubstMid WITH a <- 0\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\nP == I!${p}`) })),
+  // a refinement mapping is remembered by the values it reads (src/mapping.rs); Mapped.tla says what each is for
+  ...['Holds', 'Broken', 'Fair', 'Unfair', 'Fails', 'Recursive', 'Level', 'Lazy', 'Form', 'Param', 'Nested', 'Replaced'].map((p) => ({
+    name: `mapping-${p.toLowerCase()}`, file: 'Mapped.tla', cfg: `SPECIFICATION Spec\nPROPERTY ${p}\nCONSTANT Source <- Turn\nCHECK_DEADLOCK FALSE\n` })),
+  { name: 'mapping-in-a-state-being-built', file: 'Mapped.tla', cfg: 'SPECIFICATION Partial\nCHECK_DEADLOCK FALSE\n' },
   ...[['label-not-found', 'F == lab:: 1', 'F!other'], ['label-without-bound-identifier', 'F == \\A i \\in {1} : lab:: i = 1', 'F!lab'], ['selector-of-missing-operand', 'F == <<1, 2>>', 'F!3']]
     .map(([n, def, e]) => ({ name: n, cfg: 'INIT Init\nNEXT Next\n', tla: m('T', 'Naturals', `VARIABLE b\n${def}\nInit == b = ${e}\nNext == UNCHANGED b`) })),
   // issue 59: `X <- [M]Def` where the specification reaches the standard module M only through another one
