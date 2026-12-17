@@ -745,6 +745,13 @@ const p60 = async (body: string, cfg: string, args: string[] = [], env: Record<s
   const file = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8');
   return { status: r.status, out: r.stdout, file, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 };
+// (TLC's count. Not among the regression cases, because the tree-walker has built `ok` by then and counts 10.)
+test('an action enters the body of a function that another argument uses whole', async () => {
+  const r = await p60("VARIABLES x, y\nInit == x = 0 /\\ y = 0\nTwo(a, b) == a => b\n"
+    + "Next == x >= 0 /\\ LET ok == [i \\in 0..1 |-> x >= 0 \\/ y >= 0] IN Two({ok} # {}, ok[0]) /\\ x' \\in 0..2 /\\ y' = 0", 'INIT Init\nNEXT Next\n');
+  assert.match(r.out, /^19 states generated, 3 distinct/m);
+  r.done();
+});
 const TWO = "VARIABLES x, y\nInit == x \\in {0, 1} /\\ y = \"a\"\nNext == \\/ x < 5 /\\ x' = x + 1 /\\ y' = y\n        \\/ x < 5 /\\ x' = x + 2 /\\ y' = \"b\"\n";
 const LINE = "VARIABLES x, y\nInit == x = 0 /\\ y = \"a\"\nNext == x < 3 /\\ x' = x + 1 /\\ y' = y\nSpec == Init /\\ [][Next]_<<x, y>>\n";
 // a state of a counterexample with its position, and an action as TLC's record of it
