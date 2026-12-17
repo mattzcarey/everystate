@@ -607,6 +607,7 @@ Prop == ${p}`) })),
     'function-assigned': "Sums(s) == LET f[i \\in 1..2] == IF i = 1 THEN s[1] ELSE f[i - 1] + s[i] IN f\nStep == x' = Sums(x)",
     'function-inside': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = [x EXCEPT ![1] = {f, <<1, 1>>}]",
     'function-subsets': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = SUBSET {f}",
+    'function-bound': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == \\E r \\in {[a |-> f]} : (r.a[2])' = y /\\ x' = x",
     'function-bag': "f[i \\in 1..2] == IF i = 1 THEN y + 1 ELSE f[i - 1]\nStep == IsABag(f) /\\ x' = x",
     'function-argument': "RECURSIVE S(_, _)\nS(g, n) == IF n = 0 THEN 0 ELSE g[n] + S(g, n - 1)\n"
       + "Step == LET f[i \\in 0..100000] == IF i = 0 THEN y ELSE f[i - 1] IN x' = <<S(f, 2), 1>>",
@@ -643,6 +644,43 @@ Inv == y = 0`) },
     'split-forall': "Next == \\E p \\in {1, 2} : LET A(i) == y' = i  K == {1} IN \\E j \\in K : (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
   }).map(([n, next]) => ({ name: 'primed-name-' + n, cfg: INV,
     tla: m('PrimedName', 'Naturals, Sequences', `VARIABLES x, y\nInit == x = 0 /\\ y = 0\n${next}\nInv == y = 0`) })),
+  // forms of a compiled action, each as it holds and as it fails. Walk changes `s` and `f`, so that the step
+  // cache meets the action again where only they differ; y' = 3 violates the invariant.
+  ...Object.entries({
+    'primed-changed': "s' = s \\cup {0} /\\ y' = Cardinality(s') /\\ f' = f",
+    'primed-unchanged': "Rest /\\ y' = f'[1] + f'[2] + 1",
+    'primed-kept': "LET n == Cardinality(s') IN s' \\in {{}, s} /\\ y' = n /\\ f' = f",
+    'primed-unassigned': "y' = (IF 2 \\in s THEN Cardinality(s') ELSE 0) /\\ Rest",
+    'all-assigned': "y' \\in 0..3 /\\ Rest /\\ y' < Cardinality(s) /\\ (y' = 0 \\/ y' < 2)",
+    'parameter': "\\E i \\in s : Put(i, 1) /\\ Put(y', i) /\\ Add(s, 0) /\\ Keep(<<f>>)",
+    'implies': "(1 \\in s => y' = 1 \\/ y' = 2) /\\ (1 \\notin s => y' = 0) /\\ Rest",
+    'subseteq': "{1} \\subseteq s /\\ s' \\subseteq s /\\ y' = 1 /\\ f' = f",
+    'subseteq-infinite': "(2 \\in s => Nat \\subseteq s) /\\ y' = 0 /\\ Rest",
+    'union': "y' = Cardinality(UNION {s, {f[1]}}) /\\ Rest",
+    'union-of-numbers': "y' = Cardinality(UNION (s \\ {0})) /\\ Rest",
+    'record-set': "\\E r \\in [zz : s, a : {f[1]}] : y' = r.zz + r.a /\\ r.zz > r.a /\\ Rest",
+    'replaced': "\\E i \\in C \\cap s : F[i] > 0 /\\ Set(y', Op(i)) /\\ Rest",
+    'operand': "y' = Pair(f[1])[2] + Table[f[2]][2] + [<<f>> EXCEPT ![1] = @[1]][1] /\\ Rest",
+    'application': "Pair(1 \\in s \\/ 2 \\in s)[2] /\\ y' = 1 /\\ Rest",
+    'assert': "Assert(Cardinality(s) < 4, \"size\") /\\ y' = Max(s \\cup {0}) /\\ Rest",
+    'assert-fails': "y' \\in 0..1 /\\ Assert(Cardinality(s) + y' < 3, \"size\") /\\ Rest",
+    'community-fails': "f[2] = 1 /\\ y' = Min(s) /\\ Rest",
+  }).map(([n, act]) => ({ name: 'compiled-' + n, cfg: INV + 'CONSTANTS C <- MC F <- MF Op <- MOp Set <- Put\n',
+    tla: m('Compiled', 'Naturals, FiniteSets, FiniteSetsExt, TLC', `CONSTANTS C, F, Op(_), Set(_, _)
+VARIABLES y, s, f
+MC == {1, 2}
+MF == [i \\in C |-> i - 1]
+MOp(i) == i + 1
+Pair(v) == <<0, v>>
+Table == [i \\in 0..1 |-> Pair(i)]
+Put(a, b) == a = b
+Add(q, e) == q' = q \\cup {e}
+Keep(v) == UNCHANGED v
+Rest == UNCHANGED <<s, f>>
+Walk == y' = y /\\ \\E i \\in 0..2 : (Add(s, i) /\\ f' = f) \\/ (i > 0 /\\ f' = [f EXCEPT ![i] = 1] /\\ s' = s)
+Init == y = 0 /\\ s = {} /\\ f = <<0, 0>>
+Next == Walk \\/ (${act})
+Inv == {y} \\subseteq 0..2`) })),
   // `x \in SUBSET S` and `x \subseteq S` in an invariant, remembered by element in a search on ids: an
   // element outside S that comes late is found, and a conjunct whose S reads a variable is not remembered
   { name: 'subset-memo', file: 'SubsetMemo.tla' },

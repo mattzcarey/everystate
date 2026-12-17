@@ -561,7 +561,7 @@ fn captures_ctx(v: &Value) -> bool {
 /// Does `v` hold, at any depth, something that is evaluated later (a lazy filter, a function that is
 /// not built, an operator)? What that will read is not counted when `v` is made, and its result stays
 /// in `v`: one made from `T == TLCGet(1)` answers in every state with the register of the first.
-fn delayed(v: &Value) -> bool {
+pub(crate) fn delayed(v: &Value) -> bool {
     fn set(s: &SetV) -> bool {
         match &s.k {
             SetK::Filter(_) => true,
@@ -2578,36 +2578,7 @@ impl Evaluator {
                 };
                 Ok(Value::Bool(r == (k == K::In)))
             }
-            K::Subseteq => {
-                let (mut x, mut y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
-                // SUBSET A \subseteq SUBSET B  iff  A \subseteq B
-                loop {
-                    let (bx, by) = match (&x.k, &y.k) {
-                        (SetK::Subset(bx), SetK::Subset(by)) => (bx.clone(), by.clone()),
-                        _ => break,
-                    };
-                    x = bx;
-                    y = by;
-                }
-                if !x.enumerable() {
-                    // (TLC refuses Nat, Int, STRING, Seq(S) and Any here, and enumerates any other set,
-                    // which refuses in its own words)
-                    if x.overridden() {
-                        return self.fail(format!("Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n{}", self.place(n)), n);
-                    }
-                    self.at_node(x.elems().map(|_| ()), n)?;
-                    return self.fail(format!("Attempted to check if the non-enumerable set {} is a subset of {}", fmt_set(&x), fmt_set(&y)), n);
-                }
-                if let (SetK::Interval(l1, h1), SetK::Interval(l2, h2)) = (&x.k, &y.k) {
-                    return Ok(Value::Bool(h1 < l1 || (l1 >= l2 && h1 <= h2)));
-                }
-                for e in x.elems()? {
-                    if !y.contains(e)? {
-                        return Ok(Value::Bool(false));
-                    }
-                }
-                Ok(Value::Bool(true))
-            }
+            K::Subseteq => self.subseteq(self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?, n),
             K::Cup => self.set_union(self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?),
             K::Cap => {
                 let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
@@ -2642,30 +2613,7 @@ impl Evaluator {
                 Ok(Value::Set(Rc::new(SetV::new(SetK::Diff(x, y)))))
             }
             K::Powerset => Ok(Value::Set(Rc::new(SetV::new(SetK::Subset(self.eval_set(&a[0], ctx)?))))),
-            K::BigUnion => {
-                let s = self.eval_set(&a[0], ctx)?;
-                let es = self.elems_at(&s, &a[0])?;
-                // TLC keeps UNION lazy (UnionValue) unless every element is an explicit set: membership works
-                // even over non-enumerable sets, and nothing is enumerated until it has to be.
-                if es.iter().any(|x| matches!(x, Value::Set(xs) if !matches!(xs.k, SetK::Enum(_)))) {
-                    let mut sets: Vec<Rc<SetV>> = Vec::with_capacity(es.len());
-                    for x in es {
-                        match x {
-                            Value::Set(xs) => sets.push(xs.clone()),
-                            _ => return self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(x)), n),
-                        }
-                    }
-                    return Ok(Value::Set(Rc::new(SetV::new(SetK::Union(sets)))));
-                }
-                let mut all: Vec<Value> = Vec::new();
-                for x in es {
-                    match x {
-                        Value::Set(xs) => all.extend_from_slice(xs.elems()?),
-                        _ => return self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(x)), n),
-                    }
-                }
-                mk_set(all)
-            }
+            K::BigUnion => self.big_union(self.elems_at(&*self.eval_set(&a[0], ctx)?, &a[0])?, n),
             K::Domain => {
                 let f = self.eval_fn_operand(&a[0], ctx)?;
                 if let Value::LazyFcn(lf) = &f {
@@ -2894,6 +2842,61 @@ impl Evaluator {
             return self.fail("Attempted to evaluate an action where no next state is available.".into(), e);
         }
         self.primed_eq(e, ctx, &v0)
+    }
+
+    /// `x \subseteq y`, the expression `n`.
+    pub(crate) fn subseteq(&self, mut x: Rc<SetV>, mut y: Rc<SetV>, n: N) -> R<Value> {
+        // SUBSET A \subseteq SUBSET B  iff  A \subseteq B
+        loop {
+            let (bx, by) = match (&x.k, &y.k) {
+                (SetK::Subset(bx), SetK::Subset(by)) => (bx.clone(), by.clone()),
+                _ => break,
+            };
+            x = bx;
+            y = by;
+        }
+        if !x.enumerable() {
+            // (TLC refuses Nat, Int, STRING, Seq(S) and Any here, and enumerates any other set,
+            // which refuses in its own words)
+            if x.overridden() {
+                return self.fail(format!("Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n{}", self.place(n)), n);
+            }
+            self.at_node(x.elems().map(|_| ()), n)?;
+            return self.fail(format!("Attempted to check if the non-enumerable set {} is a subset of {}", fmt_set(&x), fmt_set(&y)), n);
+        }
+        if let (SetK::Interval(l1, h1), SetK::Interval(l2, h2)) = (&x.k, &y.k) {
+            return Ok(Value::Bool(h1 < l1 || (l1 >= l2 && h1 <= h2)));
+        }
+        for e in x.elems()? {
+            if !y.contains(e)? {
+                return Ok(Value::Bool(false));
+            }
+        }
+        Ok(Value::Bool(true))
+    }
+
+    /// `UNION` of the set with the elements `es`, the expression `n`.
+    pub(crate) fn big_union(&self, es: &[Value], n: N) -> R<Value> {
+        // TLC keeps UNION lazy (UnionValue) unless every element is an explicit set: membership works
+        // even over non-enumerable sets, and nothing is enumerated until it has to be.
+        if es.iter().any(|x| matches!(x, Value::Set(xs) if !matches!(xs.k, SetK::Enum(_)))) {
+            let mut sets: Vec<Rc<SetV>> = Vec::with_capacity(es.len());
+            for x in es {
+                match x {
+                    Value::Set(xs) => sets.push(xs.clone()),
+                    _ => return self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(x)), n),
+                }
+            }
+            return Ok(Value::Set(Rc::new(SetV::new(SetK::Union(sets)))));
+        }
+        let mut all: Vec<Value> = Vec::new();
+        for x in es {
+            match x {
+                Value::Set(xs) => all.extend_from_slice(xs.elems()?),
+                _ => return self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(x)), n),
+            }
+        }
+        mk_set(all)
     }
 
     pub(crate) fn set_union(&self, a: Rc<SetV>, b: Rc<SetV>) -> R<Value> {

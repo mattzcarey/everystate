@@ -433,8 +433,16 @@ assigns which variable is decided once. Three rules keep it equal to the tree-wa
   discards what the action produced and runs the tree-walker on the action from the start, so errors and
   their wording are the tree-walker's.
 - For that to be sound, an action that may reach an operator with an effect (printing, `TLCSet`, random
-  choice, I/O, a new string) is not compiled at all (`impure`). Only the modules listed in `pure_module`
-  are taken as free of effects.
+  choice, I/O, a new string) is not compiled at all (`root_scope`). Only the operators listed in
+  `pure_builtin` are taken as free of effects: those of the standard modules, `Assert` (a failure is redone
+  like any other) and the community modules that only compute values.
+
+What a name denotes is decided in one place: `global` for a variable, a constant (also one the configuration
+replaces by a definition) or a definition, and `unfolded` for a parameter or a name that stands for a variable.
+`is_condition` says which parts of an action the enumerator only evaluates, and must agree with
+`Evaluator::enumerate`. A primed variable is read from the next-state buffer; when it was assigned as changes to
+its old value, the step cache notes a read of that value. Left to the tree-walker are, among others, operators
+as arguments (`SelectSeq`, the folds), `ENABLED`, a prime on more than a variable and a lazy filter.
 
 A plan that falls back more than four times per evaluation over its first 512 evaluations is switched off
 (`Usage`). `EVERYSTATE_EVAL=tree` turns compilation off.
@@ -446,7 +454,7 @@ runs the plan: a false one, and the action is done with. They are the conjuncts 
 first, in its order, through conjunctions, LETs and inlined definitions (`quick_open` in `act_inner1`
 says whether the node compiled next is still on that way; a disjunction, a quantifier or an assignment
 ends it), of these forms: `t = c` and `t # c`, `c \in t` and `c \notin t`, `t` and `~t`, where `t` is
-a variable, `t[c]`, `Head(t)` or `t.f` (through a LET definition without parameters or a parameter of
+a variable, `t[c]`, `Head(t)` or `t.f` (through a definition without parameters or a parameter of
 an inlined definition) and `c` a literal, a constant of the action or a constant definition.
 `pc[self] = "lbl"` opens every action of a PlusCal algorithm. A test answers only where the plan's own
 code gives that answer without an error: for a value of the kind it is compared with, found where it
@@ -1509,7 +1517,7 @@ level is merged at its end only, one state at a time, and never by `level_ids` (
   `B (+) SetToBag({e})` / `B (-) SetToBag({e})` as a change that `stdlib::bag_one` and `IdOp::Bag` apply
   to proper bags only.
 - **A new operator with an effect or an order-dependent result**: it must call `worker_impure` (and
-  return `impure_err` on a worker), and its module must stay out of `pure_module` in `compile.rs`.
+  return `impure_err` on a worker), and its module must stay out of `pure_builtin` in `compile.rs`.
 - **The loop body of `Checker::search`** (constraints, fingerprint, invariants, action properties, the
   order of `TLCGet("level")` updates) and `par::expand` / `par::expand_init`: they are two copies of the
   same steps and must stay in step.
@@ -1754,7 +1762,7 @@ Rules for the implementation: report errors with TLC's wording (the tests compar
 environment and processes only through `ev.host`; if the operator has an effect or its result depends on
 the order of exploration, start with `if worker_impure("...") { return impure_err(); }` and bump
 `ev.st_touch` if its result may differ between states (see rule 2); do not add its module to
-`pure_module`. Then add a fixture under `test/community/` or a case to the regression suite, with TLC's
+`pure_builtin`. Then add a fixture under `test/community/` or a case to the regression suite, with TLC's
 result.
 
 ## Releases

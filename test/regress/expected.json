@@ -2889,6 +2889,11 @@
   "generated": 4,
   "distinct": 4
  },
+ "unevaluated-function-bound": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
  "unevaluated-function-bag": {
   "exit": 0,
   "generated": 4,
@@ -3138,6 +3143,96 @@
   "exit": 0,
   "generated": 19,
   "distinct": 3
+ },
+ "compiled-primed-changed": {
+  "exit": 12,
+  "generated": 79,
+  "distinct": 34
+ },
+ "compiled-primed-unchanged": {
+  "exit": 12,
+  "generated": 109,
+  "distinct": 47
+ },
+ "compiled-primed-kept": {
+  "exit": 12,
+  "generated": 144,
+  "distinct": 46
+ },
+ "compiled-primed-unassigned": {
+  "exit": 75,
+  "generated": 30,
+  "distinct": 16
+ },
+ "compiled-all-assigned": {
+  "exit": 0,
+  "generated": 317,
+  "distinct": 48
+ },
+ "compiled-parameter": {
+  "exit": 0,
+  "generated": 225,
+  "distinct": 40
+ },
+ "compiled-implies": {
+  "exit": 0,
+  "generated": 433,
+  "distinct": 64
+ },
+ "compiled-subseteq": {
+  "exit": 0,
+  "generated": 465,
+  "distinct": 64
+ },
+ "compiled-subseteq-infinite": {
+  "exit": 75,
+  "generated": 30,
+  "distinct": 16
+ },
+ "compiled-union": {
+  "exit": 12,
+  "generated": 85,
+  "distinct": 42
+ },
+ "compiled-union-of-numbers": {
+  "exit": 75,
+  "generated": 18,
+  "distinct": 13
+ },
+ "compiled-record-set": {
+  "exit": 12,
+  "generated": 85,
+  "distinct": 35
+ },
+ "compiled-replaced": {
+  "exit": 12,
+  "generated": 27,
+  "distinct": 17
+ },
+ "compiled-operand": {
+  "exit": 12,
+  "generated": 91,
+  "distinct": 34
+ },
+ "compiled-application": {
+  "exit": 0,
+  "generated": 329,
+  "distinct": 56
+ },
+ "compiled-assert": {
+  "exit": 0,
+  "generated": 385,
+  "distinct": 64
+ },
+ "compiled-assert-fails": {
+  "exit": 14,
+  "generated": 56,
+  "distinct": 25
+ },
+ "compiled-community-fails": {
+  "exit": 75,
+  "generated": 31,
+  "distinct": 16
  },
  "subset-memo": {
   "exit": 0,
