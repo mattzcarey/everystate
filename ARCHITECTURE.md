@@ -1584,7 +1584,9 @@ Where a rule was learned from a bug, the bug is named.
    by the level of the predicate at creation, and that level includes what the local names in the
    predicate stand for when that is delayed (an operator argument, a LET definition, the substitution
    of an instance: `delayed_level`; issue #45, where such a name read the state and the set was still
-   taken for a constant). A zero-argument definition is also cached only when its level is constant, as
+   taken for a constant). A substitution counts when the operator reaches the name it is for
+   (`modules::decl_refs`; mutually recursive operators have one set of names, whichever is asked
+   first). A zero-argument definition is also cached only when its level is constant, as
    TLC does. The level does not count a register: `T == TLCGet(1)` is of constant level, and making
    `G == {{s \in SUBSET (0..5) : s = {T}}}` reads nothing, so `G` was kept with a filter in it that
    answered in every state with the register of the first. A definition is a constant only when it

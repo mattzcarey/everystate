@@ -474,6 +474,11 @@
   "generated": 65,
   "distinct": 34
  },
+ "mutual-recursion-substituted": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
  "recursive-operator-reads-in-the-step-cache": {
   "exit": 0,
   "generated": 1019,
