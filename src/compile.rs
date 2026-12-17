@@ -2877,7 +2877,8 @@ impl Comp {
                 let f = self.fallback(n, sc);
                 Box::new(move |cx| {
                     cx.ev.lazy_made.set(cx.ev.lazy_made.get() + 1);
-                    f(cx)
+                    let Value::LazyFcn(lf) = f(cx)? else { return bail() };
+                    Ok(lf.tied(cx.ev))
                 })
             }
             E::FnDef { bounds, body, .. } => {

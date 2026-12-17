@@ -1646,6 +1646,18 @@ Where a rule was learned from a bug, the bug is named.
    of a parameter, or takes `\A` for a condition, it asks `compile::reads`, which follows such names. Going
    by the text alone gave missed and false violations (`primed-name-...` in `test/regress/cases.mjs`).
 
+8. **A lazy function that becomes a value is tied to its states.** The `LazyFcn` that `eval_lazy` makes for
+   `f[x]` is an expression: it is evaluated wherever the evaluator is, so a cell may keep it from state to
+   state, and `LazyFcn::enter` drops its domain and memo when the state the domain read has changed. One
+   that is passed on unbuilt (a function over `Nat`, a recursive function in a plan) can cross a prime in
+   either direction, so it goes through `LazyFcn::tied`, which counts its reads as in rule 1 and copies the
+   states, as TLC's FcnLambdaValue does. Without that `f'[0]` was `f[0]` (`lazy-function-...` in
+   `test/regress/cases.mjs`). After a tie that counts as a primed read, cells keep primed values until one
+   of the states changes (`tied_in`). Two gaps remain. A function whose reads `count_delayed` does not see
+   (through an INSTANCE in a LET, `TLCGet("level")`) is not tied. And finding an argument in the kept domain
+   does not count as a read, or no recursion over `0..x` would be memoised: a kept result that read nothing
+   else is given again where TLC would find the argument outside the domain.
+
 ## Environment variables
 
 Read by the binary:
