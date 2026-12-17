@@ -52,7 +52,7 @@ fn left_assoc(op: &str) -> bool {
     )
 }
 /// The name SANY's messages give an operator the lexer has brought to one spelling.
-fn sany_name(op: &str) -> &str {
+pub fn sany_name(op: &str) -> &str {
     match op {
         "/\\" => "\\land",
         "\\/" => "\\lor",
@@ -124,6 +124,18 @@ struct Parser {
 /// SANY (TLC locates the action `(A) /\ B` there).
 fn start_of(e: &Node) -> (u32, u32) {
     e.paren.unwrap_or((e.loc[0], e.loc[1]))
+}
+
+/// The name that the identifier `t` introduces.
+fn param(t: &Tok) -> Param {
+    Param { name: name(&t.v), arity: 0, loc: [t.line, t.col, t.line, t.ec] }
+}
+
+/// `x, y \in set`, or with `tuple` `<<x, y>> \in set`.
+fn bound(ids: &[Param], tuple: bool, set: Option<Node>) -> Bound {
+    let all = Some(ids.iter().map(|p| p.name).collect());
+    let (names, tuple) = if tuple { (None, all) } else { (all, None) };
+    Bound { names, tuple, locs: ids.iter().map(|p| p.loc).collect(), set: set.map(Box::new) }
 }
 
 fn is_op(t: &Tok, v: &str) -> bool {
@@ -292,13 +304,7 @@ impl Parser {
             match &*t.v {
                 "VARIABLE" | "VARIABLES" => {
                     self.next()?;
-                    let mut names = vec![];
-                    loop {
-                        names.push(name(&self.expect_id()?.v));
-                        if !self.eat_op(",")? {
-                            break;
-                        }
-                    }
+                    let names = self.parse_names()?;
                     return Ok(Some(Unit::Variables(names, [t.line, t.col, self.last.line, self.last.ec])));
                 }
                 "CONSTANT" | "CONSTANTS" => {
@@ -316,7 +322,7 @@ impl Parser {
                     self.next()?;
                     let mut names = vec![];
                     loop {
-                        names.push(self.parse_op_decl()?.name);
+                        names.push(self.parse_op_decl()?);
                         if !self.eat_op(",")? {
                             break;
                         }
@@ -391,8 +397,18 @@ impl Parser {
         }))
     }
 
+    /// `x, y, ...`
+    fn parse_names(&mut self) -> R<Vec<Param>> {
+        let mut names = vec![param(&self.expect_id()?)];
+        while self.eat_op(",")? {
+            names.push(param(&self.expect_id()?));
+        }
+        Ok(names)
+    }
+
     fn parse_op_decl(&mut self) -> R<Param> {
         let t = self.peek().clone();
+        let decl = |p: &Parser, nm: &str, arity| Ok(Param { name: name(nm), arity, loc: [t.line, t.col, p.last.line, p.last.ec] });
         if t.t == T::Id {
             self.next()?;
             let mut arity = 0;
@@ -406,20 +422,20 @@ impl Parser {
                 }
                 self.expect_op(")")?;
             }
-            return Ok(Param { name: name(&t.v), arity });
+            return decl(self, &t.v, arity);
         }
         if is_op(&t, "_") {
             self.next()?;
             let op = self.next()?;
             if self.eat_op("_")? {
-                return Ok(Param { name: name(&op.v), arity: 2 });
+                return decl(self, &op.v, 2);
             }
-            return Ok(Param { name: name(&op.v), arity: 1 });
+            return decl(self, &op.v, 1);
         }
         if t.t == T::Op || t.t == T::Kw {
             self.next()?;
             self.expect_op("_")?;
-            return Ok(Param { name: name(if &*t.v == "-" { "-." } else { &t.v }), arity: 1 });
+            return decl(self, if &*t.v == "-" { "-." } else { &t.v }, 1);
         }
         self.fail("Expected operator declaration")
     }
@@ -464,7 +480,7 @@ impl Parser {
         if t.t == T::Op && (prefix(&t.v).is_some() || &*t.v == "-.") && nx.t == T::Id {
             self.next()?;
             nm = if &*t.v == "-" { Rc::from("-.") } else { t.v.clone() };
-            params = vec![Param { name: name(&self.expect_id()?.v), arity: 0 }];
+            params = vec![param(&self.expect_id()?)];
         } else if t.t == T::Kw && prefix(&t.v).is_some() && nx.t == T::Id {
             return self.fail(&format!("Cannot redefine {}", t.v));
         } else if t.t == T::Id {
@@ -488,11 +504,11 @@ impl Parser {
                 self.expect_op("]")?;
             } else if n1.t == T::Op && infix(&n1.v).is_some() && self.peek_at(1).t == T::Id {
                 self.next()?;
-                params = vec![Param { name: name(&t.v), arity: 0 }, Param { name: name(&self.expect_id()?.v), arity: 0 }];
+                params = vec![param(&t), param(&self.expect_id()?)];
                 nm2 = n1.v.clone();
             } else if n1.t == T::Op && postfix(&n1.v) {
                 self.next()?;
-                params = vec![Param { name: name(&t.v), arity: 0 }];
+                params = vec![param(&t)];
                 nm2 = n1.v.clone();
             }
             nm = nm2;
@@ -908,12 +924,12 @@ impl Parser {
         };
         let loc: Loc = [t.line, t.col, t.line, t.ec];
         if prefix(&t.v).is_some() || &*t.v == "'" {
-            return Node::new(loc, E::Lambda { params: vec![Param { name: name("_a"), arity: 0 }], body: Box::new(Node::new(loc, E::Op(f, vec![app("_a", loc)]))) });
+            return Node::new(loc, E::Lambda { params: vec![Param { name: name("_a"), arity: 0, loc: NOWHERE }], body: Box::new(Node::new(loc, E::Op(f, vec![app("_a", loc)]))) });
         }
         Node::new(
             loc,
             E::Lambda {
-                params: vec![Param { name: name("_a"), arity: 0 }, Param { name: name("_b"), arity: 0 }],
+                params: vec![Param { name: name("_a"), arity: 0, loc: NOWHERE }, Param { name: name("_b"), arity: 0, loc: NOWHERE }],
                 body: Box::new(Node::new(loc, E::Op(f, vec![app("_a", loc), app("_b", loc)]))),
             },
         )
@@ -984,29 +1000,18 @@ impl Parser {
         loop {
             if self.isop("<<") {
                 self.next()?;
-                let mut tuple = vec![];
-                if !self.isop(">>") {
-                    loop {
-                        tuple.push(name(&self.expect_id()?.v));
-                        if !self.eat_op(",")? {
-                            break;
-                        }
-                    }
-                }
+                let tuple = if self.isop(">>") { vec![] } else { self.parse_names()? };
                 self.expect_op(">>")?;
                 self.expect_op("\\in")?;
-                out.push(Bound { names: None, tuple: Some(tuple), set: Some(Box::new(self.parse_expr()?)) });
+                out.push(bound(&tuple, true, Some(self.parse_expr()?)));
             } else {
-                let mut names = vec![name(&self.expect_id()?.v)];
-                while self.eat_op(",")? {
-                    names.push(name(&self.expect_id()?.v));
-                }
+                let names = self.parse_names()?;
                 if free && out.is_empty() && !self.isop("\\in") {
-                    out.push(Bound { names: Some(names), tuple: None, set: None });
+                    out.push(bound(&names, false, None));
                     break;
                 }
                 self.expect_op("\\in")?;
-                out.push(Bound { names: Some(names), tuple: None, set: Some(Box::new(self.parse_expr()?)) });
+                out.push(bound(&names, false, Some(self.parse_expr()?)));
             }
             if !self.eat_op(",")? {
                 break;
@@ -1121,13 +1126,10 @@ impl Parser {
             }
             "\\AA" | "\\EE" => {
                 self.next()?;
-                let mut names = vec![name(&self.expect_id()?.v)];
-                while self.eat_op(",")? {
-                    names.push(name(&self.expect_id()?.v));
-                }
+                let params = self.parse_names()?;
                 self.expect_op(":")?;
                 let body = self.parse_expr()?;
-                return Ok(self.mk_t(&t, E::TQuant { names, body: Box::new(body) }));
+                return Ok(self.mk_t(&t, E::TQuant { params, body: Box::new(body) }));
             }
             "@" => {
                 self.next()?;
@@ -1280,15 +1282,14 @@ impl Parser {
             "LET" => {
                 self.next()?;
                 let mut defs = vec![];
-                // the operators declared RECURSIVE so far, and where
-                let mut rec: Vec<(Name, (u32, u32))> = vec![];
+                // the operators declared RECURSIVE so far
+                let mut rec: Vec<Param> = vec![];
                 self.js.push(-1);
                 while !self.iskw("IN") {
                     if self.iskw("RECURSIVE") {
                         self.next()?;
                         loop {
-                            let d = self.parse_op_decl()?;
-                            rec.push((d.name, (self.last.line, self.last.ec)));
+                            rec.push(self.parse_op_decl()?);
                             if !self.eat_op(",")? {
                                 break;
                             }
@@ -1297,7 +1298,7 @@ impl Parser {
                     }
                     let mut d = self.parse_def()?;
                     if let LetDef::Def(dn) = &mut d {
-                        dn.rec = rec.iter().find(|r| r.0 == dn.name).map(|r| r.1);
+                        dn.rec = rec.iter().find(|r| r.name == dn.name).cloned();
                     }
                     defs.push(d);
                 }
@@ -1318,13 +1319,7 @@ impl Parser {
             }
             "LAMBDA" => {
                 self.next()?;
-                let mut params = vec![];
-                loop {
-                    params.push(Param { name: name(&self.expect_id()?.v), arity: 0 });
-                    if !self.eat_op(",")? {
-                        break;
-                    }
-                }
+                let params = self.parse_names()?;
                 self.expect_op(":")?;
                 let body = self.parse_expr()?;
                 Ok(self.mk_t(t, E::Lambda { params, body: Box::new(body) }))
@@ -1362,12 +1357,12 @@ impl Parser {
             let set = self.parse_expr()?;
             if self.eat_op(":")? {
                 let id = |x: &Node| match &x.e {
-                    E::App { name, .. } => *name,
+                    E::App { name, .. } => Param { name: *name, arity: 0, loc: x.loc },
                     _ => unreachable!(),
                 };
                 let bound = match &lhs.e {
-                    E::Op(_, ids) => Bound { names: None, tuple: Some(ids.iter().map(id).collect()), set: Some(Box::new(set)) },
-                    _ => Bound { names: Some(vec![id(&lhs)]), tuple: None, set: Some(Box::new(set)) },
+                    E::Op(_, ids) => bound(&ids.iter().map(id).collect::<Vec<_>>(), true, Some(set)),
+                    _ => bound(&[id(&lhs)], false, Some(set)),
                 };
                 let pred = self.parse_expr()?;
                 self.expect_op("}")?;

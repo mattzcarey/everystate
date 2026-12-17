@@ -768,7 +768,7 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
                     rows
                 }
                 None => {
-                    let params = (0..args.len()).map(|i| Param { name: name(&format!("p{}", i)), arity: 0 }).collect();
+                    let params = (0..args.len()).map(|i| Param { name: name(&format!("p{}", i)), arity: 0, loc: NOWHERE }).collect();
                     let def = Def::new(d.name, params, None, d.module, [0; 4]);
                     let bi: &'static Builtin = leak(Builtin { f: BFn::Table(RefCell::new(vec![]), d.name), ops: 0, lazy: false, raw: false, arith: 0 });
                     def.builtin.set(Some(bi));
