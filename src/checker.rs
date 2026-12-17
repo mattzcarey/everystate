@@ -1029,11 +1029,6 @@ pub struct Checker<'a> {
     pub(crate) lean: bool,
     /// The search on ids: one per action property, None for one that is evaluated on every step.
     step_memo: std::cell::RefCell<Vec<Option<crate::stepmemo::StepMemo>>>,
-    /// (`step_holds` on states kept as rows) the number + 1 of the state a step comes from, and the
-    /// ids of its values and of those of the state it leads to
-    step_ids: std::cell::RefCell<(usize, Vec<crate::hashcons::Id>, Vec<crate::hashcons::Id>)>,
-    /// `memo_on_values`: 0 not asked yet, 1 no, 2 yes
-    step_values: Cell<u8>,
     /// The search on ids: for every invariant its conjuncts (`stepmemo::conjuncts`), None for one that
     /// is evaluated on every new state; and whether the invariant has to be evaluated on the state
     /// last asked about (`invariants_known`).
@@ -1161,8 +1156,6 @@ impl<'a> Checker<'a> {
             ext,
             lean: false,
             step_memo: Default::default(),
-            step_ids: Default::default(),
-            step_values: Cell::new(0),
             inv_memo: Default::default(),
             inv_need: Default::default(),
             inv_nodes: Default::default(),
@@ -2728,62 +2721,8 @@ impl<'a> Checker<'a> {
 
     /// The action properties on the step from `s` (state `sid`) to `t` by action `ai`: None when they
     /// hold, else the result that ends the search. `new`: `t` is a new state, not yet in the queue count.
-    #[inline]
     fn step_holds(&self, s: &StateRef, t: &StateRef, sid: usize, ai: usize, id: i64, new: bool) -> Option<CheckResult> {
-        // (the states kept as rows: their values have ids, and the memos of `step_holds_ids` apply)
-        if self.rows && !self.model.implied_actions.is_empty() && self.memo_on_values() {
-            return self.step_holds_rows(s, t, sid, ai, id, new);
-        }
         self.model.implied_actions.iter().find_map(|p| self.step_holds_one(p, s, t, sid, ai, id, new))
-    }
-    /// `step_holds` where the states are kept as rows, with the memos of `step_holds_ids`.
-    #[inline(never)]
-    fn step_holds_rows(&self, s: &StateRef, t: &StateRef, sid: usize, ai: usize, id: i64, new: bool) -> Option<CheckResult> {
-        let mut k = self.step_ids.borrow_mut();
-        let (at, cur, row) = &mut *k;
-        if *at != sid + 1 {
-            self.memo_ids(s, cur);
-            *at = sid + 1;
-        }
-        self.memo_ids(t, row);
-        let mut buf = t.clone();
-        self.step_holds_ids(s, &|| {}, Some(t), &mut buf, (cur, row, &Default::default()), |p, t| self.step_holds_one(p, s, t, sid, ai, id, new))
-    }
-    /// Whether a memo of the action properties is to be asked where the states are values
-    /// (`StepMemo::on_values`).
-    pub(crate) fn memo_on_values(&self) -> bool {
-        if self.step_values.get() == 0 {
-            self.step_values.set(if self.step_memos().iter().flatten().any(|m| m.on_values()) { 2 } else { 1 });
-        }
-        self.step_values.get() == 2
-    }
-    /// The memos of the action properties (`StepMemo`), made when first asked for.
-    fn step_memos(&self) -> std::cell::RefMut<'_, Vec<Option<crate::stepmemo::StepMemo>>> {
-        let props = &self.model.implied_actions;
-        let mut memo = self.step_memo.borrow_mut();
-        if memo.len() != props.len() {
-            let room = Rc::default();
-            *memo = props.iter().map(|p| crate::stepmemo::StepMemo::of(self.ev, p, self.nvars, &room)).collect();
-        }
-        memo
-    }
-    /// For `step_holds_ids` on states of values: the ids of the values of `s` that the memos of the
-    /// action properties read (interning them), `NOT_INTERNED` for the others, which are then evaluated
-    /// on every step. Only a memo `on_values` is asked so, and not while it is paused (it then knows no
-    /// step whatever the ids); false when there is none.
-    pub(crate) fn memo_ids(&self, s: &StateRef, out: &mut Vec<crate::hashcons::Id>) -> bool {
-        out.clear();
-        if !self.memo_on_values() {
-            return false;
-        }
-        let memo = self.step_memos();
-        s.with(|v| {
-            out.extend(v[..self.nvars].iter().enumerate().map(|(k, x)| {
-                let read = memo.iter().flatten().any(|m| m.on_values() && !m.paused() && m.reads(k as u32));
-                read.then(|| crate::hashcons::id(x)).flatten().unwrap_or(crate::hashcons::NOT_INTERNED)
-            }))
-        });
-        true
     }
     fn step_holds_one(&self, p: &Pred, s: &StateRef, t: &StateRef, sid: usize, ai: usize, id: i64, new: bool) -> Option<CheckResult> {
         match self.eval_pred(p, s, Some(t)) {
@@ -2807,14 +2746,6 @@ impl<'a> Checker<'a> {
             Ok(true) => None,
         }
     }
-    /// What an instance substitutes for a variable (`StepMemo::terms`), in state `s`; None when it
-    /// cannot be evaluated (the property is then evaluated, and reports the error if it meets it).
-    fn term_value(&self, lz: &crate::eval::Lazy, s: &StateRef) -> Option<Value> {
-        let ev = self.ev;
-        ev.set_state(s, None);
-        ev.reset_top();
-        ev.eval(lz.e, &lz.ctx).ok()
-    }
     /// The search on ids: gives the state being expanded (`sid`) its values, unless it has them (`full`).
     fn fill_state(&self, s: &StateRef, full: &Cell<bool>, sid: usize) {
         if !full.replace(true) {
@@ -2829,9 +2760,18 @@ impl<'a> Checker<'a> {
     pub(crate) fn step_holds_ids<T>(&self, s: &StateRef, fill: &dyn Fn(), t: Option<&StateRef>, buf: &mut StateRef, ids: (&[crate::hashcons::Id], &[crate::hashcons::Id], &crate::stepcache::Rows), fail: impl Fn(&Pred, &StateRef) -> Option<T>) -> Option<T> {
         let (cur, row, rows) = ids;
         let props = &self.model.implied_actions;
-        let mut memo = self.step_memos();
+        let mut memo = self.step_memo.borrow_mut();
+        if memo.len() != props.len() {
+            let room = Rc::default();
+            *memo = props.iter().map(|p| crate::stepmemo::StepMemo::of(self.ev, p, self.nvars, &room)).collect();
+        }
         let mut made = false;
-        let mut make = |buf: &mut StateRef| {
+        for (p, memo) in props.iter().zip(memo.iter_mut()) {
+            // (with debug assertions a known step is evaluated all the same, and must hold)
+            let known = memo.as_mut().is_some_and(|m| m.known(cur, row));
+            if known && !cfg!(debug_assertions) {
+                continue;
+            }
             fill();
             if t.is_none() && !made {
                 // (the buffer is used again unless something kept it: ours and the evaluator's make two)
@@ -2841,18 +2781,6 @@ impl<'a> Checker<'a> {
                 buf.refill_with(|v| v.extend(row.iter().map(|&x| rows.value(x))));
                 made = true;
             }
-        };
-        for (p, memo) in props.iter().zip(memo.iter_mut()) {
-            if let Some(m) = memo.as_mut().filter(|m| m.has_terms()) {
-                make(buf);
-                m.give_terms(s.id(), &mut |lz, second| self.term_value(lz, if second { t.unwrap_or(buf) } else { s }));
-            }
-            // (with debug assertions a known step is evaluated all the same, and must hold)
-            let known = memo.as_mut().is_some_and(|m| m.known(cur, row));
-            if known && !cfg!(debug_assertions) {
-                continue;
-            }
-            make(buf);
             let t = t.unwrap_or(buf);
             if known {
                 assert!(matches!(self.eval_pred(p, s, Some(t)), Ok(true)), "action property {}: a step known to satisfy it does not", p.name);

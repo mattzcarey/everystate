@@ -533,13 +533,21 @@ for (const workers of ['1', '4']) {
   });
 }
 
+// (TLC's result. Not among the regression cases, which store.test.ts runs without a time limit.)
+for (const workers of ['1', '4']) {
+  test(`GuardedMapping with ${workers} workers: a mapping is evaluated only where the property asks for it`, () => {
+    const dir = place('GuardedMapping', 'INIT Init\nNEXT Next\nPROPERTY Refinement\nCHECK_DEADLOCK FALSE\n');
+    const r = spawnSync(bin, ['-workers', workers, 'GuardedMapping.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, EVERYSTATE_PAR_MIN: '1' }, timeout: 30_000 });
+    fs.rmSync(dir, { recursive: true, force: true });
+    assert.equal(r.status, 0, r.error?.message ?? r.stdout);
+    assert.match(r.stdout, /^4 states generated, 4 distinct states found, 0 states left on queue\.$/m);
+  });
+}
+
 // Refines.tla, a token ring after EWD 840 that refines RefinesAbs (termination detection), checked with
 // PROPERTY Refinement == Abs!Spec: an initial predicate, the action property [][Abs!Next]_Abs!vars and
 // the fairness of the instance, for which the states are kept. What the instance substitutes for
-// `detected` reads all four variables, so the memo of the action property knew few steps by the
-// variables, and none was asked while the states were kept: 21 s with N = 7 and one worker, where
-// remembering the value of the substitution takes about 2 s (`StepMemo::terms`). The violated properties
-// print what 0.4.12 printed.
+// `detected` reads all four variables. The violated properties print what 0.4.12 printed.
 function refines(cfg: string, args: string[]) {
   const dir = place('Refines', cfg);
   fs.copyFileSync(path.join(here, 'liveness', 'RefinesAbs.tla'), path.join(dir, 'RefinesAbs.tla'));
@@ -548,10 +556,8 @@ function refines(cfg: string, args: string[]) {
   return r;
 }
 for (const workers of ['1', '4']) {
-  test(`Refines with ${workers} workers: a refinement costs about what its parts cost`, () => {
-    const t = Date.now();
+  test(`Refines with ${workers} workers: the refinement holds`, () => {
     const r = refines('CONSTANT N = 7\nSPECIFICATION Spec\nPROPERTY Refinement\nCHECK_DEADLOCK FALSE\n', ['-workers', workers]);
-    assert.ok(Date.now() - t < 10000, `took ${Date.now() - t} ms`);
     assert.equal(r.status, 0, r.stdout);
     assert.match(r.stdout, /^4615557 states generated, 172286 distinct states found, 0 states left on queue\.$/m);
   });

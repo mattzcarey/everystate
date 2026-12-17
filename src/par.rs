@@ -1012,7 +1012,6 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
     scratch.live_fp.clear();
     scratch.live_at.clear();
     scratch.live_seen = Default::default();
-    let memo = !m.implied_actions.is_empty() && ck.memo_ids(s, &mut scratch.memo_cur);
     for i in 0..succs.len() {
         let t = &succs[i];
         let act = acts[i];
@@ -1074,15 +1073,8 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
             return Some(Event::Check);
         }
         level.set(lvl as i64);
-        if !m.implied_actions.is_empty() {
-            // (with the ids of what the memos of the properties read: `step_holds_ids`)
-            let bad = if memo && ck.memo_ids(t, &mut scratch.memo_row) {
-                let mut buf = t.clone();
-                ck.step_holds_ids(s, &|| {}, Some(t), &mut buf, (&scratch.memo_cur, &scratch.memo_row, &Default::default()), |p, t| (!matches!(ck.eval_pred(p, s, Some(t)), Ok(true))).then_some(()))
-            } else {
-                m.implied_actions.iter().find(|p| !matches!(ck.eval_pred(p, s, Some(t)), Ok(true))).map(|_| ())
-            };
-            if bad.is_some() {
+        for p in &m.implied_actions {
+            if !matches!(ck.eval_pred(p, s, Some(t)), Ok(true)) {
                 return Some(Event::Check);
             }
         }
@@ -1570,10 +1562,6 @@ struct Scratch {
     blank: Option<StateRef>,
     /// with action properties: the successor of the step being looked at
     step: Option<StateRef>,
-    /// with action properties, on values: the ids of what their memos read in the state being expanded
-    /// and in its successor (`Checker::memo_ids`)
-    memo_cur: Vec<crate::hashcons::Id>,
-    memo_row: Vec<crate::hashcons::Id>,
     /// temporal properties without the states: what to evaluate, and of the steps of the state being
     /// expanded the fingerprints and the places among its successors
     live: Option<crate::liveness::LivePlan>,
