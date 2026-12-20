@@ -18,6 +18,7 @@
 //! verdict about the run only when no match is without one: every behaviour that matches the trace up
 //! to a line violates an invariant on a matched state, or a property. When only some do, the trace
 //! conforms and a note says so. Temporal formulas are not checked.
+use crate::ast::{Res, E, K, N};
 use crate::checker::{CheckOptions, Checker};
 use crate::cli::{action_label, basename, dirname, file_resolver, path_join, path_resolve, setup_error_json, state_text};
 use crate::eval::StateRef;
@@ -547,6 +548,28 @@ fn names_list(mut names: Vec<String>) -> String {
     names.join(", ")
 }
 
+/// What to add to "not an action" when `op` would be one but for an `\E` over a set that depends on the
+/// state: the next-state relation is not taken apart below such a quantifier (`Builder::parts`), as in TLC.
+fn quantifier_hint(model: &Model, op: &str) -> Option<String> {
+    /// Whether an application of `op` is one of the alternatives of `e` (a conjunct is not).
+    fn offers(e: N, op: &str, seen: &mut HashSet<*const crate::ast::Node>) -> bool {
+        seen.insert(e)
+            && match &e.e {
+                E::Op(K::Or, items) => items.iter().any(|x| offers(x, op, seen)),
+                E::Quant { forall: false, body, .. } => offers(body, op, seen),
+                E::Let { body, .. } => offers(body, op, seen),
+                E::App { name, r, .. } => &*name_str(*name) == op || matches!(r.get(), Res::Def(d) if d.resolved().body.get().is_some_and(|b| offers(b, op, seen))),
+                _ => false,
+            }
+    }
+    let hides = |a: &&Action| match &a.e.e {
+        E::Quant { forall: false, bounds, body } => offers(body, op, &mut HashSet::new()) && bounds.iter().filter_map(|b| b.set.as_deref()).any(|s| expr_level(model.ev, s, &a.ctx) > 0),
+        _ => false,
+    };
+    let names = names_list(model.actions.iter().filter(hides).map(|a| a.part_name().to_string()).collect());
+    (!names.is_empty()).then(|| format!("\n{op} is applied under an \\E over a set that depends on the state, so its steps are part of {names}. To make it an action, move the \\E into its definition."))
+}
+
 /// Reads the observations of a trace. Entries without `action` and `state` are counted as ignored.
 pub fn read_observations(model: &Model, text: &str) -> Result<(Vec<Observation>, usize), TraceError> {
     let entries = parse_trace_entries(text).map_err(|e| TraceError { message: format!("not valid JSON: {}", e.message), line: Some(e.line) })?;
@@ -598,10 +621,11 @@ pub fn read_observations(model: &Model, text: &str) -> Result<(Vec<Observation>,
             let named: Vec<&Action> = model.actions.iter().filter(|x| x.part_name() == a).collect();
             if named.is_empty() {
                 return Err(bad(format!(
-                    "\"{}\" is not an action of {}. Its actions are: {}.",
+                    "\"{}\" is not an action of {}. Its actions are: {}.{}",
                     a,
                     model.root_name,
-                    names_list(model.actions.iter().map(|x| x.part_name().to_string()).collect())
+                    names_list(model.actions.iter().map(|x| x.part_name().to_string()).collect()),
+                    quantifier_hint(model, a).unwrap_or_default()
                 )));
             }
             if let Some(p) = &params {
@@ -1258,7 +1282,7 @@ pub fn check_trace(model: &Model, trace: &str, opts: &ConformOptions) -> Report 
         r.ignored = ignored;
         return r;
     }
-    let ck = Checker::new(model, CheckOptions { check_deadlock: false, record_graph: false, lncheck: crate::checker::LnCheck::Final, par: None, store: None, coverage: false });
+    let ck = Checker::new(model, CheckOptions { check_deadlock: false, record_graph: false, lncheck: crate::checker::LnCheck::Final, par: None, store: None, coverage: false, continuation: false });
     let mut eng = Engine { model, ck, opts: opts.clone(), obs, nodes: vec![], bad: vec![], judge: true, cut: 0, cut_name: None };
     let total = eng.obs.len();
     let mut rep = match run(&mut eng) {

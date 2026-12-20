@@ -686,6 +686,22 @@ mod sys {
 // What a check printed
 // ---------------------------------------------------------------------------------------------
 
+/// The exit status that the first violation in the output of a check with `-continue` has without the
+/// option. (That of the check does not tell of it, as in TLC.)
+fn first_violation(log: &str) -> Option<i32> {
+    // (each message as it starts without and with -tool; simulation goes on after a deadlock too)
+    const STARTS: [(&str, i32); 7] = [
+        ("Error: Invariant ", 12),
+        ("@!@!@STARTMSG 2107:", 12),
+        ("@!@!@STARTMSG 2110:", 12),
+        ("Error: Action property ", 13),
+        ("@!@!@STARTMSG 2112:", 13),
+        ("Error: Deadlock reached.", 11),
+        ("@!@!@STARTMSG 2114:", 11),
+    ];
+    log.lines().find_map(|l| STARTS.iter().find(|(start, _)| l.starts_with(start))).map(|&(_, exit)| exit)
+}
+
 /// The line that says how the check ended, and the number of distinct states, from its output.
 fn digest(log: &str, exit: Option<i32>) -> (String, Option<u64>) {
     let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("@!@!@")).collect();
@@ -724,6 +740,8 @@ fn digest(log: &str, exit: Option<i32>) -> (String, Option<u64>) {
         Some(i) if lines[i] == "Error: Parsing or semantic analysis failed." && i > 0 && !lines[i - 1].starts_with("Parsing file ") && !lines[i - 1].starts_with("Semantic processing") => {
             lines[i - 1].to_string()
         }
+        // -Xmx: the line of that error that names the limit
+        Some(i) if lines[i].starts_with("Error: Java ran out of memory.") => lines[i..].iter().find(|l| l.contains("OutOfMemoryError")).unwrap_or(&lines[i]).to_string(),
         Some(i) => lines[i].to_string(),
         None if exit == Some(0) => lines
             .iter()
@@ -1148,6 +1166,7 @@ pub fn run(argv: &[String]) -> i32 {
                 "interrupted".to_string()
             } else {
                 match how {
+                    Ok(code) if crate::cli::is_verdict(code) && checks[idx].args.iter().any(|a| a == "-continue") => outcome_of_exit(first_violation(&text).unwrap_or(code)),
                     Ok(code) => outcome_of_exit(code),
                     Err(sig) => {
                         summary = format!("ended by signal {}{}", sig, if sig == 9 { " (out of memory?)" } else { "" });

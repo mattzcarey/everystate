@@ -106,6 +106,7 @@ test('sqlite file: counterexample, temporal properties and -dump as in memory', 
   for (const chunk of ['64', '1000', null]) {
     same(['-json', 'Grid.tla'], 12, chunk); // the trace is read from the store, across chunks
     same(['Grid.tla'], 12, chunk);
+    same(['-continue', '-deadlock', 'Grid.tla'], 0, chunk); // ... and in the middle of the search
     same(['-json', '-config', 'Live.cfg', 'Live.tla'], 13, chunk); // a lasso
     same(['-config', 'Live.cfg', 'Live.tla'], 13, chunk);
     same(['-config', 'Often.cfg', 'Live.tla'], 13, chunk);

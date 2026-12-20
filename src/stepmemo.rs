@@ -10,7 +10,7 @@
 //! way, with one more memo for the combinations it was found false for (`of_state_false`). What a
 //! predicate reads is told from its text (`Reads`).
 use crate::ast::{Bound, DefNode, LetDef, LocalDef, Node, Param, Res, E, K, N};
-use crate::eval::{base_of, Bind, Evaluator, Lazy, C};
+use crate::eval::{base_of, Bind, Evaluator, C};
 use crate::hashcons::{Id, NOT_INTERNED};
 use crate::intern::Name;
 use crate::model::Pred;
@@ -159,23 +159,6 @@ pub(crate) struct StepMemo {
     each: Option<(u32, bool, Parts)>,
     /// (`Range`) a function that satisfied the conjunct: another one is known only with its domain
     shape: Option<Value>,
-    /// What an instance substitutes for its variables, where it reads two variables or more
-    /// (`TD!Next` with `terminationDetected <- tpos = 0 /\ ...`): remembered by its value, which
-    /// takes fewer values than the variables it reads. `tcur`, `tnxt`, `tsub`: those `A` reads in
-    /// the first state of a step and in the second, and those `v` reads, by their place in `terms`.
-    terms: Vec<Rc<Lazy>>,
-    tcur: Vec<usize>,
-    tnxt: Vec<usize>,
-    tsub: Vec<usize>,
-    /// the ids of their values in the two states of the step about to be asked about (`NOT_INTERNED`:
-    /// none), given by `give_terms`; which of them are needed in each state; the state the first ones
-    /// are of (`StateData::id`)
-    tvals: [Vec<Id>; 2],
-    tneed: [Vec<bool>; 2],
-    tfirst: u64,
-    /// (an action property) it reads what an instance substitutes: evaluating it costs more than
-    /// interning the values it reads where the states are values (`on_values`)
-    via: bool,
 }
 /// What a conjunct remembered by element (`StepMemo::each`) takes its variable apart into.
 #[derive(Clone, Copy, PartialEq)]
@@ -223,88 +206,24 @@ impl StepMemo {
     /// `room`: shared with the other action properties of the model.
     pub(crate) fn of(ev: &Evaluator, p: &Pred, nvars: usize, room: &Rc<Room>) -> Option<StepMemo> {
         let E::Op(K::BoxAct, a) = &p.e.e else { return None };
-        let mut via = false;
-        let mut reads = |n: N, terms: &mut Vec<(Rc<Lazy>, bool)>| {
-            let mut r = Reads::new(ev, nvars);
-            r.terms = Some(std::mem::take(terms));
-            let ok = r.expr(n, false, &p.ctx);
-            *terms = r.terms.take().unwrap_or_default();
-            via |= r.via;
+        let reads = |n: N| {
+            let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
             let list = |m: &[bool]| m.iter().enumerate().filter(|x| *x.1).map(|x| x.0 as u32).collect::<Vec<u32>>();
-            ok.then(|| (list(&r.out[0]), list(&r.out[1])))
+            r.expr(n, false, &p.ctx).then(|| (list(&r.out[0]), list(&r.out[1])))
         };
-        let (mut terms, mut terms_v) = (vec![], vec![]);
-        let (cur, nxt) = reads(&a[0], &mut terms)?;
-        let (sub, primed) = reads(&a[1], &mut terms_v)?;
-        if !primed.is_empty() || terms_v.iter().any(|t| t.1) {
+        let ((cur, nxt), (sub, primed)) = (reads(&a[0])?, reads(&a[1])?);
+        if !primed.is_empty() {
             return None;
         }
-        let n = terms.len();
-        terms.extend(terms_v);
-        let mut m = Self::new(sub, cur, nxt, room);
-        m.via = via;
-        for (k, (t, second)) in terms.iter().enumerate() {
-            let i = m.terms.iter().position(|x| Rc::ptr_eq(x, t)).unwrap_or_else(|| {
-                m.terms.push(t.clone());
-                m.terms.len() - 1
-            });
-            if k >= n {
-                m.tsub.push(i);
-            } else if *second {
-                m.tnxt.push(i);
-            } else {
-                m.tcur.push(i);
-            }
-        }
-        m.tvals = [vec![NOT_INTERNED; m.terms.len()], vec![NOT_INTERNED; m.terms.len()]];
-        m.tneed = [(0..m.terms.len()).map(|i| m.tcur.contains(&i) || m.tsub.contains(&i)).collect(), (0..m.terms.len()).map(|i| m.tnxt.contains(&i) || m.tsub.contains(&i)).collect()];
-        Some(m)
+        Some(Self::new(sub, cur, nxt, room))
     }
     fn new(sub: Vec<u32>, cur: Vec<u32>, nxt: Vec<u32>, room: &Rc<Room>) -> StepMemo {
-        StepMemo { sub, cur, nxt, room: room.clone(), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0, each: None, shape: None, terms: vec![], tcur: vec![], tnxt: vec![], tsub: vec![], tvals: [vec![], vec![]], tneed: [vec![], vec![]], tfirst: 0, via: false }
-    }
-    /// Whether the memo reads variable `k` in either state of a step.
-    pub(crate) fn reads(&self, k: u32) -> bool {
-        self.cur.contains(&k) || self.nxt.contains(&k) || self.sub.contains(&k)
-    }
-    /// Whether the memo is to be asked where the states are values, which must be interned to be asked
-    /// about: for a property read through an instance (a refinement), whose evaluation costs more.
-    pub(crate) fn on_values(&self) -> bool {
-        self.via
-    }
-    /// Whether the memo knows no step for now, whatever it is asked (see `count`).
-    pub(crate) fn paused(&self) -> bool {
-        self.pause > 0
-    }
-    /// Whether the memo remembers steps by what an instance substitutes (`terms`), which are to be
-    /// given before each step is asked about (`give_terms`).
-    pub(crate) fn has_terms(&self) -> bool {
-        !self.terms.is_empty()
-    }
-    /// The values of `terms` on the step about to be asked about: `val(t, second)` evaluates `t` in the
-    /// first state of the step or in the second (None: it cannot be told). `first`: the id of the first
-    /// state (`StateData::id`), whose values are kept for the next step from it. Nothing is evaluated
-    /// while the memo is not asked.
-    pub(crate) fn give_terms(&mut self, first: u64, val: &mut dyn FnMut(&Lazy, bool) -> Option<Value>) {
-        if self.pause > 0 {
-            return;
-        }
-        let id = |v: Option<Value>| v.and_then(|v| crate::hashcons::id(&v)).unwrap_or(NOT_INTERNED);
-        for second in [false, true] {
-            if !second && std::mem::replace(&mut self.tfirst, first) == first {
-                continue;
-            }
-            for (i, t) in self.terms.iter().enumerate() {
-                if self.tneed[second as usize][i] {
-                    self.tvals[second as usize][i] = id(val(t, second));
-                }
-            }
-        }
+        StepMemo { sub, cur, nxt, room: room.clone(), holds: Keys::default(), quiet: Keys::default(), key: vec![], keyed: false, asked: 0, hits: 0, pause: 0, wait: Self::WINDOW as u64, total: (0, 0), same: 0, each: None, shape: None }
     }
     /// For a predicate on one state (a conjunct of an invariant), asked about the state a step leads
     /// to. None as for `of`. `room`: shared with the other such predicates of the model.
     pub(crate) fn of_state(ev: &Evaluator, e: N, ctx: &C, nvars: usize, room: &Rc<Room>) -> Option<StepMemo> {
-        let mut r = Reads::new(ev, nvars);
+        let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
         if !r.expr(e, false, ctx) || r.out[1].contains(&true) {
             return None;
         }
@@ -326,7 +245,7 @@ impl StepMemo {
                 return None;
             }
             let k = u32::try_from(d.idx.get()).ok()?;
-            let mut r = Reads::new(ev, nvars);
+            let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
             (r.expr(set, false, ctx) && !r.out.iter().flatten().any(|&b| b) && reads == [k]).then_some((k, false, parts))
         });
         let mut m = Self::new(vec![], vec![], reads, room);
@@ -404,11 +323,6 @@ impl StepMemo {
     /// `v` is the same in both states of the step, by the ids of what it reads.
     fn still(&self, cur: &[Id], row: &[Id]) -> bool {
         self.sub.iter().all(|&k| cur[k as usize] == row[k as usize] && cur[k as usize] < NOT_INTERNED)
-            && self.tsub.iter().all(|&i| self.tvals[0][i] == self.tvals[1][i] && self.tvals[0][i] < NOT_INTERNED)
-    }
-    /// The ids of what `v` reads in the first state, after the key.
-    fn key_sub(&mut self, cur: &[Id]) {
-        self.key.extend(self.sub.iter().map(|&k| cur[k as usize]).chain(self.tsub.iter().map(|&i| self.tvals[0][i])));
     }
     /// Whether the step from the state with ids `cur` to the one with ids `row` is known to satisfy the
     /// property.
@@ -420,7 +334,6 @@ impl StepMemo {
         }
         self.key.clear();
         self.key.extend(self.cur.iter().map(|&k| cur[k as usize]).chain(self.nxt.iter().map(|&k| row[k as usize])));
-        self.key.extend(self.tcur.iter().map(|&i| self.tvals[0][i]).chain(self.tnxt.iter().map(|&i| self.tvals[1][i])));
         if self.key.iter().any(|&x| x >= NOT_INTERNED) {
             return false;
         }
@@ -428,7 +341,7 @@ impl StepMemo {
         let mut yes = self.holds.contains(&self.key);
         if !yes && !self.quiet.is_empty() && self.still(cur, row) {
             let n = self.key.len();
-            self.key_sub(cur);
+            self.key.extend(self.sub.iter().map(|&k| cur[k as usize]));
             yes = self.quiet.contains(&self.key);
             self.key.truncate(n);
         }
@@ -507,15 +420,14 @@ impl StepMemo {
             put(&mut self.holds, &self.room, 0, &self.key);
         } else if self.still(cur, row) {
             let n = self.key.len();
-            self.key_sub(cur);
+            self.key.extend(self.sub.iter().map(|&k| cur[k as usize]));
             put(&mut self.quiet, &self.room, 1, &self.key);
             self.key.truncate(n);
         }
     }
     pub(crate) fn report(&self) -> String {
         let (asked, hits) = (self.total.0 + self.asked as u64, self.total.1 + self.hits as u64);
-        let terms = if self.terms.is_empty() { String::new() } else { format!(" and {} + {} substitutions, {} in the subscript", self.tcur.len(), self.tnxt.len(), self.tsub.len()) };
-        format!("reads {} + {} variables, {} in the subscript{}; {} steps asked about, {} known; {} + {} combinations", self.cur.len(), self.nxt.len(), self.sub.len(), terms, asked, hits, self.holds.len(), self.quiet.len())
+        format!("reads {} + {} variables, {} in the subscript; {} steps asked about, {} known; {} + {} combinations", self.cur.len(), self.nxt.len(), self.sub.len(), asked, hits, self.holds.len(), self.quiet.len())
     }
     /// (of a conjunct of an invariant)
     pub(crate) fn report_state(&self) -> String {
@@ -564,36 +476,11 @@ struct Reads<'a> {
     out: [Vec<bool>; 2],
     /// expressions it may still look at
     left: u32,
-    /// (an action property) What an instance substitutes for a variable, and whether it is read under a
-    /// prime, where it reads two variables or more: noted here instead of what it reads
-    /// (`StepMemo::terms`). None: what it reads is noted.
-    terms: Option<Vec<(Rc<Lazy>, bool)>>,
-    /// something an instance substitutes was met
-    via: bool,
 }
 fn at(c: &C) -> usize {
     c.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize)
 }
-impl<'a> Reads<'a> {
-    fn new(ev: &'a Evaluator, nvars: usize) -> Self {
-        Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000, terms: None, via: false }
-    }
-    /// `v`, what an instance substitutes for a variable, noted as a term (see `terms`): it is an
-    /// expression on one state that reads two variables or more and gives the same every time.
-    fn term(&mut self, v: &Value, primed: bool) -> bool {
-        let (Some(terms), Value::Thunk(lz)) = (&self.terms, v) else { return false };
-        if !terms.iter().any(|t| Rc::ptr_eq(&t.0, lz)) {
-            let mut r = Reads::new(self.ev, self.out[0].len());
-            if !(r.expr(lz.e, false, &lz.ctx) && !r.out[1].contains(&true) && r.out[0].iter().filter(|&&b| b).count() >= 2) {
-                return false;
-            }
-        }
-        let terms = self.terms.as_mut().unwrap();
-        if !terms.iter().any(|t| Rc::ptr_eq(&t.0, lz) && t.1 == primed) {
-            terms.push((lz.clone(), primed));
-        }
-        true
-    }
+impl Reads<'_> {
     /// False when it cannot be told, or the expression has an operator that does not give the same
     /// every time (`compile::same_again`).
     fn expr(&mut self, n: N, primed: bool, ctx: &C) -> bool {
@@ -620,10 +507,7 @@ impl<'a> Reads<'a> {
                 (match r.get() {
                     Res::Decl(d) => match self.ev.env_lookup(&base_of(ctx), *name) {
                         // (inside an instance: what was substituted for the name)
-                        Some(v) => {
-                            self.via = true;
-                            self.term(&v, primed) || self.value(&v, primed)
-                        }
+                        Some(v) => self.value(&v, primed),
                         None if d.is_var => match usize::try_from(d.idx.get()) {
                             Ok(i) if i < self.out[0].len() => {
                                 self.out[primed as usize][i] = true;

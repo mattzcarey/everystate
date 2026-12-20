@@ -1,6 +1,6 @@
 [package]
 name = "everystate"
-version = "0.4.12"
+version = "0.4.13"
 edition = "2021"
 repository = "https://github.com/mattzcarey/everystate"
 description = "A lightning-fast TLA+ model checker (TLC-compatible, no Java needed)"
@@ -10,10 +10,11 @@ keywords = ["tla", "tlaplus", "model-checker", "formal-verification"]
 categories = ["development-tools", "command-line-utilities"]
 include = ["src/**", "lib/**", "Cargo.toml", "README.md", "LICENSE"]
 
+# No `crate-type` here: wasm/build.sh asks for the cdylib. A native one is empty, takes time to build,
+# and on Windows writes the same everystate.pdb as the binary.
 [lib]
 name = "everystate"
 path = "src/lib.rs"
-crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "everystate"
@@ -26,6 +27,9 @@ rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 
 [features]
 sqlite = ["dep:rusqlite"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pgo_training)"] }
 
 [profile.release]
 opt-level = 3
