@@ -366,6 +366,27 @@ Has == {t \\in SUBSET (0..3) : I!B(1) \\in t}
 Init == x = 0 /\\ y = 0
 Next == (x < 3 /\\ First >= 0 /\\ x' = x + 1 /\\ y' = y) \\/ ({2} \\in Has /\\ y' = 1 /\\ x' = x)
 Inv == y = 0`) },
+  // issue 268: what an INSTANCE substitutes for a constant did not count towards the level of an operator of
+  // the instance used inside a LET, nor of one that reaches an operator the configuration replaces, and Has
+  // was taken for a constant. `I!Op` itself keeps its body, as in TLC.
+  { name: 'let-instance-substituted', cfg: INV, also: ['Issue268Lib.tla'], tla: m('LetInst', 'Naturals', `VARIABLES x, y
+V == LET I == INSTANCE Issue268Lib WITH K <- x IN I!Other
+Has == {t \\in SUBSET (0..3) : V \\in t}
+Init == x = 0 /\\ y = 0
+Next == (x < 3 /\\ x' = x + 1 /\\ y' = y) \\/ ({2} \\in Has /\\ y' = 1 /\\ x' = x)
+Inv == y = 0`) },
+  { name: 'instance-reaches-replaced-operator', cfg: INV + 'CONSTANTS K = 0 Op <- Other\n', also: ['Issue268Lib.tla'], tla: m('Override', 'Naturals, Issue268Lib', `VARIABLES x, y
+I == INSTANCE Issue268Lib WITH K <- x
+Has == {t \\in SUBSET (0..3) : I!F \\in t}
+Init == x = 0 /\\ y = 0
+Next == (x < 3 /\\ x' = x + 1 /\\ y' = y) \\/ ({2} \\in Has /\\ y' = 1 /\\ x' = x)
+Inv == y = 0`) },
+  { name: 'instance-of-replaced-operator-keeps-body', cfg: INV + 'CONSTANTS K = 0 Op <- Other\n', also: ['Issue268Lib.tla'], tla: m('OverrideOwn', 'Naturals, Issue268Lib', `VARIABLES x, y
+I == INSTANCE Issue268Lib WITH K <- x
+Has == {t \\in SUBSET (0..3) : I!Op \\in t}
+Init == x = 0 /\\ y = 0
+Next == (x < 3 /\\ x' = x + 1 /\\ y' = y) \\/ ({2} \\in Has /\\ y' = 1 /\\ x' = x)
+Inv == y = 0`) },
   // a recursive operator that takes the elements of a set one at a time runs as a loop: the values, the order
   // of the elements and the errors are those of the recursion
   { name: 'recursive-operators-over-a-set', file: 'SetFold.tla' },

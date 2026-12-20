@@ -559,6 +559,21 @@
   "generated": 5,
   "distinct": 5
  },
+ "let-instance-substituted": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "instance-reaches-replaced-operator": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "instance-of-replaced-operator-keeps-body": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
  "recursive-operator-reads-in-the-step-cache": {
   "exit": 0,
   "generated": 1019,

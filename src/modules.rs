@@ -1241,6 +1241,24 @@ pub fn level_of(n: N) -> i8 {
                 }
             }
             up!(body);
+            // an operator of a LET INSTANCE is named like a local (`I!Op`): count those used, with
+            // the level of what they substitute
+            if defs.iter().any(|d| matches!(d, LetDef::Inst(_))) {
+                let mut used = HashSet::new();
+                local_names(n, &mut used);
+                for d in defs.iter() {
+                    if let LetDef::Inst(i) = d {
+                        for x in i.inst_defs.get().into_iter().flatten() {
+                            if used.contains(&x.name) {
+                                let v = def_level(x);
+                                if v > l {
+                                    l = v;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         E::Case { arms, other } => {
             for (c, e) in arms {
@@ -1397,7 +1415,9 @@ fn collect_refs(n: N, out: &Refs, open: &mut Vec<&'static Def>, low: &mut usize)
     if let E::App { r, .. } = &n.e {
         match r.get() {
             Res::Def(d) => {
-                let (inner, reached) = def_refs(d, open);
+                // a configuration replacement (`Op <- Other`) of an operator used reaches what the
+                // replacement reaches (`I!Op` itself keeps its body, as in `expand_def_via`)
+                let (inner, reached) = def_refs(d.resolved(), open);
                 *low = reached.min(*low);
                 if !Rc::ptr_eq(&inner, out) {
                     let items: Vec<Name> = inner.borrow().iter().copied().collect();
@@ -1411,6 +1431,16 @@ fn collect_refs(n: N, out: &Refs, open: &mut Vec<&'static Def>, low: &mut usize)
         }
     }
     for_children(n, &mut |c| collect_refs(c, out, open, low));
+}
+
+/// The names of the local operators that `n` uses.
+fn local_names(n: N, out: &mut HashSet<Name>) {
+    if let E::App { name, r, .. } = &n.e {
+        if matches!(r.get(), Res::Local) {
+            out.insert(*name);
+        }
+    }
+    for_children(n, &mut |c| local_names(c, out));
 }
 
 /// Does `n` use one of `names`, alone or in a path (`T!1`, `I!T!2`)?
