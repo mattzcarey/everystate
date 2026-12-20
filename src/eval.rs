@@ -219,6 +219,18 @@ pub struct LazyFcn {
     /// It is passed on as it is, not built where it is named, and what fails when it is built is the
     /// error's own unless a value that has a source builds it (`force_as`).
     pub kl: bool,
+    /// The states a function that is a value without being built was made in (`Evaluator::tie`). None: the
+    /// states the evaluator is in, for one applied where it is made and for one that reads no state.
+    tie: Option<Tie>,
+}
+
+/// The states, as TLC's FcnLambdaValue keeps them: `f'[0]` is evaluated in the next state, and `g[0]'`
+/// for a `g` made outside the prime in the current one.
+#[derive(Clone)]
+struct Tie {
+    cur: StateRef,
+    nxt: Option<StateRef>,
+    prime_depth: u32,
 }
 
 struct FnParts {
@@ -308,15 +320,31 @@ impl LazyFcn {
         Ok(c)
     }
     pub fn new(node: N, ctx: C) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false })
+        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false, tie: None })
+    }
+    /// `eval` with the evaluator in the states the function is tied to (`Evaluator::tie`).
+    #[inline]
+    fn enter<T>(&self, ev: &Evaluator, eval: impl FnOnce() -> T) -> T {
+        let Some(t) = &self.tie else { return eval() };
+        if t.prime_depth == 0 && ev.prime_depth.get() == 0 && Rc::ptr_eq(&t.cur, &ev.cur.borrow()) {
+            return eval(); // (the states it was made in, but for a next state that is still being assigned)
+        }
+        let cur = ev.cur.replace(t.cur.clone());
+        let nxt = ev.nxt.replace(t.nxt.clone());
+        let depth = ev.prime_depth.replace(t.prime_depth);
+        let r = eval();
+        *ev.cur.borrow_mut() = cur;
+        *ev.nxt.borrow_mut() = nxt;
+        ev.prime_depth.set(depth);
+        r
     }
     fn is_rec(&self) -> bool {
         matches!(&self.node.e, E::FnDef { is_rec, .. } if is_rec.get())
     }
-    /// The function is its constructor alone, outside any binding: no context, no EXCEPT on top. (Then
+    /// The function is its constructor alone, outside any binding: no context, no EXCEPT, no tie. (Then
     /// the node says all there is to say about it, and compiled code may apply it: `compile::FnPt`.)
     pub fn bare(&self) -> bool {
-        self.ctx.is_none() && self.over.is_empty()
+        self.ctx.is_none() && self.over.is_empty() && self.tie.is_none()
     }
     /// The domain sets, one per bound, evaluated by `eval` the first time (as `bind` does).
     pub fn doms_with(&self, eval: impl FnOnce() -> R<Vec<Rc<SetV>>>) -> R<Rc<Vec<Rc<SetV>>>> {
@@ -338,7 +366,10 @@ impl LazyFcn {
     pub fn with_override(self: &Rc<Self>, key: Value, val: Value) -> Rc<LazyFcn> {
         let mut over = self.over.clone();
         over.push((key, val));
-        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl })
+        self.with(over, self.tie.clone())
+    }
+    fn with(self: &Rc<Self>, over: Vec<(Value, Value)>, tie: Option<Tie>) -> Rc<LazyFcn> {
+        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl, tie })
     }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
@@ -347,6 +378,17 @@ impl LazyFcn {
                 return Ok(v.clone());
             }
         }
+        if self.tie.is_none() {
+            return self.body_at(ev, arg, lazy);
+        }
+        match self.enter(ev, || self.body_at(ev, arg, lazy)) {
+            // (a function the body leaves unevaluated, for the caller to apply, is of the same states)
+            Ok(Value::LazyFcn(g)) if g.tie.is_none() => Ok(Value::LazyFcn(g.with(g.over.clone(), self.tie.clone()))),
+            r => r,
+        }
+    }
+    /// The value of the body at `arg`, in the states the evaluator is in.
+    fn body_at(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
         // The memo is what makes recursive function definitions (fib[n]) linear; a function that is not
         // recursive is evaluated at each application, as in TLC.
         let key = if self.is_rec() {
@@ -378,6 +420,9 @@ impl LazyFcn {
         Ok(v)
     }
     pub fn domain(self: &Rc<Self>, ev: &Evaluator) -> R<Rc<SetV>> {
+        self.enter(ev, || self.domain_here(ev))
+    }
+    fn domain_here(self: &Rc<Self>, ev: &Evaluator) -> R<Rc<SetV>> {
         let p = fn_parts(self.node);
         let sc = self.self_ctx();
         let mut sets: Vec<Rc<SetV>> = vec![];
@@ -422,10 +467,13 @@ impl LazyFcn {
         if let Some(f) = self.forced.borrow().as_ref() {
             return Ok(f.clone());
         }
+        self.enter(ev, || self.force_here(ev, sourced))
+    }
+    fn force_here(self: &Rc<Self>, ev: &Evaluator, sourced: bool) -> R<Value> {
         let (s0, p0) = (ev.st_touch.get(), ev.pr_touch.get());
         let d = self.domain(ev)?;
         if !d.enumerable() || d.long_pass() {
-            return Ok(Value::LazyFcn(self.clone())); // stays lazy: only application and EXCEPT are possible
+            return Ok(ev.tie(self)); // stays lazy: only application and EXCEPT are possible
         }
         d.counted()?;
         let dom = d.elems()?;
@@ -1042,6 +1090,55 @@ impl Evaluator {
             c = n.next.as_ref();
         }
         eval_err(format!("Internal error: unbound local identifier {}", name))
+    }
+    /// The function `f`, which is not built, as a value: tied to the states the evaluator is in now, if it reads
+    /// them, as TLC's FcnLambdaValue is. Such a value can leave a prime (`f'[0]`) or be applied under one
+    /// (`\E g \in {f} : g[0]'`). Making it counts as a read, so that a cell holding it is not taken for a
+    /// constant and reused in other states, where the tie would be wrong.
+    pub fn tie(&self, f: &Rc<LazyFcn>) -> Value {
+        if f.tie.is_some() || f.kl || self.delayed_level_of(f.node, &f.ctx) == 0 {
+            return Value::LazyFcn(f.clone());
+        }
+        // Outside a prime the function is evaluated in the states the evaluator is in wherever those are
+        // the ones it is tied to (`LazyFcn::enter`), as it was before it was tied, so it counts as a read of
+        // the state alone there, even when it reads the next state: a cell that keeps it for the state
+        // (and so, under a recursion that hands it down, keeps that from being exponential) is right.
+        let prime_depth = self.prime_depth.get();
+        if prime_depth > 0 {
+            self.pr_touch.set(self.pr_touch.get() + 1);
+        } else {
+            self.st_touch.set(self.st_touch.get() + 1);
+        }
+        let tie = Tie { cur: self.cur.borrow().clone(), nxt: self.nxt.borrow().clone(), prime_depth };
+        Value::LazyFcn(f.with(f.over.clone(), Some(tie)))
+    }
+    /// Counts now the reads that `n` will make when it is evaluated later (the predicate of a lazy filter,
+    /// the body of a lazy function), and gives its level: a cell or definition holding such a value must
+    /// not be taken for a constant (or for a value of this state alone, when `n` has primes) and reused in
+    /// another state.
+    fn count_delayed(&self, n: N, ctx: &C) -> i8 {
+        let lvl = self.delayed_level_of(n, ctx);
+        if self.prime_depth.get() > 0 {
+            if lvl > 0 {
+                self.pr_touch.set(self.pr_touch.get() + 1);
+            }
+        } else {
+            if lvl > 0 {
+                self.st_touch.set(self.st_touch.get() + 1);
+            }
+            if lvl > 1 {
+                self.pr_touch.set(self.pr_touch.get() + 1);
+            }
+        }
+        lvl
+    }
+    /// The level of `n` evaluated later in `ctx`, with what its names stand for (`delayed_level`).
+    fn delayed_level_of(&self, n: N, ctx: &C) -> i8 {
+        let lvl = crate::modules::level_of(n);
+        if lvl < 2 && ctx.is_some() {
+            return lvl.max(self.delayed_level(n, ctx, &mut Vec::new()));
+        }
+        lvl
     }
     /// The level of what the names in `n` stand for in `ctx` where that is delayed: 0, 1 (it reads the
     /// state) or 2 (the next state). `level_of` takes a local name for a constant, but an operator
@@ -2400,24 +2497,8 @@ impl Evaluator {
                     // The predicate is not evaluated now, so the reads it will make are not counted yet. Count
                     // them here: a cell or definition holding this set must not be taken for a constant (or for
                     // a value of this state alone, when the predicate has primes) and reused in another state.
-                    let mut lvl = crate::modules::level_of(pred);
-                    if lvl < 2 && ctx.is_some() {
-                        lvl = lvl.max(self.delayed_level(pred, ctx, &mut Vec::new()));
-                    }
-                    if lvl > 0 {
+                    if self.count_delayed(pred, ctx) > 0 {
                         self.lazy_made.set(self.lazy_made.get() + 1);
-                    }
-                    if self.prime_depth.get() > 0 {
-                        if lvl > 0 {
-                            self.pr_touch.set(self.pr_touch.get() + 1);
-                        }
-                    } else {
-                        if lvl > 0 {
-                            self.st_touch.set(self.st_touch.get() + 1);
-                        }
-                        if lvl > 1 {
-                            self.pr_touch.set(self.pr_touch.get() + 1);
-                        }
                     }
                     // the predicate may depend on the state: capture it for later (lazy) evaluation
                     return Ok(Value::Set(Rc::new(SetV::new(SetK::Filter(Box::new(FilterSet {
@@ -2957,7 +3038,7 @@ impl Evaluator {
                 sets.push(s.clone());
             }
         }
-        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true })))
+        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true, tie: None })))
     }
     /// `x = y` under `kl`: TLC asks `x.equals(y)`, so a `kl` function on the left is built by itself,
     /// and so is one on the right of it; on the right of anything else it is built by that value
@@ -3004,6 +3085,8 @@ impl Evaluator {
         if is_rec {
             return Ok(lazy());
         }
+        // (a function that is not built is a value of the states it is made in)
+        let lazy = || self.tie(&LazyFcn::new(n, ctx.clone()));
         if self.kl.get() == 2 {
             return self.fn_def_kl(n, bounds, ctx);
         }
@@ -3310,11 +3393,19 @@ impl Evaluator {
         }
         let sn = self.nxt.replace(Some(StateData::blank(self.nvars.get())));
         let (im, na, cd) = (self.init_mode.get(), self.n_assigned.get(), self.call_depth.get());
+        // (under a prime, `(ENABLED A)'`, the state the action starts from is the next one, which the prime
+        // has made the current one: the action assigns its own next state)
+        let pd = self.prime_depth.replace(0);
+        let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
         self.init_mode.set(false);
         self.n_assigned.set(-1_000_000_000); // no all-assigned shortcut inside ENABLED
         self.in_enabled.set(self.in_enabled.get() + 1);
         let r = run(ctx, &mut || Err(Box::new(Fail::Found)));
         *self.nxt.borrow_mut() = sn;
+        self.prime_depth.set(pd);
+        if pd > 0 && (self.st_touch.get() != s0 || self.pr_touch.get() != p0) {
+            self.pr_touch.set(self.pr_touch.get() + 1); // (what it read is of the next state)
+        }
         self.init_mode.set(im);
         self.n_assigned.set(na);
         self.call_depth.set(cd);

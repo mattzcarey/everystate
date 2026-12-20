@@ -480,11 +480,14 @@ impl Builder {
             E::Quant { forall: false, bounds, body } => {
                 let attempt: R<bool> = (|| {
                     let mut ctxs: Vec<C> = vec![];
+                    let reads = ev.st_touch.get();
                     ev.for_bindings(bounds, ctx, &mut |c| {
                         ctxs.push(c.clone());
                         Ok(false)
                     })?;
-                    if !ctxs.is_empty() {
+                    // (a function in the set that is not built would be tied to no state, as in TLC, which
+                    // does not take a list of one item apart, so there the function is made in a state)
+                    if !ctxs.is_empty() && (within.held.is_none() || ev.st_touch.get() == reads) {
                         for c in &ctxs {
                             self.split(body, c, nm, params, module, within)?;
                         }

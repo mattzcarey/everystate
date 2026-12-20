@@ -1703,6 +1703,19 @@ Where a rule was learned from a bug, the bug is named.
    applied to a function constructor computes one point (`test/regress/port/LazyParam.tla` divides by zero
    otherwise). The compiler binds parameters by name for the same reason.
 
+7. **A function that is not built is a value of the states it was made in.** A `LazyFcn` that becomes a
+   value (one over `Nat`, or a recursive one where its definition is named: `eval_fn_def`, `force_as`) is
+   tied to the evaluator's states (`Evaluator::tie`, `LazyFcn::enter`), as TLC's FcnLambdaValue keeps
+   them. Without that it was evaluated in whatever state it was applied in: `f'[0]` was `f[0]`, and
+   `\E g \in {f} : x' = (g[0] + y)'` read `y'` for `y` (issue 267). The tie holds the state buffers,
+   not copies (as a lazy filter does, rule 1), and outside a prime a function applied in the states it was
+   made in is evaluated there as before, so making it counts as a read of the state alone; under a prime
+   it counts as a read of the next one. The compiled code builds such a function where the definition is
+   named, as the tree-walker does (`Comp::def_app`): kept lazy there, it was applied unbuilt under a prime
+   and the default evaluator missed a violation that the tree-walker found. Two gaps remain: the domain of a lazy function that a cell
+   keeps is that of the state it was first applied in, and a function made under keep-lazy evaluation
+   (`kl`) is not tied.
+
 ## Environment variables
 
 Read by the binary:

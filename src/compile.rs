@@ -3230,6 +3230,17 @@ impl Comp {
                 self.rec_seen |= was_rec;
                 self.stack.pop();
                 self.keep_shape(&clear);
+                // (a function that is not built is built where the definition is named, as the tree-walker
+                // does: `eval_app_forced`; not doing so kept a recursive function lazy, and so evaluated
+                // it in whatever state it was applied in)
+                let b = if tail_fn(body) {
+                    Box::new(move |cx: &Cx| match b(cx)? {
+                        Value::LazyFcn(f) => f.named(cx.ev),
+                        v => Ok(v),
+                    }) as CE
+                } else {
+                    b
+                };
                 with_clear(clear, if rec && !d.params.is_empty() { counted(b) } else { b })
             }
             None => self.fallback(n, sc),

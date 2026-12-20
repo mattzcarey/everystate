@@ -1339,4 +1339,42 @@ Prop0 == (<>[](Bad(y = 0)) \\/ []<>(y = 0)) /\\ (<>(x < 2))`) },
 Init == x = 0
 A(i) == (x = 0 /\\ i = 5 /\\ x' = 1) \\/ (x = 1 /\\ i = 6 /\\ x' = 2)
 Next == \\E i \\in 1..33000 : A(i)`), cfg: 'INIT Init\nNEXT Next\n' },
+  // a function that is not built belongs to the states it became a value in, on either side of a prime
+  // (`Evaluator::tie`), as TLC's FcnLambdaValue does; issue 267
+  ...Object.entries({
+    'primed-violated': ["f == [i \\in Nat |-> x]", '0', "f'[0] = f[0]"],
+    'primed-let': ["f == [i \\in Nat |-> x]", '0', "LET g == f' IN g[0] = f[0]"],
+    'primed-record': ["f == [i \\in Nat |-> x]", '0', "[a |-> f]'.a[0] = f[0]"],
+    'primed-except': ["f == [[i \\in Nat |-> x] EXCEPT ![1] = @ + 1]", '0', "f'[0] = x' /\\ f'[1] = x' + 1"],
+    'primed-domain': ["f == [i \\in Nat \\ {x} |-> 0]", '0', "x' \\notin DOMAIN f'"],
+    'primed-nested': ["f[n \\in Nat] == [i \\in 0..1 |-> IF n = 0 THEN x ELSE f[n - 1][i]]", '0', "f'[2][0] = x'"],
+    'bound-name': ["f == [i \\in Nat |-> x + 3 * x']", '0', "\\A g \\in {f} : g[0]' = x + 3 * x'"],
+    'bound-recursive': ["f[i \\in 1..2] == IF i = 1 THEN x ELSE f[i - 1]", "{g[2]' : g \\in {f}}", "y' = {x}"],
+    'kept-in-record': ["Op(r) == r.f[0] = x /\\ r.f[0]' = x'", '0', 'Op([f |-> [i \\in Nat |-> x]])'],
+    'enabled-in-body': ["f == [i \\in Nat |-> ENABLED (x = 1 /\\ x' = i)]", '0', "f'[0] = (x' = 1)"],
+    'handed-down': ['RECURSIVE Run(_, _)\nRun(r, n) == IF n = 0 THEN r ELSE Run([r EXCEPT !.c = r.c + 1], n - 1)',
+      "Run([f |-> [i \\in Nat |-> x'], c |-> 0], 40).f[0]", "y' = x'"],
+    'outside-own-domain': ['f[i \\in 1..3] == f[i - 1]', 'f[2]', "y' = 0"],
+  }).map(([n, [defs, y, step]]) => ({ name: 'lazy-function-' + n, cfg: 'INIT Init\nNEXT Next\nPROPERTY Prop\n',
+    tla: m('LazyFunction', 'Naturals', `VARIABLES x, y\n${defs}\nInit == x = 0 /\\ y = 0\nNext == x' \\in 0..2 /\\ y' = ${y}\nProp == [][${step}]_x`) })),
+  // (TLC does not take a list of one item apart, so the function is made in a state)
+  { name: 'lazy-function-not-split', cfg: INV,
+    tla: m('LazyFunction', 'Naturals', "VARIABLE x\nInit == x = 0\nNext == /\\ \\E g \\in {[i \\in Nat |-> x]} : x < 3 /\\ x' = g[0] + 1\nInv == TRUE") },
+  // a function over Nat made in the current state and applied under a prime
+  { name: 'lazy-function-bound-infinite', cfg: INV, tla: m('LazyFunction', 'Naturals', `VARIABLES x, y
+f == [i \\in Nat |-> y]
+Init == x = 0 /\\ y = 0
+Next == y < 3 /\\ y' = y + 1 /\\ \\E g \\in {f} : x' = (g[0] + y)'
+Inv == x = 2 * y`) },
+  // the compiled code kept a recursive function lazy where the definition is named, so the tree-walker
+  // found the violation and the default did not (the second module of issue 267)
+  { name: 'lazy-function-recursive-named', cfg: INV, tla: m('LazyFunction', 'Naturals, FiniteSets', `VARIABLES x, y
+Init == x = 0 /\\ y = 0
+Ap(G(_), v) == G(v)
+Id(v) == v
+FB(v) == Ap(Id, v)
+f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i-1]
+Op(r) == LET P(g) == (g[1] + y)' IN Cardinality(r) = 1 /\\ x' = FB(CHOOSE n \\in 0..9 : \\E g \\in r : n = P(g))
+Next == y < 3 /\\ y' = y + 1 /\\ Op({f})
+Inv == x = 2 * y`) },
 ];
