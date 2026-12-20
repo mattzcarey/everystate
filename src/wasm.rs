@@ -178,6 +178,7 @@ pub unsafe extern "C" fn es_simulate(root: *mut u8, root_len: usize, cfg: *mut u
         check_deadlock: deadlock != 0,
         trace_file: None,
         generate: false,
+        continuation: false,
     };
     let json = run(&root, &cfg_text, deadlock != 0, Some(opts), false, None);
     RESULT.with(|r| {
@@ -254,7 +255,7 @@ fn run(root: &str, cfg_text: &str, deadlock: bool, sim: Option<crate::simulate::
         return with_exit(crate::simulate::sim_json(&model, &out, &opts, true), exit_of(&out.result));
     }
     let store: Option<Box<dyn crate::store::StateStore>> = if stored { crate::store::sql::SqlStore::new(JsSql).ok().map(|s| Box::new(s) as _) } else { None };
-    let (res, checker) = crate::liveness::model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: graph.is_some(), lncheck: Default::default(), par: None, store, coverage: false }, &mut NoEvents);
+    let (res, checker) = crate::liveness::model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: graph.is_some(), lncheck: Default::default(), par: None, store, coverage: false, continuation: false }, &mut NoEvents);
     // (a postcondition after a violation is evaluated for what it does; the result is the violation)
     crate::liveness::postconditions_after(&model, &res);
     let json = with_exit(result_json(&model, &res, true), exit_of(&res));

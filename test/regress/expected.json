@@ -389,6 +389,86 @@
   "generated": null,
   "distinct": null
  },
+ "fingerprint-of-sets": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "fingerprint-of-tuples": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "fingerprint-of-flags": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "symmetry-graphs": {
+  "exit": 0,
+  "generated": 937,
+  "distinct": 104
+ },
+ "symmetry-two-variables": {
+  "exit": 0,
+  "generated": 145,
+  "distinct": 16
+ },
+ "symmetry-nested": {
+  "exit": 0,
+  "generated": 154,
+  "distinct": 139
+ },
+ "symmetry-set-spelled-two-ways": {
+  "exit": 0,
+  "generated": 55,
+  "distinct": 3
+ },
+ "symmetry-mixed-values": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-elements": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-fields": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-keys": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "symmetry-mixed-behind-a-tag": {
+  "exit": 0,
+  "generated": 145,
+  "distinct": 16
+ },
+ "symmetry-with-a-view": {
+  "exit": 0,
+  "generated": 2134,
+  "distinct": 237
+ },
+ "symmetry-generated-group": {
+  "exit": 0,
+  "generated": 1585,
+  "distinct": 176
+ },
+ "symmetry-not-one-to-one": {
+  "exit": 0,
+  "generated": 145,
+  "distinct": 16
+ },
+ "symmetry-mixed-after-a-placeholder": {
+  "exit": 75,
+  "generated": 919,
+  "distinct": 103
+ },
  "issue61-tlcfp-distinguishes-values": {
   "exit": 12,
   "generated": 2,
@@ -473,6 +553,11 @@
   "exit": 0,
   "generated": 65,
   "distinct": 34
+ },
+ "mutual-recursion-substituted": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
  },
  "recursive-operator-reads-in-the-step-cache": {
   "exit": 0,
@@ -793,6 +878,36 @@
   "exit": 0,
   "generated": 17,
   "distinct": 16
+ },
+ "string-order-mapping-tostring": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-concat": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-tail": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-subseq": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-front": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "string-order-mapping-instance": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
  },
  "string-order-no-module-named": {
   "exit": 0,

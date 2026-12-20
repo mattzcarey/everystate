@@ -59,7 +59,7 @@ What it shows:
 - **Against the other interpreters (manyan, tla-ts, tlc-rs, tla-rs):**
   - With one worker everystate is the fastest on every model except two. It is behind tla-ts on LamportMutex (4.45 s against 2.90 s). On EWD840 with TDSpec it is behind tla-ts and manyan (21.7 s against 5.8 s and 12.0 s). It is level with manyan on Queue.
   - With four workers it is the fastest on every model except EWD840 with TDSpec (6.95 s against manyan's 3.45 s). It is level with manyan on Queue.
-- **The refinement property is the cause on EWD840.** TDSpec alone took everystate 0.4.12 21.5 s, against 1.2 s for Liveness. The step memo now keys the instance's action by what the instance substitutes, and is used where the states are kept for the instance's fairness. With that, Liveness and TDSpec together take 2.07 s with one worker and 1.84 s with four (medians of 5 interleaved runs).
+- **The refinement property is the cause on EWD840.** TDSpec alone takes everystate 21.5 s, against 1.2 s for Liveness. A fix is in progress.
 - **tlx** is faster than everystate on most models. everystate is faster on MCbtree (0.96 s against 1.91 s) and Queue, and level on Philosophers (0.14 s against 0.13 s) and philo7 (22.4 s against 23.2 s).
 - **warpspec** is faster by 2 to 10 times on GameOfLife, Bakery, LamportMutex, PaxosCommit, EWD840 and philo7, leaving out its build. It is slower on Queue, Philosophers and Commit, and does not run MCbtree.
 - **Against everystate 0.4.11 (2026-12-12), one worker:**

@@ -14,10 +14,10 @@ test('an unknown option is an error', () => {
   assert.equal(r.status, 1);
   assert.match(r.stdout, /^Error: Error: unrecognized option: -bogus\n/);
 });
-test('-continue is reported as unsupported', () => {
-  const r = run('-continue');
+test('-difftrace is reported as unsupported', () => {
+  const r = run('-difftrace');
   assert.equal(r.status, 12);
-  assert.match(r.stdout, /^Warning: the option -continue is not supported by everystate: the check stops at the first violation\.\n/);
+  assert.match(r.stdout, /^Warning: the option -difftrace is not supported by everystate: traces print every variable in every state\.\n/);
 });
 test("TLC and Java options without an effect on the result are accepted silently", () => {
   const r = run('-cleanup', '-metadir', 'x', '-fp', '3', '-Dfoo=bar', '-XX:+UseParallelGC', '-terse', '-nowarning', '-noTE', '-note', '-noTEBin', '-noGenerateSpecTEBin');
@@ -27,16 +27,16 @@ test("TLC and Java options without an effect on the result are accepted silently
 // With -json the result is all that is printed, so the warning is a member of it (and only then: the
 // result of a run without such an option is what it was).
 test('-json reports an unsupported option in "warnings"', () => {
-  const warnings = ['the option -continue is not supported by everystate: the check stops at the first violation.'];
-  let r = run('-json', '-continue');
+  const warnings = ['the option -difftrace is not supported by everystate: traces print every variable in every state.'];
+  let r = run('-json', '-difftrace');
   assert.equal(r.status, 12);
   assert.deepEqual(JSON.parse(r.stdout).warnings, warnings);
   assert.equal(JSON.parse(r.stdout).status, 'invariant');
   assert.equal(r.stdout.replace(',"warnings":' + JSON.stringify(warnings), ''), run('-json').stdout);
   assert.doesNotMatch(run('-json').stdout, /warnings/);
-  r = run('-json', '-continue', '-simulate', 'num=2', '-depth', '3');
+  r = run('-json', '-difftrace', '-simulate', 'num=2', '-depth', '3');
   assert.deepEqual(JSON.parse(r.stdout).warnings, warnings);
-  r = run('-json', '-continue', '-config', 'NoSuch.cfg');
+  r = run('-json', '-difftrace', '-config', 'NoSuch.cfg');
   assert.equal(JSON.parse(r.stdout).status, 'setup-error');
   assert.deepEqual(JSON.parse(r.stdout).warnings, warnings);
 });

@@ -174,6 +174,26 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
     when it prints the behaviour; everystate those up to that one.
   - An intermediate state of `A \cdot B` is not counted for an action, and after a stack overflow
     nothing is added for the behaviour printed; neither was compared with TLC.
+- `-continue`: the violations, their order and behaviours, the counts and the exit status 0 are TLC's
+  (docs/TLC_NOTES.md 4.5). Different:
+  - With several workers the violations of a level are printed when the level is done; TLC, and one
+    worker, print each as it is found. A run that is killed or runs out of memory in that level does not
+    show them. With `-json` such a run shows no violation at all, with any number of workers.
+  - What ends the run is reported once, with the exit status it has without the option. TLC's
+    `-continue` also turns off its guard against a second report, so it prints an evaluation error up
+    to four times, with the violations of its second pass in between, and exits with the status of the
+    last report. That is another one in three cases: an action that fails before the state has a
+    successor is also "Deadlock reached" (TLC 11, here the error's status); an invariant that cannot be
+    evaluated (TLC 255, or 14 for `Assert`; here 76); and a temporal counterexample found as a state is
+    expanded is followed by an exception of TLC's own (TLC 255, here 12).
+  - TLC evaluates the initial predicate and the actions again for every behaviour it prints, so what
+    they print or set (`Print`, `TLCSet`) is repeated. Here it is not, and where an action has such an
+    effect or uses `TLCGet`, `-coverage` adds nothing for those behaviours.
+  - An error in a predicate of a temporal property is found at the next check of the graph, so
+    violations behind the state TLC stops at may have been printed.
+  - An ALIAS whose `_format` throws ends TLC's run at the first behaviour (255, `PrintTraceException`).
+    Here the exception is printed for each behaviour and the run goes on.
+- An initial state whose violation ends the run is printed with its variables; TLC applies the ALIAS.
 - `TLCCache` in simulation: TLC's simulator keeps the value of a state-level expression on each state,
   so an expression that prints does so once per state there; everystate evaluates it at each use, as
   TLC's model checking does (once, where TLC's model checking evaluates it twice). The values, and so the
@@ -333,6 +353,25 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
   - `x' \in [{} -> 0..2147483647]` under `-generate` gives the one function; TLC fails on the range.
   - A model with more states than fit in memory (`x' \in SUBSET (1..28)` in exhaustive checking) still
     ends when the memory does: TLC writes its states to disk and goes on.
+- `-Xmx` limits the memory of the whole process, where the JVM limits its heap. TLC keeps its queue, and
+  the fingerprints that do not fit, on disk, so a model can finish in TLC under a size that stops
+  everystate: one of 6,250,000 small states (`Large` in test/xmx.test.ts) does with `-Xmx64m`.
+  - `-dump` counts: the file is made after the search and before the result is printed, and a run that
+    exceeds the limit there has no result. The stack in use counts: a recursion without end can reach a
+    limit of 1 GB or less before it is a stack overflow. On Windows, memory that is paged out does not count.
+  - Without the option there is no limit (the JVM: a quarter of the machine's memory). `JAVA_TOOL_OPTIONS`,
+    `-XX:MaxHeapSize` and `-XX:MaxRAMPercentage` are not read, and only checking and simulation are
+    limited, not `conform`, the PlusCal translator or SANY's stand-in.
+  - The run always ends with message 1001 ("Java ran out of memory.") and exit status 255, as TLC does when
+    its heap runs out in a step, an invariant or an assumption. Elsewhere TLC varies: 1002 and 255 in an
+    invariant of an initial state, "Java heap space" and 75 in the initial predicate, 1003 and 1 in the
+    liveness check, and in simulation a `java.lang.OutOfMemoryError` after which it hangs.
+  - The message has one more line, with that exception's name, the limit and the distinct states at the
+    last count (every 1024 expanded states, or every level with workers; `-json` has the counts of that
+    moment, and zeros in simulation and until the initial states are complete). TLC's behaviour up to that
+    point and its statistics are not printed.
+  - The limit ends when the result begins to be printed, so it does not apply to an ALIAS or to a
+    POSTCONDITION after a violation.
 - Community modules. Every operator that TLC computes with a Java override is computed natively, except
   `SVG!NodesOfDirectedMultiGraph`, which is an error: TLC lays the graph out with a library.
   - `GraphViz!DotDiGraph` names a node by TLC's fingerprint of its value, which depends on a polynomial

@@ -186,6 +186,21 @@ the output does not depend on timing). A specification that reads `TLCExt!Trace`
 throughout: the behaviour that leads to a state is the order of the search. Liveness checking,
 simulation and `conform` run on one thread, and the WebAssembly build is single-threaded.
 
+## Limiting memory
+
+A check keeps what it has found in memory and has no limit of its own, so a model with an unbounded state
+space grows until something stops it: bound the run with `-Xmx`.
+
+```sh
+everystate -Xmx4g -workers auto Spec.tla
+everystate java -Xmx4g -cp tla2tools.jar tlc2.TLC Spec.tla
+```
+
+A run that needs more ends with TLC's "Java ran out of memory", a line with `OutOfMemoryError` that names
+the limit, and exit status 255 (with `-json`: status `error` and that text as `message`). The limit is on
+the whole process and can be passed by some megabytes before the run ends. TLC moves states to disk and
+everystate does not, so **a size that is enough for TLC can be too small here**. Native binary only.
+
 ## Keeping the states in SQLite
 
 A safety check already keeps little per state in memory (see [Speed](#speed)). What still stays there
@@ -198,7 +213,7 @@ cargo build --release --features sqlite      # the SQLite store is an optional c
 everystate -store sqlite:states.db Spec.tla
 ```
 
-- What stays in memory is 40 to 65 bytes per state (the fingerprints and a few numbers), not the states.
+- What stays in memory is 25 to 50 bytes per state (the fingerprints and a few numbers), not the states.
   On MCLamportMutex (724,274 states) peak memory goes from 119 MB to 63 MB for 7 % more time,
   with 98 MB on disk.
 - It pays where states are large and mostly different. Where the default search already keeps a state
@@ -292,8 +307,8 @@ number of workers. Under a VIEW or SYMMETRY a step leads to the state the search
 
 The search records the state graph for it as it does for `-dump dot`, but the file is written in a
 fraction of the time: on a model of 1.33 million states and 13.7 million steps the check takes 3.2 s,
-with `-dump projected:lifecycle` 7.6 s (the merge itself 0.3 s), and with `-dump dot,actionlabels` 3 min
-5 s for a 1.5 GB file. From JavaScript, `check({ root, modules, config, graph: 'lifecycle' })` returns
+with `-dump projected:lifecycle` 7.6 s (the merge itself 0.3 s), where `-dump dot,actionlabels` has to
+write a 1.5 GB file. From JavaScript, `check({ root, modules, config, graph: 'lifecycle' })` returns
 the same object as `graph` beside `result`.
 
 ## PlusCal
@@ -374,19 +389,21 @@ fail, report the counterexample in the code's words. It comes with a worked exam
 everystate [options] SPEC[.tla]
   -config FILE     configuration file (default: SPEC.cfg)
   -deadlock        do not check for deadlock
+  -continue        report every violation and go on (exit status 0, as in TLC: see below)
   -json            one JSON result object
   -tool            TLC's machine-readable message framing
   -dump dot,actionlabels FILE   write the state graph
   -dump projected:VAR FILE   write the state graph merged on the values of variable VAR (JSON)
   -workers N|auto  search with N threads
+  -XmxSIZE         stop when the check needs more memory than SIZE (-Xmx512m, -Xmx4g)
   -coverage N      print TLC's coverage statistics of the actions at the end of the check
   -store sqlite:FILE   keep the states in a SQLite database (a build with --features sqlite)
   -DTLA-Library=DIR[:DIR...]   more directories to look for modules in, after the spec's own
 ```
 
 TLC's other options are accepted. Those that would change what is checked or reported and are not
-implemented (`-continue`, `-difftrace`, `-dfid`, `-recover`, `-maxSetSize`, `-dumpTrace`, ...) give a
-line `Warning: the option -continue is not supported by everystate: ...` before anything else, and
+implemented (`-difftrace`, `-dfid`, `-recover`, `-maxSetSize`, `-dumpTrace`, ...) give a
+line `Warning: the option -difftrace is not supported by everystate: ...` before anything else, and
 with `-json` the same text in an array `warnings` of the result.
 
 Exit status: 0 success, 10 assumption, 11 deadlock, 12 safety, 13 liveness, 150 parse error,
@@ -397,6 +414,16 @@ deadlock or a violation found later, also when checking the property would not n
 condition of fairness only where the check asks for it). As in TLC, an invariant or property that is
 constant is decided before the search: TRUE is not checked, anything else is a config error (151),
 and a property that holds of every behaviour is refused with 77.
+
+`-continue` prints every violation of an invariant or an action property with its behaviour and
+searches on, through the violating states too, so `-dump` writes the whole graph. A deadlock, any other
+violated property and an evaluation error still end the run. **A run that gets to its end says "No error
+has been found" and exits with 0 whatever it printed before, as TLC does.** To fail on a violation use
+`-json` or `everystate test`: their result is the first violation, as without the option, with the
+final counts (or only the error, if one ends the run). With `-workers N` the search stays parallel
+and prints the same, but the violations of a level only when that level is done: a run that is killed
+or runs out of memory before then does not show them. An ALIAS with `TLCGet`, `Trace` or an effect
+sends it back to one worker. `-simulate` goes on with the next behaviour, also after a deadlock.
 
 `-coverage N` (TLC: a report every N minutes and at the end) prints TLC's report once, at the end,
 where TLC prints its last one: a line for the initial predicate and one for each action,
@@ -464,18 +491,18 @@ How the checkers differ:
 Results:
 - everystate is the fastest checker on MCbtree.
 - Among the interpreters it is the fastest on every model except two. It is level with manyan on Queue.
-- tla-ts is faster on LamportMutex (2.90 s against 4.45 s). We are working on it.
-- On EWD840 with its refinement property (`TD!Spec`), tla-ts and manyan were faster than 0.4.12 (5.8 s and 12.0 s against 21.7 s). The next release checks it in 2.1 s (1.8 s with four workers; medians of 5 runs).
+- tla-ts is faster on LamportMutex (2.90 s against 4.45 s).
+- On EWD840 with its refinement property (`TD!Spec`), tla-ts and manyan are faster (5.8 s and 12.0 s against 21.7 s). The refinement property alone takes everystate 21.5 s. We are working on both.
 - With four workers everystate is the fastest interpreter on every model except EWD840 with the refinement property, and is level with manyan on Queue.
 - The two compiling checkers are faster on most models. everystate is faster than tlx on MCbtree and Queue, and level with it on Philosophers and the 14M-state Philosophers.
 
 everystate stays an interpreter so that it needs no compiler and runs in the browser through WebAssembly. Four-worker results, versions and the method are in [BENCHMARK.md](BENCHMARK.md).
 
 Memory: a safety check does not keep a state once it has been expanded, so beyond the values that
-states share it holds 40 to 65 bytes per distinct state (the fingerprint twice, the parent and the
-action), with any number of workers: 732 MB for a 14-million-state model. With one worker a value
+states share it holds 25 to 45 bytes per distinct state (the fingerprint twice, the parent and the
+action): a 14-million-state model peaks at 444 MB, or 664 MB with four workers. With one worker a value
 that no state left to expand is made of keeps only the ids of its parts (PaxosCommit, 1.3 million
-states: 320 MB). A counterexample's states are found again by taking its steps. With temporal
+states: 292 MB). A counterexample's states are found again by taking its steps. With temporal
 properties the graph is in memory (five bytes a step where the specification has at most 255
 actions) and, like TLC, the truth values of the properties' predicates, which the search evaluates in
 every state it expands; the states are then not kept either. That holds when the fairness conditions

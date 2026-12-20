@@ -1,5 +1,24 @@
 # everystate
 
+## 0.4.13
+
+### Patch Changes
+
+- 9f576b7: When a trace names an operator that `Next` applies under `\E` over a set that depends on the state, `conform` now says why that is not an action and what to do about it (#237).
+- 011ec99: `-continue` works as in TLC: every violation of an invariant or an action property is printed (with several workers, at the end of its level) and the search goes on, so `-dump` writes the whole graph (#145; thanks to @vinayshah1998). **If you pass `-continue` already, check your scripts.** It was ignored, so a violation ended the run with exit status 12 or 13. Now, as in TLC, a run that only has such violations ends with "No error has been found" and **exit status 0**, and one that only a violation used to stop (`-simulate` without `num=`, an infinite state space) does not end. To fail on a violation, drop the option, add `-json` (the result and the exit status are those of the first violation) or use `everystate test`.
+- d8813a3: Fixed: a check could miss states, and so report no error where TLC finds one (since 0.4.4). Some different sets of integers, tuples, sequences and functions on integers had the same fingerprint, far more often than the printed estimate says: `{121, 137}` and `{32, 222}`, or `<<23, 33, 17, 29>>` and `<<40, 19, 37, 10>>`. Run again the checks whose states hold such values. `TLCExt!TLCFP` of a set, tuple, record or function gives other numbers than before.
+- e66f327: Less memory for temporal properties that are checked on kept states (`P => F`, a property with an action, fairness with a `CONSTRAINT` or of an instance): the graph of steps is held once instead of twice (not with `-dump`, `TLCGet("level")` in a property, or a safety-shaped property without fairness). Results and output are unchanged.
+- 619e9e3: Several workers take less memory and time with temporal properties: a check during the search no longer holds the whole queue as values, finds its states again step by step or evaluates every fairness condition on every step, and the workers' results are merged as they arrive. A violation found by a worker no longer makes memory jump, and an evaluation error in a safety-shaped temporal property no longer crashes a run with workers. Results and output are those of one worker.
+  
+  An error in a fairness condition that the check does not need to evaluate is now unreported with several workers too, as it already was with one (TLC reports it).
+- c59d772: A violation is no longer missed when an `INSTANCE` substitutes a variable for a constant of mutually recursive operators.
+- edee2ab: Every check takes about 14 bytes less per distinct state: beside the set of fingerprints, a safety check that releases its states keeps about 10 bytes of each instead of 24. Results and output are unchanged.
+- 1e022ab: The prebuilt binaries for Linux, Windows and Intel macOS are built with profile-guided optimisation, which takes about a tenth off the time of a check (measured on Linux x64). Results are unchanged.
+- c41969f: `-dump` and `-dump dot` write their file as the text is made instead of putting it together in memory first, and `-dump dot` no longer slows down with the square of the number of states in a level. The files are the same. While a dump is written it is called `NAME.part` (unless `NAME` is a symbolic link or a pipe, or cannot be renamed), so a run that is stopped meanwhile leaves no `NAME`.
+- 94d96f9: Models with SYMMETRY (and no VIEW) are checked faster and in less memory, the more so the more permutations there are: the permuted states are no longer built to tell which states are symmetric. Also fixed: a state was counted twice, where TLC counts it once, when a variable held the same set written in two ways (`SUBSET {p}` and `{{}, {p}}`).
+- db22a4f: `cargo install everystate` no longer warns about an output filename collision on `everystate.pdb` on Windows (#137), and builds about a third faster: it no longer builds a dynamic library that only the WebAssembly build needs.
+- 063f01a: `-Xmx<size>`, which was ignored, now limits the memory of a check, on the command and in `everystate java`: a run that needs more ends with TLC's "Java ran out of memory" and exit status 255 instead of exhausting the machine. Without the option there is still no limit. **If you already pass `-Xmx`, check its size:** TLC moves states to disk and everystate does not, so a size that is enough for TLC can now stop a run that used to finish, and a size the JVM refuses (`-Xmx4gb`) is now refused too.
+
 ## 0.4.12
 
 ### Patch Changes

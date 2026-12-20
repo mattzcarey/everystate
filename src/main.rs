@@ -1,6 +1,6 @@
 //! everystate command-line binary. `everystate ...` is the model checker; `everystate-java ...` (the
 //! same binary under that name, or `everystate java ...`) stands in for `java -cp tla2tools.jar tlc2.TLC ...`.
-use everystate::NativeHost;
+use everystate::{exit_now, NativeHost};
 use std::alloc::{GlobalAlloc, Layout};
 use std::rc::Rc;
 
@@ -51,23 +51,6 @@ unsafe impl GlobalAlloc for Alloc {
 #[global_allocator]
 static GLOBAL: Alloc = Alloc;
 
-/// Ends the process once all output is out: standard output and error are flushed by the caller, and
-/// every file is written whole when it is written (`Host::write_file`, `append_file`). Nothing is torn
-/// down: no destructors (the state store is left to the OS), no exit handlers, and mimalloc does not
-/// give its memory back (`mi_process_done`).
-fn exit_now(code: i32) -> ! {
-    #[cfg(unix)]
-    {
-        extern "C" {
-            fn _exit(code: i32) -> !;
-        }
-        // SAFETY: `_exit` ends the process; nothing is left to run
-        unsafe { _exit(code) }
-    }
-    #[cfg(not(unix))]
-    std::process::exit(code)
-}
-
 fn main() {
     let mut argv: Vec<String> = std::env::args().collect();
     let exe = argv.remove(0);
@@ -98,6 +81,15 @@ fn main() {
             use std::io::Write;
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
+            // The training build of scripts/release/build-pgo.mjs writes its counts in an exit handler of the
+            // C library, which `exit_now` skips, and on Windows `std::process::exit` too.
+            if cfg!(pgo_training) {
+                extern "C" {
+                    fn exit(code: i32) -> !;
+                }
+                // SAFETY: `exit` ends the process, and no other thread calls it
+                unsafe { exit(code) }
+            }
             exit_now(code);
         })
         .expect("failed to start the worker thread");
