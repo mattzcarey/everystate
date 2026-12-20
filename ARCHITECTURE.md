@@ -473,9 +473,9 @@ The compiler goes by the text of an expression, where a parameter or a LET name 
 `a` in `LET a == x'`. So a finished plan is checked (`compile/primes.rs`) and dropped, which leaves the
 whole action or predicate to the tree-walker, when it may keep a value that reads the next state while the
 action chooses another, give a fallback the value of a name that is then primed, or take a `\A` whose body
-assigns for a condition. The check changes no plan. It is narrow on purpose: the tree-walker keeps no value
-that reads the next state, nor the values of a recursive function that reads the state, so a recursion
-that is linear in a plan can be exponential there.
+assigns for a condition. The check changes no plan. It is narrow on purpose: the tree-walker is slower, and
+keeps no values of a recursive function that reads the state (`LazyFcn`), so such a recursion that is
+linear in a plan can be exponential there.
 
 A plan that falls back more than four times per evaluation over its first 512 evaluations is switched off
 (`Usage`). `EVERYSTATE_EVAL=tree` turns compilation off.
@@ -1681,7 +1681,10 @@ Where a rule was learned from a bug, the bug is named.
 2. **A cached value is valid for one state, identified by state id.** Thunks and LET cells
    (`force_cell`) record, with the value, whether computing it read the state (`st_touch`, `pr_touch`
    counters compared before and after): no read means constant (`ANY`), otherwise the value is tied to
-   `cur.id` and is not reused under a prime. A state changed in place (`StateData::set`, `clear`,
+   `cur.id` and is not reused under a prime. One that read the next state is tied to the pair of ids of
+   `cur` and `nxt` (`pair_mark`, a mark of its own for each pair), so while an action is enumerated it
+   is kept until the next assignment or undoing of one; before, it was computed again at every use, and
+   an argument that reads `x'` passed down a recursion was exponential in its depth (issue 266). A state changed in place (`StateData::set`, `clear`,
    `fill`, as the initial state being built is by every assignment and every undoing of one) takes a new
    id, so such a value is reused while the state has not changed and never after; a value whose
    evaluation saw the id change is not kept, nor, in init mode, one whose evaluation met an effect or an

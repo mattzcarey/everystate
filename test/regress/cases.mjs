@@ -668,6 +668,24 @@ Prop == ${p}`) })),
     'split-forall': "Next == \\E p \\in {1, 2} : LET A(i) == y' = i  K == {1} IN \\E j \\in K : (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
   }).map(([n, defs]) => ({ name: 'primed-name-' + n, cfg: INV + (defs.includes('Hook') ? 'CONSTANT Hook <- New\n' : ''), also: ['PrimedInner.tla'],
     tla: m('PrimedName', 'Naturals, Sequences', `VARIABLES x, y\nInit == x = 0 /\\ y = 0\n${defs}${defs.includes('Inv ==') ? '' : '\nInv == y = 0'}`) })),
+  // issue 266: such an action is left to the tree-walker, which computed an argument that reads the next
+  // state again at every use (exponential in the depth of a recursion; these fail by timing out). Sum reads
+  // its set three times, 26 deep; Count its sequence three times, 40 and 45 deep, in each of two next
+  // states, and the count of one must not be taken for the other (Inv)
+  { name: 'issue266-recursion-over-primed-set', cfg: INV, tla: m('PrimedSum', 'Naturals', `VARIABLES x, y
+RECURSIVE Sum(_)
+Sum(S) == IF S = {} THEN 0 ELSE LET m == CHOOSE v \\in S : TRUE IN m + Sum(S \\ {m})
+Op(a) == LET t == Sum(a[1]) IN y' \\in {t, 0}
+Init == x = <<>> /\\ y = 0
+Next == x' = <<1..26>> /\\ Op(x')
+Inv == y \\in {0, 351}`) },
+  { name: 'issue266-recursion-over-primed-sequence', cfg: INV, tla: m('PrimedCount', 'Naturals, Sequences', `VARIABLES x, y
+RECURSIVE Count(_)
+Count(s) == IF s = <<>> THEN 0 ELSE 1 + Count(SubSeq(s, 2, Len(s)))
+Op(a) == LET t == Count(a) IN x' \\in {[i \\in 1..40 |-> i], [i \\in 1..45 |-> i]} /\\ y' \\in {t, 0}
+Init == x = <<>> /\\ y = 0
+Next == Op(x')
+Inv == y \\in {0, Len(x)}`) },
   // `x \in SUBSET S` and `x \subseteq S` in an invariant, remembered by element in a search on ids: an
   // element outside S that comes late is found, and a conjunct whose S reads a variable is not remembered
   { name: 'subset-memo', file: 'SubsetMemo.tla' },

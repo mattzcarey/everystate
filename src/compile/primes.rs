@@ -9,7 +9,7 @@
 //! 3. It takes `\A` for a condition, and the body assigns: `LET A(i) == x' = i IN \A i \in S : A(i)`.
 //!
 //! Nothing here changes a plan. A doubt counts against it, but a prime behind a name is not enough: the
-//! tree-walker keeps no value that reads the next state, and can be far slower for it.
+//! tree-walker can be far slower, and keeps no value of a recursive function that reads the state.
 use super::{primeless, ArgBd, Sc, ScK};
 use crate::ast::*;
 use crate::intern::Name;
