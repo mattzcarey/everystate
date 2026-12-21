@@ -18,6 +18,9 @@
 //!   error messages, locations and precedence are the tree-walker's by construction. For that to be
 //!   sound, an action that may reach an operator with an effect (printing, TLCSet, random choice, I/O, a
 //!   new string) is not compiled at all.
+//! * A plan that a prime behind a parameter or a LET name could make wrong is dropped (`primes`).
+mod primes;
+
 use crate::ast::*;
 use crate::eval::*;
 use crate::intern::*;
@@ -1037,10 +1040,9 @@ fn primeless(n: N, seen: &mut HashSet<usize>) -> bool {
     });
     ok
 }
-fn fb(node: N, sc: &Rc<Sc>) -> CE {
+fn fb(node: N, sc: &Rc<Sc>, share: bool) -> CE {
     let sc = sc.clone();
     let seen = Cell::new(false);
-    let share = primeless(node, &mut HashSet::new());
     Box::new(move |cx| {
         debug_fb(&seen, "expression", node);
         cx.fallbacks.set(cx.fallbacks.get() + 1);
@@ -1410,6 +1412,7 @@ struct Comp {
     nfb: u32,
     /// in an invariant: the definitions that are invariants checked before it, which hold when it runs
     held: Vec<usize>,
+    primes: primes::Primes,
 }
 pub struct UnitStat {
     loc: Loc4,
@@ -2077,7 +2080,7 @@ fn var_of(n: N) -> Option<usize> {
 
 impl Comp {
     fn new(cache: bool, plan_id: u32) -> Comp {
-        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![] }
+        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![], primes: Default::default() }
     }
     /// The compiled bounds of a quantifier and the scope of its body. None when a bound has no set.
     fn bounds(&mut self, bounds: &'static [Bound], sc: &Rc<Sc>) -> Option<(Bnds, Rc<Sc>)> {
@@ -2116,7 +2119,11 @@ impl Comp {
             self.unstable = true;
         }
         self.nfb += 1;
-        fb(n, sc)
+        let share = primeless(n, &mut HashSet::new());
+        if share {
+            self.primes.shared.push((n, sc.clone()));
+        }
+        fb(n, sc, share)
     }
 
     /// The scope and prologue for inlining a definition: its parameters bound by name to the arguments.
@@ -2369,7 +2376,7 @@ impl Comp {
             // A closed constant: the tree-walker keeps its value on the definition after the first
             // evaluation, when it can (`force_let`). It is asked once, and the value taken from there.
             let d = *d;
-            let first = fb(n, sc);
+            let first = fb(n, sc, true);
             let asked = Cell::new(false);
             return Some(Box::new(move |cx| {
                 if let Some(v) = d.cval.borrow().as_ref() {
@@ -3313,6 +3320,8 @@ impl Comp {
             return None;
         }
         self.rec_seen = true;
+        // (a fallback in the body evaluates the arguments)
+        self.primes.shared.extend(args.iter().map(|a| (a, sc.clone())));
         // the tree-walker evaluates a string literal when it binds the parameter (see `PreOp::Intern`)
         let strs: Vec<N> = args.iter().filter(|a| matches!(a.e, E::Str(..))).collect();
         let call = Call { args: cargs, sc: sc.clone() };
@@ -3940,6 +3949,7 @@ impl Comp {
     }
 
     fn guard(&mut self, n: N, sc: &Rc<Sc>) -> AE {
+        self.primes.parts = Some(primes::Assigns::Nothing);
         let ce = self.expr(n, sc);
         Box::new(move |cx, k| if truth(ce(cx)?)? { k() } else { Ok(()) })
     }
@@ -3986,7 +3996,9 @@ impl Comp {
     fn act_inner0(&mut self, n: N, sc: &Rc<Sc>) -> AE {
         let desc = self.descend;
         self.skel_out = None;
+        let before = self.primes.parts.take();
         let r = self.act_inner1(n, sc);
+        self.primes.action(n, sc, before);
         let out = self.skel_out.take();
         self.skel = if desc { out } else { None };
         r
@@ -5371,6 +5383,13 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         // (with no variable the tree-walker takes the whole action as a predicate: `Comp::act`)
         c.quick_open = !model.vars.is_empty();
         let body = c.act(a.e, &root);
+        if c.primes.hazard() {
+            if eval_debug() {
+                eprintln!("action {}{} is not compiled (a name with a prime behind it)", a.name, a.params);
+            }
+            actions.push(None);
+            continue;
+        }
         let steps = std::mem::take(&mut c.quick);
         let quick = (!steps.is_empty()).then_some(Quick { steps });
         units.append(&mut c.unit_stats);
@@ -5399,6 +5418,12 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         let root = if impure(p.e, &mut seen) || level_of(p.e) > 1 { None } else { root_scope(&p.ctx, &mut c, &mut seen) };
         let (root, clear) = root?;
         let run = with_clear(clear, c.expr(p.e, &root));
+        if c.primes.hazard() {
+            if eval_debug() {
+                eprintln!("the predicate at line {} is not compiled (a name with a prime behind it)", p.e.loc[0]);
+            }
+            return None;
+        }
         Some(PredPlan { run, frame: StateData::blank(c.nslots.max(1)), use_: Usage::default() })
     };
     // An invariant is evaluated in a state only when those before it hold there

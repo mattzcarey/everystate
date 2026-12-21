@@ -643,6 +643,49 @@ Prop == ${p}`) })),
   // satisfying the body over all bindings, as in TLC
   { name: 'action-forall', file: 'ActionForall.tla' },
   { name: 'action-forall-violated', file: 'ActionForall.tla', cfg: 'SPECIFICATION Spec\nINVARIANT TypeOK Small\n' },
+  // a prime behind a LET name or a parameter (`compile/primes.rs`): a value was kept from an earlier x', a
+  // name was primed after it had been replaced by its value, and \A lost what its body assigned.
+  // (SelectSeq is left to the tree-walker.)
+  ...Object.entries({
+    'kept-let': "Next == LET a == x'  b == Len(SelectSeq(<<2>>, LAMBDA i : i = a)) IN x' \\in 0..2 /\\ y' = b",
+    'kept-argument': "Set(v) == (UNCHANGED x \\/ x' = 2) /\\ y' = v\nOp(a) == Set(Len(SelectSeq(<<2>>, LAMBDA i : i = a)))\nNext == Op(x')",
+    'kept-exists': "Op(a) == LET b == Len(SelectSeq(<<2>>, LAMBDA i : i = a)) IN (\\E i \\in 0..2 : a = i) /\\ y' = b\nNext == Op(x')",
+    'kept-implied': "X == x'\nNext == LET a == x'  b == Len(SelectSeq(<<2>>, LAMBDA i : i = a)) IN (TRUE => x >= 0 /\\ X \\in 0..2) /\\ y' = b",
+    'kept-left-let': "Next == LET a == x'  b == Len(SelectSeq(<<2>>, LAMBDA i : i = a)) IN (LET c == a IN c) \\in 0..2 /\\ y' = b",
+    'kept-same-name': "Next == LET RECURSIVE c  Act == LET a == 3  b == Len(SelectSeq(<<2>>, LAMBDA i : i = c)) IN c \\in 0..2 /\\ y' = b  a == x'  c == a IN Act",
+    'shared-parameter': "Op(q) == LET b == q' IN q >= 0 /\\ y' = Len(SelectSeq(<<q>>, LAMBDA i : i # b))\nNext == x' \\in 0..2 /\\ Op(x)",
+    'shared-callee': "New(v) == v'\nOp(q) == LET b == New(q) IN q >= 0 /\\ y' = Len(SelectSeq(<<q>>, LAMBDA i : i # b))\nNext == x' \\in 0..2 /\\ Op(x)",
+    'shared-replaced': "New(v) == v'\nHook(v) == v\nOp(q) == LET b == Hook(q) IN q >= 0 /\\ y' = Len(SelectSeq(<<q>>, LAMBDA i : i # b))\nNext == x' \\in 0..2 /\\ Op(x)",
+    'shared-instance': "I(v) == INSTANCE PrimedInner\nOp(q) == LET b == I(q)!New IN q >= 0 /\\ y' = Len(SelectSeq(<<q>>, LAMBDA i : i # b))\nNext == x' \\in 0..2 /\\ Op(x)",
+    'shared-recursive': "RECURSIVE R(_, _)\nR(n, p) == IF n = 0 THEN Len(SelectSeq(<<1>>, LAMBDA i : p)) ELSE R(n - 1, p)\n"
+      + "Op(q) == q >= 0 /\\ y' = R(1, ENABLED (q' = 7))\nNext == x' \\in 0..2 /\\ Op(x)",
+    'shared-let': "Next == x' = 0 /\\ y' = LET a == x'  b == Len(SelectSeq(<<7>>, LAMBDA i : i = a))  e == ENABLED (x' = 7 /\\ b = 1) IN b + Len(SelectSeq(<<1>>, LAMBDA i : e))",
+    'shared-invariant': "Op(q) == LET e == ENABLED (q' = 7) IN q >= 0 /\\ SelectSeq(<<1>>, LAMBDA i : e) = <<1>>\nNext == x' \\in 0..2 /\\ y' = 0\nInv == Op(x)",
+    'forall-let': "Next == LET A(i) == y' = i IN (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
+    'forall-parameter': "All(A) == \\A i \\in {0} : A\nNext == All(y' = 0) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
+    // (actions split out of a LET whose last definition is a constant evaluated by then)
+    'split-kept': "Set(v) == x' \\in 0..2 /\\ y' = v\nNext == \\E p \\in {1, 2} : LET a == x'  K == {1} IN \\E j \\in K : p = 2 /\\ Set(a)",
+    'split-forall': "Next == \\E p \\in {1, 2} : LET A(i) == y' = i  K == {1} IN \\E j \\in K : (\\A i \\in {0} : A(i)) /\\ y' \\in 0..1 /\\ x' \\in 0..2",
+  }).map(([n, defs]) => ({ name: 'primed-name-' + n, cfg: INV + (defs.includes('Hook') ? 'CONSTANT Hook <- New\n' : ''), also: ['PrimedInner.tla'],
+    tla: m('PrimedName', 'Naturals, Sequences', `VARIABLES x, y\nInit == x = 0 /\\ y = 0\n${defs}${defs.includes('Inv ==') ? '' : '\nInv == y = 0'}`) })),
+  // issue 266: such an action is left to the tree-walker, which computed an argument that reads the next
+  // state again at every use (exponential in the depth of a recursion; these fail by timing out). Sum reads
+  // its set three times, 26 deep; Count its sequence three times, 40 and 45 deep, in each of two next
+  // states, and the count of one must not be taken for the other (Inv)
+  { name: 'issue266-recursion-over-primed-set', cfg: INV, tla: m('PrimedSum', 'Naturals', `VARIABLES x, y
+RECURSIVE Sum(_)
+Sum(S) == IF S = {} THEN 0 ELSE LET m == CHOOSE v \\in S : TRUE IN m + Sum(S \\ {m})
+Op(a) == LET t == Sum(a[1]) IN y' \\in {t, 0}
+Init == x = <<>> /\\ y = 0
+Next == x' = <<1..26>> /\\ Op(x')
+Inv == y \\in {0, 351}`) },
+  { name: 'issue266-recursion-over-primed-sequence', cfg: INV, tla: m('PrimedCount', 'Naturals, Sequences', `VARIABLES x, y
+RECURSIVE Count(_)
+Count(s) == IF s = <<>> THEN 0 ELSE 1 + Count(SubSeq(s, 2, Len(s)))
+Op(a) == LET t == Count(a) IN x' \\in {[i \\in 1..40 |-> i], [i \\in 1..45 |-> i]} /\\ y' \\in {t, 0}
+Init == x = <<>> /\\ y = 0
+Next == Op(x')
+Inv == y \\in {0, Len(x)}`) },
   // `x \in SUBSET S` and `x \subseteq S` in an invariant, remembered by element in a search on ids: an
   // element outside S that comes late is found, and a conjunct whose S reads a variable is not remembered
   { name: 'subset-memo', file: 'SubsetMemo.tla' },

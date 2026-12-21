@@ -27,6 +27,7 @@ mod par;
 mod parser;
 mod pcal;
 mod pprint;
+mod scopes;
 mod simulate;
 mod states;
 mod stdlib;

@@ -3,6 +3,7 @@ use crate::ast::*;
 use crate::eval::{Ctx, Evaluator};
 use crate::intern::*;
 use crate::parser::parse_module;
+use crate::scopes::Scopes;
 use crate::value::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -186,6 +187,9 @@ pub struct Loader {
     /// The names of the theorems read so far that are an ASSUME ... PROVE: the parser dropped what they
     /// state, so `T!1` cannot be resolved.
     assume_prove: HashSet<Name>,
+    scopes: Scopes,
+    /// The modules read so far whose source is the bundled one: `scopes` is not told of them (`Scopes::new`).
+    bundled: HashSet<Name>,
 }
 
 fn sem_err<T>(msg: String, loc: Option<Loc>, module: Name) -> R<T> {
@@ -203,7 +207,8 @@ fn contains_ptr<T>(v: &[&'static T], x: &'static T) -> bool {
 
 impl Loader {
     pub fn new(resolve_source: SourceResolver, builtins: HashMap<Name, Rc<ModuleInfo>>) -> Loader {
-        Loader { hidden: vec![], modules: HashMap::new(), builtins, resolve_source, load_order: vec![], refused: vec![], loading: HashSet::new(), globals: OrdMap::default(), extra_sources: HashMap::new(), lab: Default::default(), ahead: HashMap::new(), rel: HashMap::new(), assume_prove: HashSet::new() }
+        let scopes = Scopes::new(&builtins);
+        Loader { hidden: vec![], modules: HashMap::new(), builtins, resolve_source, load_order: vec![], refused: vec![], loading: HashSet::new(), globals: OrdMap::default(), extra_sources: HashMap::new(), lab: Default::default(), ahead: HashMap::new(), rel: HashMap::new(), assume_prove: HashSet::new(), scopes, bundled: HashSet::new() }
     }
 
     fn scan_extra_modules(&mut self, src: &str) {
@@ -272,7 +277,11 @@ impl Loader {
                 self.scan_extra_modules(&s)
             }
         }
-        Some(parse_module(&src?, &name_str(name)).map(|m| &*leak(m)))
+        let src = src?;
+        if crate::bundled::BUNDLED.iter().any(|(_, text)| *text == src) {
+            self.bundled.insert(name);
+        }
+        Some(parse_module(&src, &name_str(name)).map(|m| &*leak(m)))
     }
 
     /// Reads every module the root module depends on, in the order SANY does (SpecObj.loadSpec), and
@@ -373,7 +382,16 @@ impl Loader {
         if ast.name != name {
             return sem_err(format!("File name '{}' does not match the name '{}' of the top level module it contains.", name, ast.name), None, name);
         }
-        let info = Rc::new(self.process(ast, None)?);
+        let info = self.process(ast, None);
+        // (before any other error in the module's own text, which a name taken twice may be the cause of)
+        let elsewhere = info.as_ref().is_err_and(|e| !matches!(&**e, Fail::Tla(t) if t.loc.is_some() && t.module.as_deref() == Some(&*name_str(name))));
+        if !elsewhere && !self.bundled.contains(&name) {
+            let errors = self.scopes.check(ast, &self.resolve_source);
+            if !errors.is_empty() {
+                return sem_err(format!("Semantic errors:\n\n*** Errors: {}\n\n{}\n\n", errors.len(), errors.join("\n\n\n")), None, name);
+            }
+        }
+        let info = Rc::new(info?);
         self.loading.remove(&name);
         self.modules.insert(name, info.clone());
         self.load_order.push(name);
@@ -438,7 +456,7 @@ impl Loader {
         for u in &ast.units {
             match u {
                 Unit::Variables(names, loc) => {
-                    for n in names {
+                    for Param { name: n, .. } in names {
                         info.usable.insert(*n, (loc[2], loc[3]));
                         let d = leak(Decl { is_var: true, name: *n, arity: 0, idx: Cell::new(-1), module: me, value: RefCell::new(None), subst: Cell::new(None) });
                         info.vars.push(d);
@@ -548,7 +566,7 @@ impl Loader {
                     inner.insert(m.name, Rc::new(i));
                 }
                 Unit::Recursive(names, loc) => {
-                    for n in names {
+                    for Param { name: n, .. } in names {
                         recursive.insert(*n);
                         info.usable.entry(*n).or_insert((loc[2], loc[3]));
                     }
@@ -788,12 +806,7 @@ impl Loader {
                 self.lab.0.extend(scope[mark..].iter().map(|e| e.0));
                 self.resolve(pred, scope, m)?;
             }
-            E::TQuant { names, body } => {
-                scope.extend(names.iter().map(|x| (*x, false, None)));
-                self.lab.0.extend(scope[mark..].iter().map(|e| e.0));
-                self.resolve(body, scope, m)?;
-            }
-            E::Lambda { params, body } => {
+            E::TQuant { params, body } | E::Lambda { params, body } => {
                 scope.extend(params.iter().map(|p| (p.name, false, None)));
                 self.lab.0.extend(scope[mark..].iter().map(|e| e.0));
                 self.resolve(body, scope, m)?;
@@ -863,7 +876,7 @@ impl Loader {
                         LetDef::Inst(d) => (d.loc[0], d.loc[1]),
                     };
                     for later in &defs[i..] {
-                        if matches!(later, LetDef::Def(x) if x.rec.is_some_and(|at| at < from)) {
+                        if matches!(later, LetDef::Def(x) if x.rec.as_ref().is_some_and(|r| (r.loc[2], r.loc[3]) < from)) {
                             continue;
                         }
                         for nm in names_of(later) {
@@ -1012,7 +1025,7 @@ fn sub_def(full: Name, d: &'static Def, parts: &'static [Sel], exact: bool) -> R
         if exact && p.nargs != names.len() {
             return Err(format!("`{}' used with {} argument(s) where {} identifier(s) are bound.", text(p), p.nargs, names.len()));
         }
-        params.extend(names.iter().map(|x| Param { name: *x, arity: 0 }));
+        params.extend(names.iter().map(|x| Param { name: *x, arity: 0, loc: NOWHERE }));
         Ok(())
     };
     let unsupported = |what: &str| Err(format!("Subexpression selectors are not supported for {}.", what));
@@ -1127,11 +1140,7 @@ fn sub_def(full: Name, d: &'static Def, parts: &'static [Sel], exact: bool) -> R
             E::FnDef { is_rec, .. } if binder && is_rec.get() => return unsupported("the body of a recursive function definition"),
             E::Quant { bounds: bs, body, .. } | E::SetMap { e: body, bounds: bs } | E::FnDef { bounds: bs, body, .. } => bounds(bs, body, &mut params)?,
             E::Choose { bound, body } | E::SetFilter { bound, pred: body } => bounds(std::slice::from_ref(bound), body, &mut params)?,
-            E::TQuant { names, body } if binder => {
-                binds(p, names, &mut params)?;
-                body
-            }
-            E::Lambda { params: ps, body } if binder => {
+            E::TQuant { params: ps, body } | E::Lambda { params: ps, body } if binder => {
                 binds(p, &ps.iter().map(|x| x.name).collect::<Vec<_>>(), &mut params)?;
                 body
             }
