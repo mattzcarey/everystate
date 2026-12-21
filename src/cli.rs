@@ -1778,7 +1778,7 @@ fn xml_export(spec: &str, host: &HostRef, libs: &[String], library_paths: &[Stri
                 Fail::Tla(t) => t.msg.clone(),
                 _ => "error".to_string(),
             };
-            host.print(&format!("{}\n*** Errors: 1\n", msg));
+            host.print(&if msg.starts_with("Semantic errors:") { msg } else { format!("{}\n*** Errors: 1\n", msg) });
             1
         }
     }

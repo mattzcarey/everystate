@@ -125,6 +125,19 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
 - `-json` has one name for a liveness violation, the first of the properties that the counterexample
   violates; the text names them all, as TLC does. (The Java stand-in prints "Temporal properties
   were violated." as TLC 2.19 does.)
+- A name that is taken again where it is in scope is SANY's error (exit 150), except in these cases, which
+  SANY refuses and everystate accepts:
+  - The name comes from, or only through, a module that everystate brings, other than Naturals, Integers,
+    Reals, Sequences, FiniteSets, Bags and TLC. TLCExt, the CommunityModules and the rest gain operators
+    from release to release, and a specification written for an earlier release must keep working.
+  - It is built in (`STRING`, `\cup`), from a standard module of which the user has a copy, that of a
+    theorem an INSTANCE brings, or one that another module got from an INSTANCE or a theorem after a
+    LOCAL INSTANCE.
+  - It is taken again in a proof, in an ASSUME ... PROVE, by an operator parameter of an instance, by a
+    RECURSIVE that its LET does not define, or by an EXTENDS or INSTANCE that brings it.
+
+  The positions in the message can differ from SANY's (a standard module is named without a line), and the
+  errors that SANY goes on to find in the uses of the name are not printed.
 - TLC's warnings and the "Trace exploration spec path" line are not printed.
 - Error messages about a value. TLC has some three hundred, and breaks the value into lines of 80 columns
   in nearly all of them. Here the messages of the standard modules' operators about an argument ("The

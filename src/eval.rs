@@ -16,7 +16,7 @@ thread_local! {
     static GEN_MODULUS: RefCell<HashMap<usize, (u64, u64)>> = RefCell::new(HashMap::new());
 }
 const ANY: u64 = 1;
-/// Tag of a cell mark that names a frozen pair of states instead of a state id (`Evaluator::with_pair`).
+/// Tag of a cell mark that names a pair of states instead of a state id (`Evaluator::pair_mark`).
 const PAIR: u64 = 1 << 63;
 
 /// A (possibly partial) assignment of values to variables. `Undef` marks an unassigned variable.
@@ -793,6 +793,8 @@ pub struct Evaluator {
     /// `with_pair`): (id of `cur`, address of `nxt`, a number unique to this evaluation; 0 when none).
     pair: Cell<(u64, usize, u64)>,
     pair_seq: Cell<u64>,
+    /// outside `with_pair`: the pair of states (their ids) that `step_mark` was last given for, and it
+    step: Cell<(u64, u64, u64)>,
     /// a number for each run of a compiled plan, in which its state does not change (`compile::FnMemo`);
     /// `plan_seq` the last one given. (Only in plans that have one: `Plans::fn_memo`.)
     pub plan_run: Cell<u64>,
@@ -874,6 +876,7 @@ impl Evaluator {
             st_touch: Cell::new(0),
             pair: Cell::new((0, 0, 0)),
             pair_seq: Cell::new(0),
+            step: Cell::new((0, 0, 0)),
             plan_run: Cell::new(0),
             plan_seq: Cell::new(0),
             lazy_made: Cell::new(0),
@@ -1302,18 +1305,42 @@ impl Evaluator {
         self.pair.set(old);
         r
     }
-    /// The mark of a cell computed from the frozen pair, when the evaluator is looking at exactly that
-    /// pair now (not inside a prime, an ENABLED or a lazy set evaluated in other states); else 0.
+    /// The mark of a cell computed from the current and the next state: that of the frozen pair, when the
+    /// evaluator is looking at exactly that pair now, else that of the pair as it is (`step_mark`); 0
+    /// inside a prime, while the initial states are enumerated, or with no next state.
     #[inline]
     fn pair_mark(&self) -> u64 {
         let (cur, nxt, seq) = self.pair.get();
-        if seq == 0 || self.prime_depth.get() != 0 || self.init_mode.get() || self.cur_id() != cur {
+        if self.prime_depth.get() != 0 || self.init_mode.get() {
             return 0;
         }
-        match self.nxt.borrow().as_ref() {
-            Some(n) if Rc::as_ptr(n) as usize == nxt => PAIR | seq,
-            _ => 0,
+        let n = self.nxt.borrow();
+        let Some(n) = n.as_ref() else { return 0 };
+        if seq != 0 && self.cur_id() == cur && Rc::as_ptr(n) as usize == nxt {
+            return PAIR | seq;
         }
+        self.step_mark(n.id())
+    }
+    #[inline]
+    fn nxt_id(&self) -> u64 {
+        self.nxt.borrow().as_ref().map_or(0, |n| n.id())
+    }
+    /// The mark of a cell computed from the current state and the next state as they are now (the next
+    /// state may be partial, while an action is enumerated). Each change to either state gives it a new
+    /// id (`StateData::set`), so such a cell is kept only until the next assignment, or until the
+    /// evaluator looks at another pair; but without it, an argument that reads the next state, passed
+    /// down a recursion, is recomputed at every use, which is exponential in the depth (issue 266).
+    fn step_mark(&self, nxt: u64) -> u64 {
+        let cur = self.cur_id();
+        let (c, n, m) = self.step.get();
+        if m != 0 && c == cur && n == nxt {
+            return PAIR | m;
+        }
+        // (from the numbers of `with_pair`, so that no two pairs share a mark)
+        let m = self.pair_seq.get() + 1;
+        self.pair_seq.set(m);
+        self.step.set((cur, nxt, m));
+        PAIR | m
     }
     fn force_cell(&self, e: N, ctx: &C, v: &RefCell<Value>, st: &Cell<u64>, lazy: bool) -> R<Value> {
         let s = st.get();
@@ -1332,7 +1359,7 @@ impl Evaluator {
                 return Ok(v.borrow().clone());
             }
         }
-        let (s0, p0, id) = (self.st_touch.get(), self.pr_touch.get(), self.cur_id());
+        let (s0, p0, id, nid) = (self.st_touch.get(), self.pr_touch.get(), self.cur_id(), self.nxt_id());
         // (while the initial states are enumerated, TLC evaluates such a value at every use: one with an
         // effect, as `PrintT` or `TLCSet`, or that reads a register or makes a random choice, is not kept)
         let fx = if self.init_mode.get() { effects() } else { 0 };
@@ -1348,8 +1375,9 @@ impl Evaluator {
                 st.set(id);
             }
         } else {
+            // (not when the evaluation saw either state change: then the value may be of neither pair)
             let m = self.pair_mark();
-            if m != 0 {
+            if m != 0 && self.cur_id() == id && self.nxt_id() == nid {
                 *v.borrow_mut() = val.clone();
                 st.set(m);
             }

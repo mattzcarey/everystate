@@ -3189,6 +3189,91 @@
   "generated": 102,
   "distinct": 16
  },
+ "primed-name-kept-let": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
+ "primed-name-kept-argument": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-kept-exists": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
+ "primed-name-kept-implied": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
+ "primed-name-kept-left-let": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
+ "primed-name-kept-same-name": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 3
+ },
+ "primed-name-shared-parameter": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-shared-callee": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-shared-replaced": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-shared-instance": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-shared-recursive": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "primed-name-shared-let": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "primed-name-shared-invariant": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "primed-name-forall-let": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "primed-name-forall-parameter": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "primed-name-split-kept": {
+  "exit": 12,
+  "generated": 3,
+  "distinct": 2
+ },
+ "primed-name-split-forall": {
+  "exit": 0,
+  "generated": 19,
+  "distinct": 3
+ },
  "subset-memo": {
   "exit": 0,
   "generated": 565249,
@@ -5583,5 +5668,15 @@
   "exit": 255,
   "generated": 2,
   "distinct": 1
+ },
+ "issue266-recursion-over-primed-set": {
+  "exit": 0,
+  "generated": 7,
+  "distinct": 3
+ },
+ "issue266-recursion-over-primed-sequence": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 5
  }
 }
