@@ -578,6 +578,11 @@ impl Builder {
     }
     fn process_prop(&mut self, e: N, ctx: &C, nm: &str) -> R<()> {
         let ev = self.ev;
+        // TLC takes no label apart, nor a disjunction, one of a single item included: what follows is one
+        // part, checked as a whole (SpecProcessor.processConfigProps)
+        if e.wraps.iter().any(|w| matches!(w, Wrap::Label(..) | Wrap::Bullet(true, _))) {
+            return self.whole_prop(e, ctx, nm);
+        }
         match &e.e {
             E::Let { defs, body } => return self.process_prop(body, &ev.bind_let(defs, ctx), nm),
             E::App { .. } => {
@@ -656,6 +661,10 @@ impl Builder {
             }
             _ => {}
         }
+        self.whole_prop(e, ctx, nm)
+    }
+    /// A part of a property that is not taken apart: checked by its level.
+    fn whole_prop(&mut self, e: N, ctx: &C, nm: &str) -> R<()> {
         let l = self.lvl(e, ctx);
         if l <= 1 {
             self.implied_inits.push(Pred { name: nm.to_string(), e, ctx: ctx.clone() });
@@ -1172,7 +1181,12 @@ pub fn expr_level(ev: &Evaluator, e: N, ctx: &C) -> i8 {
             let base = base_of(cc);
             match r.get() {
                 Res::Local => {
-                    if let Ok(Value::Thunk(lz)) = ev.lookup_value(cc, *name, None) {
+                    // (an operator of a LET around the expression: the level of what it is defined as)
+                    if let Some(d) = ev.let_def(cc, *name) {
+                        if seen.insert(&d.body as *const Node) {
+                            *l = (*l).max(go(ev, &d.body, cc, seen));
+                        }
+                    } else if let Ok(Value::Thunk(lz)) = ev.lookup_value(cc, *name, None) {
                         if seen.insert(lz.e as *const Node) {
                             *l = (*l).max(go(ev, lz.e, &lz.ctx, seen));
                         }

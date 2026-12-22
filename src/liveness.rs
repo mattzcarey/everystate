@@ -39,6 +39,41 @@ fn mk_not(a: &L) -> L {
         _ => Rc::new(LE::Not(a.clone(), lvl(a))),
     }
 }
+/// The conjunction or disjunction as TLC has it before it simplifies the formula (LNConj, LNDisj): one
+/// inside another of its kind becomes a part of it, and a constant stays.
+fn mk_list(and: bool, items: Vec<L>) -> L {
+    let mut out: Vec<L> = vec![];
+    for x in items {
+        match &*x {
+            LE::And(xs, _) if and => out.extend(xs.iter().cloned()),
+            LE::Or(xs, _) if !and => out.extend(xs.iter().cloned()),
+            _ => out.push(x),
+        }
+    }
+    match out.len() {
+        0 => mk_bool(and),
+        1 => out.pop().unwrap(),
+        _ => {
+            let l = out.iter().map(|x| lvl(x)).max().unwrap();
+            Rc::new(if and { LE::And(out, l) } else { LE::Or(out, l) })
+        }
+    }
+}
+fn mk_always(a: L) -> L {
+    Rc::new(LE::Always(a))
+}
+fn mk_eventually(a: L) -> L {
+    Rc::new(LE::Eventually(a))
+}
+/// The formula of a branch that has none besides its fairness: TLC builds no tableau for it. (TRUE is a
+/// formula like any other, with a tableau: what is left of a property that is FALSE.)
+fn no_formula() -> L {
+    Rc::new(LE::And(vec![], 0))
+}
+fn has_tableau(tf: &LE) -> bool {
+    !matches!(tf, LE::And(xs, _) if xs.is_empty())
+}
+/// The same without the constants, as TLC simplifies it.
 fn mk_junc(and: bool, items: Vec<L>) -> L {
     let mut out: Vec<L> = vec![];
     for x in items {
@@ -162,9 +197,6 @@ pub struct Liveness<'a, 'b> {
     checker: &'b Checker<'a>,
     atom_ids: HashMap<(usize, usize), usize>,
     atoms: Vec<Atom>,
-    /// TLC does not fold constants through temporal operators when it decides whether a property is a
-    /// tautology ([]TRUE stays a temporal formula); switched off for that test only.
-    fold_temporal: bool,
     lg: LiveGraph,
     /// the state last evaluated in, and the state last stepped to (`state`)
     recent: [Option<(usize, StateRef)>; 2],
@@ -369,7 +401,6 @@ impl<'a, 'b> Liveness<'a, 'b> {
             checker,
             atom_ids: HashMap::new(),
             atoms: vec![],
-            fold_temporal: true,
             lg: LiveGraph::default(),
             recent: [None, None],
             groups: None,
@@ -389,13 +420,6 @@ impl<'a, 'b> Liveness<'a, 'b> {
             known: false,
             failed: std::cell::RefCell::new(None),
         }
-    }
-
-    fn mk_always(&self, a: L) -> L {
-        if matches!(&*a, LE::Bool(_)) && self.fold_temporal { a } else { Rc::new(LE::Always(a)) }
-    }
-    fn mk_eventually(&self, a: L) -> L {
-        if matches!(&*a, LE::Bool(_)) && self.fold_temporal { a } else { Rc::new(LE::Eventually(a)) }
     }
 
     fn atom(&mut self, e: N, ctx: &C, l: i8) -> L {
@@ -496,7 +520,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 for c in &ctxs {
                     parts.push(self.to_live(body, c)?);
                 }
-                return Ok(mk_junc(*forall, parts));
+                return Ok(mk_list(*forall, parts));
             }
             E::Op(k, a) => match k {
                 K::And | K::Or => {
@@ -504,21 +528,22 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     for x in a {
                         parts.push(self.to_live(x, ctx)?);
                     }
-                    return Ok(mk_junc(*k == K::And, parts));
+                    return Ok(mk_list(*k == K::And, parts));
                 }
                 K::Not => return Ok(mk_not(&self.to_live(&a[0], ctx)?)),
                 K::Imp => {
                     let x = mk_not(&self.to_live(&a[0], ctx)?);
                     let y = self.to_live(&a[1], ctx)?;
-                    return Ok(mk_junc(false, vec![x, y]));
+                    return Ok(mk_list(false, vec![x, y]));
                 }
                 K::Eqv => {
                     let (x, y) = (self.to_live(&a[0], ctx)?, self.to_live(&a[1], ctx)?);
-                    return Ok(mk_junc(false, vec![mk_junc(true, vec![x.clone(), y.clone()]), mk_junc(true, vec![mk_not(&x), mk_not(&y)])]));
+                    return Ok(mk_list(false, vec![mk_list(true, vec![x.clone(), y.clone()]), mk_list(true, vec![mk_not(&x), mk_not(&y)])]));
                 }
                 K::If => {
-                    if expr_level(ev, &a[0], ctx) == 0 {
-                        // constant guard: translate only the chosen branch (lets recursive temporal operators terminate)
+                    if expr_level(ev, &a[0], ctx) <= 2 {
+                        // a guard with a value in no state (`TRUE \/ x = 1` too): translate only the chosen
+                        // branch (lets recursive temporal operators terminate)
                         // (TLC evaluates it in a state of its own, where TLCGet("level") is 1)
                         let gv = {
                             let _at = self.tlc_level().then(|| LevelAt::new(self.checker.ev, 1, 2));
@@ -531,34 +556,34 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     let g = self.to_live(&a[0], ctx)?;
                     let t = self.to_live(&a[1], ctx)?;
                     let f = self.to_live(&a[2], ctx)?;
-                    return Ok(mk_junc(false, vec![mk_junc(true, vec![g.clone(), t]), mk_junc(true, vec![mk_not(&g), f])]));
+                    return Ok(mk_list(false, vec![mk_list(true, vec![g.clone(), t]), mk_list(true, vec![mk_not(&g), f])]));
                 }
                 K::Always => {
                     let x = self.to_live(&a[0], ctx)?;
-                    return Ok(self.mk_always(x));
+                    return Ok(mk_always(x));
                 }
                 K::Eventually => {
                     let x = self.to_live(&a[0], ctx)?;
-                    return Ok(self.mk_eventually(x));
+                    return Ok(mk_eventually(x));
                 }
                 K::LeadsTo => {
                     let x = mk_not(&self.to_live(&a[0], ctx)?);
                     let y = self.to_live(&a[1], ctx)?;
-                    let y = self.mk_eventually(y);
-                    return Ok(self.mk_always(mk_junc(false, vec![x, y])));
+                    let y = mk_eventually(y);
+                    return Ok(mk_always(mk_list(false, vec![x, y])));
                 }
                 K::Wf | K::Sf => {
                     let en = self.fresh_atom(AtomKind::EnabledAngle(&a[1], &a[0]), ctx, 1);
                     let act = self.fresh_atom(AtomKind::Angle(&a[1], &a[0]), ctx, 2);
                     if *k == K::Wf {
-                        let x = self.mk_eventually(mk_junc(false, vec![mk_not(&en), act]));
-                        return Ok(self.mk_always(x));
+                        let x = mk_eventually(mk_list(false, vec![mk_not(&en), act]));
+                        return Ok(mk_always(x));
                     }
-                    let x = self.mk_always(mk_not(&en));
-                    let x = self.mk_eventually(x);
-                    let y = self.mk_eventually(act);
-                    let y = self.mk_always(y);
-                    return Ok(mk_junc(false, vec![x, y]));
+                    let x = mk_always(mk_not(&en));
+                    let x = mk_eventually(x);
+                    let y = mk_eventually(act);
+                    let y = mk_always(y);
+                    return Ok(mk_list(false, vec![x, y]));
                 }
                 _ => {}
             },
@@ -574,40 +599,36 @@ impl<'a, 'b> Liveness<'a, 'b> {
         ))
     }
 
-    // Push negations inward; non-temporal subtrees stay as (possibly negated) predicates.
+    // Push negations inward, down to the predicates.
     fn push_neg(&self, x: &L, neg: bool) -> L {
-        if lvl(x) <= 2 {
-            return if neg { mk_not(x) } else { x.clone() };
-        }
         match &**x {
             LE::Not(a, _) => self.push_neg(a, !neg),
             LE::And(xs, _) | LE::Or(xs, _) => {
                 let is_and = matches!(&**x, LE::And(..));
-                mk_junc(is_and != neg, xs.iter().map(|y| self.push_neg(y, neg)).collect())
+                mk_list(is_and != neg, xs.iter().map(|y| self.push_neg(y, neg)).collect())
             }
             LE::Always(a) => {
                 if neg {
-                    self.mk_eventually(self.push_neg(a, true))
+                    mk_eventually(self.push_neg(a, true))
                 } else {
-                    self.mk_always(self.push_neg(a, false))
+                    mk_always(self.push_neg(a, false))
                 }
             }
             LE::Eventually(a) => {
                 if neg {
-                    self.mk_always(self.push_neg(a, true))
+                    mk_always(self.push_neg(a, true))
                 } else {
-                    self.mk_eventually(self.push_neg(a, false))
+                    mk_eventually(self.push_neg(a, false))
                 }
             }
+            _ if neg => mk_not(x),
             _ => x.clone(),
         }
     }
 
     fn simp(&self, x: &L) -> L {
-        if lvl(x) <= 2 {
-            return x.clone();
-        }
         match &**x {
+            LE::Not(a, _) => mk_not(&self.simp(a)),
             // As TLC does: []<>p \/ []<>q is []<>(p \/ q), and <>[]p /\ <>[]q is <>[](p /\ q). Without this a
             // conjunction of n fairness conditions written as disjunctions has 2^n disjuncts in its normal form.
             LE::And(xs, _) | LE::Or(xs, _) => {
@@ -633,7 +654,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 }
                 if !bodies.is_empty() {
                     let b = mk_junc(and, bodies);
-                    rest.push(if and { self.mk_eventually(self.mk_always(b)) } else { self.mk_always(self.mk_eventually(b)) });
+                    rest.push(if and { mk_eventually(mk_always(b)) } else { mk_always(mk_eventually(b)) });
                 }
                 mk_junc(and, rest)
             }
@@ -641,29 +662,29 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 let a = self.simp(a0);
                 match &*a {
                     LE::Always(_) => return a,
-                    LE::And(ys, 3) => return mk_junc(true, ys.iter().map(|y| self.simp(&self.mk_always(y.clone()))).collect()),
+                    LE::And(ys, 3) => return mk_junc(true, ys.iter().map(|y| self.simp(&mk_always(y.clone()))).collect()),
                     LE::Eventually(b) => match &**b {
                         LE::Always(_) => return a, // []<>[]p = <>[]p
-                        LE::Or(ys, 3) => return mk_junc(false, ys.iter().map(|y| self.simp(&self.mk_always(self.mk_eventually(y.clone())))).collect()),
+                        LE::Or(ys, 3) => return mk_junc(false, ys.iter().map(|y| self.simp(&mk_always(mk_eventually(y.clone())))).collect()),
                         _ => {}
                     },
                     _ => {}
                 }
-                self.mk_always(a)
+                mk_always(a)
             }
             LE::Eventually(a0) => {
                 let a = self.simp(a0);
                 match &*a {
                     LE::Eventually(_) => return a,
-                    LE::Or(ys, 3) => return mk_junc(false, ys.iter().map(|y| self.simp(&self.mk_eventually(y.clone()))).collect()),
+                    LE::Or(ys, 3) => return mk_junc(false, ys.iter().map(|y| self.simp(&mk_eventually(y.clone()))).collect()),
                     LE::Always(b) => match &**b {
                         LE::Eventually(_) => return a, // <>[]<>p = []<>p
-                        LE::And(ys, 3) => return mk_junc(true, ys.iter().map(|y| self.simp(&self.mk_eventually(self.mk_always(y.clone())))).collect()),
+                        LE::And(ys, 3) => return mk_junc(true, ys.iter().map(|y| self.simp(&mk_eventually(mk_always(y.clone())))).collect()),
                         _ => {}
                     },
                     _ => {}
                 }
-                self.mk_eventually(a)
+                mk_eventually(a)
             }
             _ => x.clone(),
         }
@@ -671,14 +692,14 @@ impl<'a, 'b> Liveness<'a, 'b> {
 
     fn dnf(&self, x: &L) -> R<Vec<Vec<L>>> {
         match &**x {
-            LE::Or(xs, 3) => {
+            LE::Or(xs, _) => {
                 let mut out = vec![];
                 for y in xs {
                     out.extend(self.dnf(y)?);
                 }
                 Ok(out)
             }
-            LE::And(xs, 3) => {
+            LE::And(xs, _) => {
                 let mut acc: Vec<Vec<L>> = vec![vec![]];
                 for y in xs {
                     let d = self.dnf(y)?;
@@ -697,7 +718,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 }
                 Ok(acc)
             }
-            LE::Bool(v) => Ok(if *v { vec![vec![]] } else { vec![] }),
+            LE::Bool(false) => Ok(vec![]),
             _ => Ok(vec![vec![x.clone()]]),
         }
     }
@@ -937,7 +958,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     .get(i)
                     .and_then(|t| t.as_ref())
                     // (TLC has no tableau for a branch without one)
-                    .filter(|_| !matches!(&*g.tf, LE::Bool(true)))
+                    .filter(|_| has_tableau(&g.tf))
                     .map_or(vec![], |tb| {
                         tb.parts
                             .iter()
@@ -1010,15 +1031,14 @@ impl<'a, 'b> Liveness<'a, 'b> {
     fn as_searched(&mut self, groups: &[Group], tabs: &[Option<Tableau>]) -> R<()> {
         let c = self.checker;
         let n = self.lg.e_to.iter().map(|&t| t as usize + 1).chain(c.inits.iter().map(|&i| i as usize + 1)).max().unwrap_or(0);
-        // With the states, the conditions of fairness (ENABLED <<A>>_v and <<A>>_v of a WF or SF) are
-        // evaluated where the check asks, as before: on every state and step they took a model twice
-        // the time (bcastFolklore of the TLA+ examples). Those on actions of the model are what the
-        // search without the states has (`Derived`), and are evaluated here too where comparing v
-        // with v' may fail, which the search notes.
-        let mut skip = vec![];
+        // With the states, the conditions of fairness (ENABLED <<A>>_v and <<A>>_v) on actions of the
+        // model are evaluated where the check asks: the search has evaluated all that they evaluate and
+        // nothing failed, and on every state and step they took a model twice the time (bcastFolklore of
+        // the TLA+ examples). They are evaluated here too where comparing v with v' may fail, which the
+        // search notes. Those on other actions may fail anywhere, and are evaluated here.
+        let mut skip: Vec<bool> = vec![];
         if self.again.is_none() {
             let (by, vs) = from_steps(self.model, &self.atoms);
-            skip = fairness(&self.atoms);
             let mut keep = false;
             if by.contains(&true) && !c.steps.keeps_real() {
                 // v' # v does not fail where all the values of each variable have one shape; else every
@@ -1030,9 +1050,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                 let fails = |s: usize, t: usize| vs.iter().any(|v| c.compare_fails(s, t, v) != Some(false));
                 keep = !alike && (0..self.lg.s).any(|s| (self.lg.e_start[s]..self.lg.e_start[s + 1]).any(|e| fails(s, self.lg.e_to[e as usize] as usize)));
             }
-            for (k, b) in skip.iter_mut().enumerate() {
-                *b = (*b || by[k]) && !(keep && by[k]);
-            }
+            skip = by.into_iter().map(|b| b && !keep).collect();
         }
         let evs = self.as_tlc(groups, tabs, true, Some(&skip));
         // (a state a step leads to is asked about once, whatever the step: it fails or not wherever it
@@ -1123,7 +1141,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
         let edges = self.lg.e_start[s0] as usize..self.lg.e_start[s0 + 1] as usize;
         for (g, tb) in groups.iter().zip(tabs).take(k) {
             let tb = match tb {
-                Some(tb) if !matches!(&*g.tf, LE::Bool(true)) => tb,
+                Some(tb) if has_tableau(&g.tf) => tb,
                 _ => {
                     if edges.clone().all(|e| done(self, e)) {
                         return false;
@@ -1196,12 +1214,12 @@ impl<'a, 'b> Liveness<'a, 'b> {
         for f in &m.fairness {
             fair.push(self.to_live(f.e, &f.ctx)?);
         }
-        let fair = mk_junc(true, fair);
+        let fair = mk_list(true, fair);
         let mut props = vec![];
         for p in &m.live_props {
             props.push(self.to_live(p.e, &p.ctx)?);
         }
-        let whole = mk_junc(true, vec![fair, mk_junc(false, props.iter().map(mk_not).collect())]);
+        let whole = mk_list(true, vec![fair, mk_list(false, props.iter().map(mk_not).collect())]);
         self.props = props;
         Ok(whole)
     }
@@ -1334,7 +1352,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
                     tfs.push(c);
                 }
             }
-            let tf = mk_junc(true, tfs);
+            let tf = if tfs.is_empty() { no_formula() } else { mk_list(true, tfs) };
             let k = self.key(&tf);
             let gi = *index.entry(k).or_insert_with(|| {
                 groups.push(Group { tf: tf.clone(), pems: vec![] });
@@ -1342,12 +1360,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             });
             groups[gi].pems.push(pem);
         }
-        if groups.is_empty() {
-            self.fold_temporal = false;
-            let f2 = self.whole_formula();
-            self.fold_temporal = true;
-            self.tautology = matches!(&*f2?, LE::Bool(false));
-        }
+        self.tautology = groups.is_empty();
         let n = groups.len();
         self.groups = Some(groups);
         Ok(n)
@@ -1753,7 +1766,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             Some(tb) => tb,
             None => self.build_tableau(tf)?,
         };
-        if !self.view && matches!(&**tf, LE::Bool(true)) {
+        if !self.view && !has_tableau(tf) {
             // TLC has no tableau for such a branch: one node per state, and the node of an initial
             // state is the one its steps lead back to (`tlc_search` starts the cycle there).
             tb = Tableau { init: vec![0], parts: vec![Part { preds: vec![], tlc: false, succ: vec![0], set: vec![], next: vec![] }], promises: vec![] };
@@ -1769,7 +1782,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
         let (n_state, n_part, mut adj, init_nodes) = if self.view {
             let early = pems.iter().any(|p| p.ae_state.is_empty() && p.ae_action.is_empty() && p.ea.is_empty());
             let skip = c.onfly_lost.filter(|l| l.0 < index).map_or(usize::MAX, |l| l.1);
-            self.view_product(&tb, matches!(&**tf, LE::Bool(true)), early, skip)?
+            self.view_product(&tb, !has_tableau(tf), early, skip)?
         } else {
             // product nodes: reachable (state, particle) pairs
             // a table when it is small next to the graph, a map for a large tableau
@@ -3787,6 +3800,7 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize) -> Option<CheckResult> {
     let mut found: R<Option<CheckResult>> = Ok(None);
     let view = live.view;
     let mut lost = c.onfly_lost;
+    let mut branch = usize::MAX;
     for g in of.groups.iter_mut() {
         if lost.is_some_and(|l| l.1 == sid && l.0 < g.index) {
             g.skipped = sid; // TLC's exception left the later branches without this state
@@ -3852,6 +3866,7 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize) -> Option<CheckResult> {
                 r.loop_to = Some(-1);
                 r.finite = true;
                 found = Ok(Some(r));
+                branch = g.index;
                 break;
             }
         }
@@ -3868,8 +3883,76 @@ pub(crate) fn expanded(ck: &mut Checker, sid: usize) -> Option<CheckResult> {
     ck.onfly_lost = lost;
     if r.is_some() {
         ck.live_ended = Some(sid + 1);
+        ck.live_branch = branch;
     }
     r
+}
+
+/// What a temporal formula makes of the initial states: TLC evaluates the predicates of its initial
+/// particles in each of them when it has found it (LiveCheck.addInitState), before the invariants, and an
+/// error there ends the search before it began. It then computes the initial states once more to find
+/// the nested expressions, evaluating the predicates only in those it has not recorded (the one that
+/// failed is), and the invariants in all. Another error makes the exit status 75; a violation ends this
+/// without a trace of it in the status.
+/// `ended`: the initial states have been computed, and the run ended while they were.
+pub(crate) fn initial(ck: &Checker, ended: bool) -> Option<CheckResult> {
+    let prepared = ck.live.as_ref()?;
+    let mut live = Liveness::new(ck.model, ck);
+    live.atoms = prepared.atoms.clone();
+    // (a formula that may print is evaluated by the check of the graph only: `as_tlc`)
+    let mut preds: Vec<Vec<L>> = vec![];
+    for g in prepared.groups.iter().filter(|g| has_tableau(&g.tf)) {
+        let tb = live.build_tableau(&g.tf).ok()?;
+        preds.extend(tb.parts.into_iter().enumerate().filter(|(i, p)| p.tlc && tb.init.contains(i)).map(|(_, p)| p.preds.into_iter().take_while(|x| live.plain(x)).collect()));
+    }
+    preds.retain(|p| p.iter().any(|x| !matches!(&**x, LE::Bool(_))));
+    if preds.is_empty() {
+        return None;
+    }
+    let fails = |s: &StateRef| -> Option<Box<Fail>> {
+        let _at = live.at_level(1, 2);
+        for p in &preds {
+            for x in p {
+                match eval_plain(&live, x, s) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) if evaluation_failed(&e) => return Some(e),
+                    Err(_) => return None,
+                }
+            }
+        }
+        None
+    };
+    let (at, e) = ck.inits.iter().enumerate().find_map(|(k, &i)| {
+        let s = ck.state_at(i as usize);
+        ck.trace_here(i as usize, &s);
+        fails(&s).map(|e| (k, e))
+    })?;
+    let mut r = ck.live_failed(&e, true, Some(ck.inits[at] as usize), None, 0, None);
+    // the second time
+    let mut seen: HashSet<u64> = ck.inits[..=at].iter().filter_map(|&i| ck.fingerprint(&ck.state_at(i as usize)).ok()).collect();
+    let mut generated = 0;
+    let again = ck.each_init_again(&mut |s| {
+        generated += 1;
+        if ck.eval_constraints(&s, None)? && seen.insert(ck.fingerprint(&s)?) {
+            if let Some(e) = fails(&s) {
+                return Err(e);
+            }
+        }
+        for (k, p) in ck.model.invariants.iter().chain(&ck.model.implied_inits).enumerate() {
+            if !ck.eval_pred(p, &s, None)? && !(ck.opts.continuation && k < ck.model.invariants.len()) {
+                return Err(Box::new(Fail::Found));
+            }
+        }
+        Ok(())
+    });
+    if again.as_ref().is_err_and(|e| !matches!(**e, Fail::Found)) {
+        r.exit = Some(75);
+    }
+    if ended || again.is_err() {
+        (r.generated, r.distinct, r.queue) = (generated, seen.len() as u64, seen.len() as u64);
+    }
+    Some(r)
 }
 
 /// The factor by which the number of expanded states grows between two periodic checks.
@@ -3970,7 +4053,13 @@ pub fn model_check<'a>(model: &'a Model, opts: CheckOptions, events: &mut dyn Ev
             let upto = checker.live_ended.unwrap_or_else(|| bits.as_ref().map_or(checker.steps.begun().saturating_sub(1), |b| b.done()));
             // (an initial state that fails is reported as it is: TLC's order among them is not followed)
             if checker.head > 0 {
-                if let Some(r) = p.error_before(model, &checker, upto, bits.as_deref_mut()) {
+                // (TLC goes through the branches one by one: a counterexample in one ends the run before
+                // it evaluates anything of the later ones in the state it has just expanded)
+                let mut r = None;
+                if checker.live_branch != usize::MAX {
+                    r = p.error_before(model, &checker, upto - 1, usize::MAX, bits.as_deref_mut());
+                }
+                if let Some(r) = r.or_else(|| p.error_before(model, &checker, upto, checker.live_branch, bits.as_deref_mut())) {
                     result = r;
                 }
             }
@@ -4343,30 +4432,78 @@ impl Shape {
     }
 }
 
-/// By atom: is it ENABLED <<A>>_v or <<A>>_v of a WF or SF (the two side by side, as `to_live` makes
-/// them)?
-fn fairness(atoms: &[Atom]) -> Vec<bool> {
-    let mut fair = vec![false; atoms.len()];
-    for id in 1..atoms.len() {
-        if let (AtomKind::EnabledAngle(a1, v1), AtomKind::Angle(a2, v2)) = (&atoms[id - 1].kind, &atoms[id].kind) {
-            if std::ptr::eq(*a1, *a2) && std::ptr::eq(*v1, *v2) {
-                fair[id - 1] = true;
-                fair[id] = true;
-            }
-        }
+/// Is `a` written like `b`, with the same names meaning the same? (False for what is not looked into.)
+fn same_text(a: N, b: N) -> bool {
+    if std::ptr::eq(a, b) {
+        return true;
     }
-    fair
+    match (&a.e, &b.e) {
+        (E::Num(x), E::Num(y)) => x == y,
+        (E::Bool(x), E::Bool(y)) => x == y,
+        (E::App { name: n1, args: a1, r: r1, sel: None, .. }, E::App { name: n2, args: a2, r: r2, sel: None, .. }) => {
+            let same = match (r1.get(), r2.get()) {
+                (Res::Local, Res::Local) => n1 == n2,
+                (Res::Decl(x), Res::Decl(y)) => std::ptr::eq(x, y),
+                (Res::Def(x), Res::Def(y)) => std::ptr::eq(x, y),
+                _ => false,
+            };
+            same && a1.len() == a2.len() && a1.iter().zip(a2).all(|(x, y)| same_text(x, y))
+        }
+        (E::Op(k1, a1), E::Op(k2, a2)) => k1 == k2 && a1.len() == a2.len() && a1.iter().zip(a2).all(|(x, y)| same_text(x, y)),
+        _ => false,
+    }
+}
+/// Does evaluating the action `a` on a step from a state evaluate nothing that finding the successors of
+/// the state by the action `b` did not? So it is when `a` is `b` with some disjuncts left out, as in
+/// `WF_v(\E p \in P : Receive(p) /\ (Accept(p) \/ Skip))` of a Next that has a crash as well.
+fn part_of(a: N, b: N, depth: usize) -> bool {
+    if same_text(a, b) {
+        return true;
+    }
+    // a definition of names alone, applied to those names: `Step(self) == ...` in `\E self \in P : Step(self)`
+    let body = |x: N| match &x.e {
+        E::App { args, r, sel: None, .. } => match r.get() {
+            Res::Def(d) if d.over.get().is_none() && d.inst.is_none() && d.builtin.get().is_none() && args.len() == d.params.len() => {
+                let same = |(y, p): (&'static Node, &Param)| p.arity == 0 && matches!(&y.e, E::App { name, args, r, sel: None, .. } if *name == p.name && args.is_empty() && matches!(r.get(), Res::Local));
+                d.body.get().filter(|_| args.iter().zip(&d.params).all(same))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if depth > 50 {
+        return false;
+    }
+    if let Some(b) = body(b) {
+        return part_of(a, b, depth + 1);
+    }
+    if let Some(a) = body(a) {
+        return part_of(a, b, depth + 1);
+    }
+    match (&a.e, &b.e) {
+        (E::Op(K::And, xs), E::Op(K::And, ys)) => xs.len() <= ys.len() && xs.iter().zip(ys).all(|(x, y)| part_of(x, y, depth + 1)),
+        (E::Op(K::Or, xs), E::Op(K::Or, ys)) => xs.iter().all(|x| ys.iter().any(|y| part_of(x, y, depth + 1))),
+        (_, E::Op(K::Or, ys)) => ys.iter().any(|y| part_of(a, y, depth + 1)),
+        (E::Quant { forall: false, bounds: b1, body: x }, E::Quant { forall: false, bounds: b2, body: y }) => {
+            let alike = |(p, q): (&Bound, &Bound)| p.names == q.names && p.tuple == q.tuple;
+            let sets = |(p, q): (&'static Bound, &'static Bound)| matches!((&p.set, &q.set), (Some(s), Some(t)) if same_text(s, t));
+            b1.len() == b2.len() && b1.iter().zip(b2).all(alike) && b1.iter().zip(b2).all(sets) && part_of(x, y, depth + 1)
+        }
+        _ => false,
+    }
 }
 
-/// By atom: is it ENABLED <<A>>_v or <<A>>_v of an A that is a disjunction of actions of the model,
-/// with v a tuple of variables? And those tuples, as lists of variables.
+/// By atom: is it ENABLED <<A>>_v or <<A>>_v of an A that is a disjunction of actions of the model, or
+/// a part of one of them (`part_of`), with v a tuple of variables? And those tuples, as lists of variables.
 fn from_steps(model: &Model, atoms: &[Atom]) -> (Vec<bool>, Vec<Vec<usize>>) {
     let mut vs: Vec<Vec<usize>> = vec![];
     let mut index = ActionIndex::default();
     let by = atoms
         .iter()
         .map(|a| match &a.kind {
-            AtomKind::Angle(act, v) | AtomKind::EnabledAngle(act, v) if members(model, act, &a.ctx, &mut index).is_some() => {
+            AtomKind::Angle(act, v) | AtomKind::EnabledAngle(act, v)
+                if members(model, act, &a.ctx, &mut index).is_some() || a.ctx.is_none() && model.actions.iter().any(|m| m.ctx.is_none() && part_of(act, m.e, 0)) =>
+            {
                 let mut vars = vec![];
                 if !var_tuple(model.ev, v, &a.ctx, &mut vars, 0) {
                     return false;
@@ -4923,7 +5060,7 @@ impl PreparedLiveness {
         let live = Liveness::new(model, checker);
         let mut groups = vec![];
         for (index, g) in self.groups.iter().enumerate() {
-            if matches!(&*g.tf, LE::Bool(_)) || !g.pems.iter().any(|p| p.ae_state.is_empty() && p.ae_action.is_empty() && p.ea.is_empty()) {
+            if !has_tableau(&g.tf) || !g.pems.iter().any(|p| p.ae_state.is_empty() && p.ae_action.is_empty() && p.ea.is_empty()) {
                 continue;
             }
             let tb = match live.build_tableau(&g.tf) {
@@ -5099,12 +5236,13 @@ impl PreparedLiveness {
     }
     /// The search ended with another result when it had expanded `limit` states (the graph of `bits`
     /// without the states): the error TLC meets in a temporal formula before that, if any. It
-    /// evaluates the formulas when it has expanded a state, before it expands the next one.
-    pub(crate) fn error_before<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, limit: usize, bits: Option<&mut LiveBits>) -> Option<CheckResult> {
-        match self.check_graph(model, checker, limit, bits, true, None) {
-            Ok(Some(r)) => Some(r),
-            _ => None,
-        }
+    /// evaluates the formulas when it has expanded a state, before it expands the next one. Only
+    /// those of the branches up to number `last` are asked about.
+    pub(crate) fn error_before<'a>(&mut self, model: &'a Model, checker: &Checker<'a>, limit: usize, last: usize, bits: Option<&mut LiveBits>) -> Option<CheckResult> {
+        let later = self.groups.split_off(last.saturating_add(1).min(self.groups.len()));
+        let r = self.check_graph(model, checker, limit, bits, true, None);
+        self.groups.extend(later);
+        r.unwrap_or(None)
     }
     /// The check of `check_upto`, or with `bits` of `check_bits`. `searched`: the graph is that of a
     /// breadth-first search. `verdict`: the properties are checked (after a call of it), not only

@@ -1441,4 +1441,63 @@ f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i-1]
 Op(r) == LET P(g) == (g[1] + y)' IN Cardinality(r) = 1 /\\ x' = FB(CHOOSE n \\in 0..9 : \\E g \\in r : n = P(g))
 Next == y < 3 /\\ y' = y + 1 /\\ Op({f})
 Inv == x = 2 * y`) },
+  // model-checker-hardening 482, 488, 579 to 582, 656, 657: how TLC takes a property apart, simplifies it, and
+  // where it evaluates its predicates. One module: x counts to 2.
+  ...Object.entries({
+    // a label or a bullet of a disjunction is not looked through
+    'label-always-error-first': ['Prop == L :: [](x = 1)', "Next == x' = CASE x = 1 -> 1"],
+    'always-error-second': ['Prop == [](x = 1)', "Next == x' = CASE x = 1 -> 1"],
+    'bullet-always-error-first': ['Prop == \\/ [](x = 1)', "Next == x' = CASE x = 1 -> 1"],
+    'label-false-part': ['Prop == [](x >= 0) /\\ lbl :: FALSE'],
+    'label-on-parts': ['Prop == lbl :: ([](x >= 0) /\\ FALSE)'],
+    'label-let-false': ['Prop == lbl :: (LET y == x IN FALSE)'],
+    'label-ignored-argument': ['Never(v) == FALSE\nProp == lbl :: Never(x)'],
+    'let-false': ['Prop == LET y == x IN FALSE'],
+    'label-temporal-operator-of-let': ['Prop == LET F(a) == <>(x = a) IN L :: F(9)'],
+    // constants stay under a temporal operator
+    'leads-to-false': ['Prop == (x = 2) ~> FALSE'],
+    'leads-to-false-nested': ['Prop == []((x = 2) => <>FALSE)'],
+    'eventually-always-false-leads-to-error': ['Prop == <>[]FALSE ~> (<<1>>[x + 2] = 1)'],
+    'always-false-leads-to-error': ['Prop == []FALSE ~> (<<1>>[x + 2] = 1)'],
+    'always-true': ['Prop == []([]TRUE)'],
+    'eventually-true': ['Prop == <>TRUE'],
+    'eventually-true-fair': ['Prop == <>TRUE', undefined, " /\\ WF_x(x' = x + 1)"],
+    'always-always-false-constant': ['C == Len(<<1, 2, 3>>) = 2\nProp == [][]C'],
+    'if-error-in-guard': ['Prop == (IF 1 = x % x THEN <>FALSE ELSE FALSE) ~> FALSE'],
+    'if-error-in-guard-negated': ['Prop == ~(IF 1 = x % x THEN []FALSE ELSE <>FALSE)'],
+    'if-guard-true-in-no-state': ['Prop == IF TRUE \\/ x = 1 THEN <>(x = 2) ELSE [](x = 7)'],
+    'if-false-branch': ['Prop == IF FALSE THEN <>FALSE ELSE FALSE'],
+    'if-false-branch-error': ['Prop == IF FALSE THEN <>FALSE ELSE FALSE', "Next == x < 2 /\\ x' = <<1>>[x + 1]"],
+    'if-false-branch-fair': ['Prop == IF FALSE THEN <>FALSE ELSE FALSE', undefined, " /\\ WF_x(x' = x + 1)"],
+    'if-state-or-false': ['Prop == IF x = 1 THEN <>(x = 1) ELSE FALSE'],
+    'label-always-always-false': ['Prop == L :: ([]([]FALSE))'],
+    'label-always-and-state': ['Prop == L :: ([](x >= 0) /\\ x = 1)'],
+    // a counterexample in one branch comes before an error in a later one, in the same state
+    'branch-before-error': ['Prop == IF x = 1 THEN <>(x > 0 /\\ <<>>[x] = 1) ELSE FALSE'],
+    // an operator argument that is not used has no level
+    'ignored-operator': ["Op(P(_)) == FALSE\nL(p) == x\nProp == Op(L) ~> []<><<x' # x>>_x"],
+    'ignored-lambda': ["Op(P(_)) == FALSE\nProp == Op(LAMBDA p : x) ~> WF_x(x' = x)"],
+    'used-operator': ['Op(P(_)) == P(1)\nL(p) == x = 1\nProp == Op(L) ~> []<>(x = 2)'],
+    // the conditions of fairness are evaluated on every state and step
+    'fair-property-error': ["Prop == WF_x(<<1>>[x + 1] = 1 /\\ x' = x + 1)"],
+    'strong-fair-property-error': ["Prop == SF_x(<<1>>[x + 1] = 1 /\\ x' = x + 1)"],
+    'fair-spec-error': ['Prop == <>(x = 0)', undefined, " /\\ WF_x(<<1>>[2] = 1 /\\ x' = x + 1)"],
+    'fair-part-of-next': ['Prop == <>(x = 2)', "Step(i) == x < 2 /\\ (x' = x + i \\/ x' = 0)\nNext == \\E i \\in {1, 1 + x * 0} : Step(i)", " /\\ WF_x(\\E i \\in {1, 1 + x * 0} : x < 2 /\\ x' = x + i)"],
+    'fair-guard-left-out': ['Prop == <>(x = 0)', "Next == \\E i \\in {1, 1 + x * 0} : x < 2 /\\ x' = <<1, 2>>[x + i]", " /\\ WF_x(\\E i \\in {1, 1 + x * 0} : x' = <<1, 2>>[x + i])"],
+    // predicates of a tableau in the initial states
+    'init-error-in-both': ['Prop == <>(<<1>>[x + 2] = 1)', undefined, '', 'x \\in {0, 1}'],
+    'init-error-in-one': ['Prop == <>(<<1>>[x + 1] = 1)', undefined, '', 'x \\in {0, 1}'],
+    'init-error-in-last': ['Prop == <>(<<1, 1>>[x + 1] = 3)', undefined, '', 'x \\in {0, 1, 2}'],
+    'init-error-then-init-error': ['Prop == <>(<<1>>[x + 2] = 1)', undefined, '', 'x \\in {0, 1} /\\ (x = 1 => <<>>[x] = 1)'],
+    'init-error-then-violation': ['Prop == <>(<<1, 1>>[x + 2] = 3) /\\ (x < 1)', undefined, '', 'x \\in {0, 1}'],
+    'init-violation-then-error': ['Prop == (x > 0) /\\ <>(<<1>>[x + 1] = 3)', undefined, '', 'x \\in {0, 1}'],
+    'init-error-leads-to': ['Prop == (x = 0) ~> (<<1>>[x + 2] = 1)', undefined, '', 'x \\in {0, 1}'],
+    'init-error-and-violation': ['Prop == <>(<<1>>[x + 2] = 1)\nInv == x > 0', undefined, '', 'x \\in {0, 1}', 'INVARIANT Inv\n'],
+    'init-error-then-violation-of-invariant': ['Prop == <>(<<1, 1>>[x + 2] = 3)\nInv == x < 1', undefined, '', 'x \\in {1, 0}', 'INVARIANT Inv\n'],
+    'init-error-then-violation-later': ['Prop == <>(IF x = 0 THEN <<1>>[x + 2] = 3 ELSE x = 5)\nInv == x < 1', undefined, '', 'x \\in {0, 1}', 'INVARIANT Inv\n'],
+    'init-error-then-violation-outside-constraint': ['Prop == <>(IF x = 0 THEN <<1>>[x + 2] = 3 ELSE x = 5)\nInv == x < 1\nC == x < 1', undefined, '', 'x \\in {0, 1}', 'INVARIANT Inv\nCONSTRAINT C\n'],
+  }).map(([n, [prop, next = "Next == x < 2 /\\ x' = x + 1", fair = '', init = 'x = 0', cfg = '']]) => ({
+    name: 'property-' + n, cfg: 'SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n' + cfg,
+    tla: m('Property', 'Integers, Sequences', `VARIABLE x\nInit == ${init}\n${next}\nSpec == Init /\\ [][Next]_x${fair}\n${prop}`),
+  })),
 ];

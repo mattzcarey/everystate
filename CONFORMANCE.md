@@ -232,16 +232,13 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
   every initial state as generated, everystate those up to the failing one. An error in a predicate of
   a temporal property stops the search where TLC's stops, since TLC evaluates the predicates while
   it searches: exit 255 with TLC's counts and behaviour, also before a deadlock or a violation found
-  later (`InitialLivenessEvaluationError`). Two exceptions found by FuzzTLA:
-  - When an initial state also violates an invariant, TLC prints both errors, the property's first, and exits 255. everystate reports only the invariant violation and exits 12 (two modules of the campaign of 2026-12-10).
+  later (`InitialLivenessEvaluationError`). An exception found by FuzzTLA:
   - In module c84a2ba1 of the campaign of 2026-12-09 (one where TLC crashed, which FuzzTLA does not compare), TLC exits 255 from its check of the property with a tableau, and everystate exits 75.
   TLC exits with 255 where it fails before it
   computes initial states (a definition that overrides itself, `CyclicRedefineVars`) or cannot print
   the state the error is in (`Github696b`); everystate meets these errors in the initial predicate
   and exits with 75.
-  A condition of a fairness formula that the check of the graph never needs is not evaluated
-  at all, so an error in it is not found (TLC evaluates every one on every step); `<<A>>_v`
-  written in a property is the exception, evaluated on every step as in TLC. Whether a
+  Whether a
   module's operator fails with its own error (255) or a general one (75) was compared with TLC for
   some 200 operator errors; still different are operators that refuse an argument in one and not in
   the other (`TLCSet` with a string, `SortSeq` with a value for its operator, `Seq(1)`,

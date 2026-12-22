@@ -967,6 +967,8 @@ pub struct Checker<'a> {
     /// formulas in by then (all those expanded, `liveness::expanded`), or usize::MAX after a periodic
     /// check, which has looked at all of them (`liveness::model_check` looks again otherwise).
     pub(crate) live_ended: Option<usize>,
+    /// ... and by a counterexample in this branch (`usize::MAX`: not by one)
+    pub(crate) live_branch: usize,
     /// what the check of `onfly` found while the parallel search was merging a level
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) live_hit: Option<CheckResult>,
@@ -1146,6 +1148,7 @@ impl<'a> Checker<'a> {
             bits: None,
             live_hit: None,
             live_ended: None,
+            live_branch: usize::MAX,
             #[cfg(not(target_arch = "wasm32"))]
             par: None,
         }
@@ -2215,6 +2218,17 @@ impl<'a> Checker<'a> {
         Self::each_init_of(self.ev, self.model, self.nvars, self.init_plans(), Some(leaves), None, each)
     }
 
+    /// The initial states once more, one by one.
+    pub(crate) fn each_init_again(&self, each: &mut dyn FnMut(StateRef) -> R<()>) -> R<()> {
+        Self::each_init(self.ev, self.model, self.nvars, self.init_plans(), None, &mut |s| {
+            // (what is evaluated in the state is evaluated after the initial predicate, not in it)
+            self.ev.stats.level.set(1);
+            let r = each(s);
+            self.ev.stats.level.set(0);
+            r
+        })
+    }
+
     /// All states satisfying the initial predicate, in enumeration order (duplicates included).
     pub fn enumerate_init(&self) -> R<Vec<StateRef>> {
         let mut found: Vec<StateRef> = vec![];
@@ -3230,7 +3244,8 @@ impl<'a> Checker<'a> {
         if self.tlog.is_some() {
             self.ev.trace_at.replace(TraceAt::Init);
         }
-        if let Some(r) = self.compute_init(events) {
+        let ended = self.compute_init(events);
+        if let Some(r) = crate::liveness::initial(self, ended.is_some()).or(ended) {
             return r;
         }
         if self.opts.continuation && self.lean {

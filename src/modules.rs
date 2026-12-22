@@ -1192,6 +1192,10 @@ pub fn level_of(n: N) -> i8 {
                 _ => {}
             }
             for (i, a) in args.iter().enumerate() {
+                // an operator passed to one that never applies it says nothing about the level
+                if matches!(r.get(), Res::Def(d) if ignores_operator(d, i)) {
+                    continue;
+                }
                 // an action argument that the operator only uses under ENABLED contributes state level
                 let only_enabled = level_of(a) == 2 && l < 2 && matches!(r.get(), Res::Def(d) if param_only_enabled(d, i));
                 if only_enabled {
@@ -1725,22 +1729,38 @@ pub fn tail_fn(n: N) -> bool {
     r
 }
 
-/// Does definition `d0` use its i-th parameter only inside ENABLED?
-fn param_only_enabled(d0: &'static Def, i: usize) -> bool {
+/// The definition the i-th parameter of `d0` is written in (past the instances, whose parameters come
+/// first), the parameter's place there, and the body.
+fn param_of(d0: &'static Def, i: usize) -> Option<(&'static Def, usize, N)> {
     let mut d = d0.resolved();
     let mut skip = 0;
     while let Some(inst) = &d.inst {
         skip += inst.nparams;
         d = inst.orig.resolved();
     }
-    if i < skip {
-        return false;
+    let i = i.checked_sub(skip)?;
+    match d.body.get() {
+        Some(b) if i < d.params.len() => Some((d, i, b)),
+        _ => None,
     }
-    let i = i - skip;
-    let body = match d.body.get() {
-        Some(b) if i < d.params.len() => b,
-        _ => return false,
-    };
+}
+
+/// Is the i-th parameter of definition `d0` an operator that its body does not name?
+fn ignores_operator(d0: &'static Def, i: usize) -> bool {
+    fn names(x: N, p: Name) -> bool {
+        if matches!(&x.e, E::App { name, r, .. } if *name == p && matches!(r.get(), Res::Local)) {
+            return true;
+        }
+        let mut any = false;
+        for_children(x, &mut |c| any = any || names(c, p));
+        any
+    }
+    matches!(param_of(d0, i), Some((d, i, body)) if d.params[i].arity > 0 && !names(body, d.params[i].name))
+}
+
+/// Does definition `d0` use its i-th parameter only inside ENABLED?
+fn param_only_enabled(d0: &'static Def, i: usize) -> bool {
+    let Some((d, i, body)) = param_of(d0, i) else { return false };
     if let Some(Some(v)) = d.enabled_only.borrow().get(i) {
         return *v;
     }

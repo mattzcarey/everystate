@@ -5753,5 +5753,235 @@
   "exit": 12,
   "generated": 2,
   "distinct": 2
+ },
+ "property-label-always-error-first": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "property-always-error-second": {
+  "exit": 12,
+  "generated": null,
+  "distinct": null
+ },
+ "property-bullet-always-error-first": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "property-label-false-part": {
+  "exit": 13,
+  "generated": null,
+  "distinct": null
+ },
+ "property-label-on-parts": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-label-let-false": {
+  "exit": 13,
+  "generated": null,
+  "distinct": null
+ },
+ "property-label-ignored-argument": {
+  "exit": 13,
+  "generated": null,
+  "distinct": null
+ },
+ "property-let-false": {
+  "exit": 151,
+  "generated": null,
+  "distinct": null
+ },
+ "property-label-temporal-operator-of-let": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-leads-to-false": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-leads-to-false-nested": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-eventually-always-false-leads-to-error": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "property-always-false-leads-to-error": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-always-true": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-eventually-true": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-eventually-true-fair": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-always-always-false-constant": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-if-error-in-guard": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "property-if-error-in-guard-negated": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "property-if-guard-true-in-no-state": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-if-false-branch": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-if-false-branch-error": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-if-false-branch-fair": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-if-state-or-false": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-label-always-always-false": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-label-always-and-state": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-branch-before-error": {
+  "exit": 12,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-ignored-operator": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-ignored-lambda": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-used-operator": {
+  "exit": 13,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-fair-property-error": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-strong-fair-property-error": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-fair-spec-error": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-fair-part-of-next": {
+  "exit": 13,
+  "generated": 5,
+  "distinct": 3
+ },
+ "property-fair-guard-left-out": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-init-error-in-both": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-init-error-in-one": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-init-error-in-last": {
+  "exit": 255,
+  "generated": 3,
+  "distinct": 3
+ },
+ "property-init-error-then-init-error": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "property-init-error-then-violation": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-init-violation-then-error": {
+  "exit": 13,
+  "generated": null,
+  "distinct": null
+ },
+ "property-init-error-leads-to": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-init-error-and-violation": {
+  "exit": 255,
+  "generated": 1,
+  "distinct": 1
+ },
+ "property-init-error-then-violation-of-invariant": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-init-error-then-violation-later": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "property-init-error-then-violation-outside-constraint": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 1
  }
 }
