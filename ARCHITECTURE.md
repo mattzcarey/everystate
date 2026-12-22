@@ -1086,8 +1086,13 @@ come out of what it does after the error, and `Checker` does the same (TLC: `Wor
   replay also runs in TLC's first-pass order, where the successors yielded before the error were
   counted as generated. It is skipped when an action has an effect (`may_have_effect`), and with a
   constraint, VIEW or symmetry the successor's own value counts as sourced. Every other use of a kept
-  function (`DOMAIN`, `Len`, ...) counts as sourced here, which leaves 75 where TLC may say otherwise;
-  a kept function TLC never forces at all is still built here, so TLC's 0 is not reproduced.
+  function (`Len`, ...) counts as sourced here, which leaves 75 where TLC may say otherwise. The search
+  itself builds every constructor in the function of an application, and where one fails evaluates that
+  application again in the keep-lazy mode (`fn_app_unbuilt`), which succeeds if the application does not
+  reach the one that fails (`<<1, [x \in S |-> e]>>[1]`); its value may be a function that is not built,
+  not one that holds such a function (that stays an error). For `DOMAIN f` the function is built, as in
+  TLC, unless it is in such an operand or the name `f` has been applied before (`LazyFcn::used`): TLC
+  keeps what a name stands for as it was first asked for.
 - **Initial states.** TLC goes through them a second time as well, and there the error always comes
   again: 75, and the state is printed after "While working on the initial state:" (`init_failed`).
 - **`<<A>>_v` of a property** (written so, also behind LETs; not behind an operator's name, which

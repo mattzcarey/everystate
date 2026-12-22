@@ -331,6 +331,8 @@ FuzzTLA's own findings on everystate 0.4.6 (everystate-001 to everystate-004 in 
     so it has counted the successor when the error comes: 2 states generated where everystate says 1
     (16 models). Under `-simulate` and `-generate`, which do not fingerprint, TLC goes on with such a
     value and everystate stops.
+  - A value of an application that holds a function whose body fails (`<<<<[x \in S |-> e], 3>>>>[1]`) is
+    an error here; TLC goes on until something asks for the function.
   - Where TLC answers without counting the set, or walks it, everystate stops with the overflow error:
     `S \cap {}`, `S \subseteq {}`, `RandomElement` of a set of functions, records or tuples, a filter
     `{x \in S : P}` of such a set or of an interval that is then enumerated, and `{e : x \in SUBSET S}`

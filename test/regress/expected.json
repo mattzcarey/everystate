@@ -5983,5 +5983,380 @@
   "exit": 255,
   "generated": 2,
   "distinct": 1
+ },
+ "unbuilt-domain": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-of-let": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-of-definition": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-of-argument": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-of-if": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-in-quantifier": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-of-part": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-after-application": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-application-after-domain": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-after-application-of-argument": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-domain-after-application-of-definition": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-of-recursive": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-element-of-tuple": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-element-of-record": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-field-of-record": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-of-element": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-domain-of-element-of-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-argument-of-element": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-element-compared": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-element-of-element": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-element-applied": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-element-applied-to-error": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-element-in-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-element-in-let-measured": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-measured-in-let": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-in-tuple": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-domain-in-domain-of-function": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-set-in-tuple": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-cardinality-of-set": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-error-in-tuple": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-removed-from-set": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-removed-from-set-in-set": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-removed-definition-from-set": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-equal-to-itself": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-equal-element": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-united-with-itself": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-member-of-its-set": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-primed-under-enabled": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-primed-error-under-enabled": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-function-without-its-error": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-infinite-in-tuple": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-union-infinite-last-in-tuple": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-union-infinite-compared-in-tuple": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-union-of-incomparable-in-tuple": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-of-incomparable-in-record": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-of-incomparable-sets": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-infinite-compared": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-infinite-member": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-infinite-member-itself": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-infinite-sets": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-union-in-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-union-of-mixed": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-of-mixed-in-tuple": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-of-mixed-with-interval": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-union-of-mixed-with-interval-member": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-union-with-non-set": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-union-finite": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-argument-subset-int": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-argument-subset-nat": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-argument-subset-of-two": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-argument-subset-in-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-argument-subset-other": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-argument-int": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-member-subset-int": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-member-subset-int-of-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-member-other-kind": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-member-other-kind-of-let": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-step-element": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-step-domain": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-step-function": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unbuilt-step-element-of-element": {
+  "exit": 75,
+  "generated": 2,
+  "distinct": 1
+ },
+ "unbuilt-step-quantifier": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-step-guard": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-step-union": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-step-domain-of-element": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
  }
 }

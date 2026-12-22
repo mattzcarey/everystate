@@ -16,6 +16,8 @@ thread_local! {
     static GEN_MODULUS: RefCell<HashMap<usize, (u64, u64)>> = RefCell::new(HashMap::new());
 }
 const ANY: u64 = 1;
+/// The mark of a cell that has given a function without keeping it (`force_let`). No state has this id.
+const APPLIED: u64 = !PAIR;
 /// Tag of a cell mark that names a pair of states instead of a state id (`Evaluator::pair_mark`).
 const PAIR: u64 = 1 << 63;
 
@@ -219,6 +221,9 @@ pub struct LazyFcn {
     /// It is passed on as it is, not built where it is named, and what fails when it is built is the
     /// error's own unless a value that has a source builds it (`force_as`).
     pub kl: bool,
+    /// It has been applied. TLC keeps what a name stands for as it was first asked for: a function that was
+    /// applied first is not built for its DOMAIN.
+    used: Cell<bool>,
     /// The states a function that is a value without being built was made in (`Evaluator::tie`). None: the
     /// states the evaluator is in, for one applied where it is made and for one that reads no state.
     tie: Option<Tie>,
@@ -320,7 +325,7 @@ impl LazyFcn {
         Ok(c)
     }
     pub fn new(node: N, ctx: C) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false, tie: None })
+        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false, used: Cell::new(false), tie: None })
     }
     /// `eval` with the evaluator in the states the function is tied to (`Evaluator::tie`).
     #[inline]
@@ -369,10 +374,11 @@ impl LazyFcn {
         self.with(over, self.tie.clone())
     }
     fn with(self: &Rc<Self>, over: Vec<(Value, Value)>, tie: Option<Tie>) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl, tie })
+        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl, used: Cell::new(true), tie })
     }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
+        self.used.set(true);
         for (k, v) in self.over.iter().rev() {
             if val_eq(k, arg)? {
                 return Ok(v.clone());
@@ -512,8 +518,18 @@ pub fn has_kl(v: &Value) -> bool {
         Value::Tuple(t) => t.e.iter().any(has_kl),
         Value::Record(r) => r.vals.iter().any(has_kl),
         Value::Fcn(f) => f.vals.iter().any(has_kl) || f.dom.iter().any(has_kl),
-        Value::Set(s) => matches!(&s.k, SetK::Enum(es) if es.iter().any(has_kl)),
+        Value::Set(s) => set_has_kl(s),
         _ => false,
+    }
+}
+fn set_has_kl(s: &SetV) -> bool {
+    match &s.k {
+        SetK::Enum(es) | SetK::Raw(es) => es.iter().any(has_kl),
+        SetK::Subset(a) | SetK::Seq(a) | SetK::KSubset(_, a) => set_has_kl(a),
+        SetK::FcnSet(a, b) | SetK::Cup(a, b) | SetK::Cap(a, b) | SetK::Diff(a, b) => set_has_kl(a) || set_has_kl(b),
+        SetK::RecSet(_, ss) | SetK::Cross(ss) | SetK::Union(ss) => ss.iter().any(|x| set_has_kl(x)),
+        SetK::Filter(f) => set_has_kl(&f.s),
+        SetK::Interval(..) | SetK::Inf(_) | SetK::Any => false,
     }
 }
 
@@ -888,6 +904,8 @@ pub struct Evaluator {
     /// 2 on and inside the function of an application (`fn_app_kl`), where a function constructor is
     /// not built (`LazyFcn::kl`).
     pub kl: Cell<u8>,
+    /// ... and while `fn_app_unbuilt` does: what compares values builds the functions in them (`built_in`).
+    kl_try: Cell<bool>,
     pub(crate) at: Name,
     lambda: Name,
     enabled_mark: Name,
@@ -951,6 +969,7 @@ impl Evaluator {
             gen: Cell::new(false),
             gen_found: Cell::new(false),
             kl: Cell::new(0),
+            kl_try: Cell::new(false),
             at: name("@"),
             lambda: name("LAMBDA"),
             enabled_mark: name("\u{0}enabled"),
@@ -1491,7 +1510,11 @@ impl Evaluator {
     fn force_let(&self, node: &Rc<Ctx>, head: Rc<Ctx>, lazy: bool) -> R<Value> {
         match &node.val {
             Bind::LetLazy { body, v, st, d } => {
+                let before = st.get() == APPLIED;
                 let val = self.force_cell(body, &Some(head), v, st, lazy)?;
+                if let (true, Value::LazyFcn(f)) = (before, &val) {
+                    f.used.set(true);
+                }
                 // A closed constant (no state, no free local, no side effect) has one value: keep it on the
                 // definition, so that later evaluations of the LET bind it directly.
                 // (not a value of TLC's keep-lazy evaluation, `kl`, which is made once more only to see an error)
@@ -1512,7 +1535,8 @@ impl Evaluator {
                 // A value that captures its context (lazy set, closure, lazy function) must not be cached in a
                 // cell of that very context: the reference cycle would never be freed.
                 if captures_ctx(&val) && st.get() != 0 {
-                    st.set(0);
+                    // (but whether it has been asked for: `LazyFcn::used`)
+                    st.set(if matches!(val, Value::LazyFcn(_)) { APPLIED } else { 0 });
                     *v.borrow_mut() = Value::Undef;
                 }
                 Ok(val)
@@ -1738,7 +1762,12 @@ impl Evaluator {
 
     pub fn call_builtin(&self, bi: &'static Builtin, args: &[Value]) -> R<Value> {
         match &bi.f {
-            BFn::Native(f) => f(self, args),
+            BFn::Native(f) => {
+                if self.kl_try.get() {
+                    self.built_in(&args.iter().collect::<Vec<_>>())?;
+                }
+                f(self, args)
+            }
             BFn::Const(v) => Ok(v.clone()),
             BFn::Table(rows, nm) => {
                 'rows: for (ra, rv) in rows.borrow().iter() {
@@ -2618,11 +2647,16 @@ impl Evaluator {
                 if self.kl.get() != 0 {
                     return self.fn_app_kl(n, f, args, ctx);
                 }
-                let fv = self.eval_fn_operand(f, ctx)?;
-                let arg = self.eval_fn_arg(args, ctx)?;
-                let v = self.apply_fcn(&fv, &arg, Some(n))?;
+                let r = self.eval_fn_operand(f, ctx).and_then(|fv| {
+                    let arg = self.eval_fn_arg(args, ctx)?;
+                    self.apply_fcn(&fv, &arg, Some(n))
+                });
+                let v = match r {
+                    Ok(v) => v,
+                    Err(e) => self.fn_app_unbuilt(n, f, args, ctx, e)?,
+                };
                 if let Value::LazyFcn(lf) = &v {
-                    return lf.named(self);
+                    return lf.force(self);
                 }
                 Ok(v)
             }
@@ -2663,14 +2697,24 @@ impl Evaluator {
                         for y in e {
                             es.push(self.eval(y, ctx)?);
                         }
+                        if self.kl_try.get() {
+                            self.built_in(&es.iter().chain([&x]).collect::<Vec<_>>())?;
+                        }
                         in_as_made(&es, &x)?
                     }
-                    _ => self.member_set(&a[1], ctx)?.contains(&x)?,
+                    _ => {
+                        let s = self.member_set(&a[1], ctx)?;
+                        if self.kl_try.get() {
+                            self.built_in(&[&x, &Value::Set(s.clone())])?;
+                        }
+                        s.contains(&x)?
+                    }
                 };
                 Ok(Value::Bool(r == (k == K::In)))
             }
             K::Subseteq => {
                 let (mut x, mut y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
+                self.sets_built_in(&x, &y)?;
                 // SUBSET A \subseteq SUBSET B  iff  A \subseteq B
                 loop {
                     let (bx, by) = match (&x.k, &y.k) {
@@ -2699,9 +2743,14 @@ impl Evaluator {
                 }
                 Ok(Value::Bool(true))
             }
-            K::Cup => self.set_union(self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?),
+            K::Cup => {
+                let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
+                self.sets_built_in(&x, &y)?;
+                self.set_union(x, y)
+            }
             K::Cap => {
                 let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
+                self.sets_built_in(&x, &y)?;
                 if let Some(r) = op_as_made(1, &x, &y) {
                     return r;
                 }
@@ -2718,6 +2767,7 @@ impl Evaluator {
             }
             K::Diff => {
                 let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
+                self.sets_built_in(&x, &y)?;
                 if let Some(r) = op_as_made(2, &x, &y) {
                     return r;
                 }
@@ -2735,31 +2785,19 @@ impl Evaluator {
             K::Powerset => Ok(Value::Set(Rc::new(SetV::new(SetK::Subset(self.eval_set(&a[0], ctx)?))))),
             K::BigUnion => {
                 let s = self.eval_set(&a[0], ctx)?;
-                let es = self.elems_at(&s, &a[0])?;
-                // TLC keeps UNION lazy (UnionValue) unless every element is an explicit set: membership works
-                // even over non-enumerable sets, and nothing is enumerated until it has to be.
-                if es.iter().any(|x| matches!(x, Value::Set(xs) if !matches!(xs.k, SetK::Enum(_)))) {
-                    let mut sets: Vec<Rc<SetV>> = Vec::with_capacity(es.len());
-                    for x in es {
-                        match x {
-                            Value::Set(xs) => sets.push(xs.clone()),
-                            _ => return self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(x)), n),
-                        }
-                    }
-                    return Ok(Value::Set(Rc::new(SetV::new(SetK::Union(sets)))));
+                self.sets_built_in(&s, &s)?;
+                match self.at_node(union_of(&s), &a[0])? {
+                    Ok(v) => Ok(v),
+                    Err(x) => self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(&x)), n),
                 }
-                let mut all: Vec<Value> = Vec::new();
-                for x in es {
-                    match x {
-                        Value::Set(xs) => all.extend_from_slice(xs.elems()?),
-                        _ => return self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(x)), n),
-                    }
-                }
-                mk_set(all)
             }
             K::Domain => {
                 let f = self.eval_fn_operand(&a[0], ctx)?;
                 if let Value::LazyFcn(lf) = &f {
+                    // (TLC builds the function first, unless it was made to be applied)
+                    if self.kl.get() != 2 && !lf.kl && !lf.is_rec() && !lf.used.get() {
+                        lf.force(self)?;
+                    }
                     return Ok(Value::Set(lf.domain(self)?));
                 }
                 match domain_of(&f) {
@@ -2862,7 +2900,7 @@ impl Evaluator {
             }
             self.eval_app(f, ctx)
         } else {
-            self.eval(f, ctx)
+            self.eval_unbuilt(f, ctx)
         }
     }
     #[inline]
@@ -2881,6 +2919,7 @@ impl Evaluator {
     /// returned as an unevaluated LazyFcn (the caller applies it, takes its DOMAIN or enumerates its body).
     pub fn eval_lazy(&self, n: N, ctx: &C) -> R<Value> {
         match &n.e {
+            E::FnDef { bounds, is_rec, .. } if self.kl.get() == 2 && !is_rec.get() => return self.fn_def_kl(n, bounds, ctx),
             E::FnDef { .. } => return Ok(Value::LazyFcn(LazyFcn::new(n, ctx.clone()))),
             E::Op(K::If, a) => return if self.eval_bool(&a[0], ctx)? { self.eval_lazy(&a[1], ctx) } else { self.eval_lazy(&a[2], ctx) },
             E::Case { arms, other } => {
@@ -2956,7 +2995,16 @@ impl Evaluator {
             }
             _ => {}
         }
-        self.eval(n, ctx)
+        self.eval_unbuilt(n, ctx)
+    }
+    /// `eval` of an expression in keep-lazy mode that is no constructor: the value of an application can
+    /// be a function that fails if it is built (`fn_app_unbuilt`).
+    #[inline]
+    fn eval_unbuilt(&self, n: N, ctx: &C) -> R<Value> {
+        match (self.eval(n, ctx), &n.e) {
+            (Err(e), E::FnApp { f, args }) => self.fn_app_unbuilt(n, f, args, ctx, e),
+            (r, _) => r,
+        }
     }
 
     /// Evaluates `e` in the next state and compares it with `v0` (the value in the current state).
@@ -3041,6 +3089,51 @@ impl Evaluator {
         self.kl.set(k0);
         fv
     }
+    /// `f[args]` where evaluating the function has failed with `e` in the body of a function constructor.
+    /// TLC evaluates the function keep-lazy, where a constructor is not built, so one that the application
+    /// does not reach cannot fail (`<<1, [i \in S |-> CHOOSE x \in {} : TRUE]>>[1]`): `f[args]` once more in
+    /// that mode. The value can be a function that is not built (`kl`) but holds none. `e` again, if that
+    /// fails too. (Not for what has an effect, which would be seen twice.)
+    #[cold]
+    #[inline(never)]
+    fn fn_app_unbuilt(&self, n: N, f: N, args: &'static [Node], ctx: &C, e: Box<Fail>) -> R<Value> {
+        if !matches!(&*e, Fail::Tla(t) if t.in_fcn) || self.kl.get() != 0 || crate::compile::may_have_effect(n) {
+            return Err(e);
+        }
+        self.kl.set(1);
+        self.kl_try.set(true);
+        let r = self.fn_app_kl(n, f, args, ctx);
+        self.kl_try.set(false);
+        self.kl.set(0);
+        match r {
+            Ok(v @ Value::LazyFcn(_)) => Ok(v),
+            Ok(v) if !has_kl(&v) => Ok(v),
+            _ => Err(e),
+        }
+    }
+    /// Values that an operator is about to compare, search or enumerate: under `fn_app_unbuilt` the
+    /// functions in them are built first, since TLC's comparison would build them, while ours takes a
+    /// value to be equal to itself without a look. (An operator that does not compare them after all is
+    /// refused with the rest, which leaves the error that the search had.)
+    #[inline]
+    fn built_in(&self, vs: &[&Value]) -> R<()> {
+        if self.kl_try.get() { self.build_all(vs) } else { Ok(()) }
+    }
+    #[inline]
+    fn sets_built_in(&self, x: &Rc<SetV>, y: &Rc<SetV>) -> R<()> {
+        if self.kl_try.get() { self.build_all(&[&Value::Set(x.clone()), &Value::Set(y.clone())]) } else { Ok(()) }
+    }
+    #[cold]
+    #[inline(never)]
+    fn build_all(&self, vs: &[&Value]) -> R<()> {
+        for v in vs {
+            self.kl_built(v, false)?;
+            if matches!(v, Value::Set(s) if !matches!(s.k, SetK::Enum(_))) && has_kl(v) {
+                return eval_err("a set of functions that are not built".into());
+            }
+        }
+        Ok(())
+    }
     /// `f[args]` under `kl`: the argument in the mode of the application, a `kl` function applied as it
     /// is (where its error is the error's own), and a function that results passed on unbuilt.
     #[cold]
@@ -3066,7 +3159,7 @@ impl Evaluator {
                 sets.push(s.clone());
             }
         }
-        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true, tie: None })))
+        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true, used: Cell::new(false), tie: None })))
     }
     /// `x = y` under `kl`: TLC asks `x.equals(y)`, so a `kl` function on the left is built by itself,
     /// and so is one on the right of it; on the right of anything else it is built by that value
@@ -3082,6 +3175,11 @@ impl Evaluator {
         let own = matches!(&x, Value::LazyFcn(lf) if lf.kl);
         let x = built(x, false)?;
         let y = built(y, !own)?;
+        match (&x, &y) {
+            (Value::Set(a), Value::Set(b)) if matches!((&a.k, &b.k), (SetK::Enum(a), SetK::Enum(b)) if a.len() != b.len()) => return Ok(false),
+            (Value::Tuple(a), Value::Tuple(b)) if a.len() != b.len() => return Ok(false),
+            _ => self.built_in(&[&x, &y])?,
+        }
         val_eq(&x, &y)
     }
 
@@ -3233,7 +3331,7 @@ impl Evaluator {
                 }
                 eval_err(format!("Attempted to apply function:\n{}\nto argument {}, which is not in the domain of the function.", crate::pprint::pfmt(f), crate::pprint::pfmt(arg)))
             }
-            Value::Fcn(fc) => match bsearch(&fc.dom, arg) {
+            Value::Fcn(fc) => match dom_find(&fc.dom, arg) {
                 Ok(Some(i)) => return Ok(fc.vals[i].clone()),
                 Ok(None) => eval_err(format!("Attempted to apply function:\n{}\nto argument {}, which is not in the domain of the function.", crate::pprint::pfmt(f), crate::pprint::pfmt(arg))),
                 Err(e) => Err(e),

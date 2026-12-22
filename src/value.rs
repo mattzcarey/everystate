@@ -637,7 +637,11 @@ impl SetV {
     }
     pub fn contains(&self, v: &Value) -> R<bool> {
         match &self.k {
-            SetK::Enum(e) => Ok(bsearch(e, v)?.is_some()),
+            // (TLC finds an element of a set that it has just made by equality, which needs less than an order)
+            SetK::Enum(e) => match bsearch(e, v) {
+                Err(_) if e.len() == 1 => val_eq(&e[0], v),
+                r => Ok(r?.is_some()),
+            },
             SetK::Interval(lo, hi) => match v {
                 Value::Int(i) => Ok(i >= lo && i <= hi),
                 _ => {
@@ -818,6 +822,11 @@ impl SetV {
                     SetK::Cap(a, b) => Ok(a.contains(v)? && b.contains(v)?),
                     SetK::Diff(a, b) => Ok(a.contains(v)? && !b.contains(v)?),
                     SetK::Union(ss) => {
+                        if let [x] = &ss[..] {
+                            if matches!(x.k, SetK::Raw(_)) {
+                                x.elems()?; // (`union_of`)
+                            }
+                        }
                         for x in ss {
                             if x.contains(v)? {
                                 return Ok(true);
@@ -1818,6 +1827,27 @@ pub fn scalar_cmp(a: &Value, b: &Value) -> Option<Ordering> {
     }
 }
 
+/// Where `v` is in the domain `dom` of a function: as `bsearch`, but TLC looks through a small domain in
+/// turn for one that is equal (FcnRcdValue.selectBinarySearch), so a value that can only be compared for
+/// equality (SUBSET Int) is found.
+#[inline]
+pub fn dom_find(dom: &[Value], v: &Value) -> R<Option<usize>> {
+    let r = bsearch(dom, v);
+    if r.is_err() && dom.len() < 32 {
+        return dom_equal(dom, v);
+    }
+    r
+}
+#[cold]
+#[inline(never)]
+fn dom_equal(dom: &[Value], v: &Value) -> R<Option<usize>> {
+    for (i, x) in dom.iter().enumerate() {
+        if val_eq(x, v)? {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
+}
 pub fn bsearch(arr: &[Value], v: &Value) -> R<Option<usize>> {
     // A number among numbers, a model value among model values, a string among strings: the keys of
     // most functions and the elements of most sets, searched without telling the kinds of the two
@@ -2107,6 +2137,47 @@ pub fn in_as_made(es: &[Value], v: &Value) -> R<bool> {
         }
     }
     Ok(false)
+}
+/// `UNION s`. TLC makes it at once where `s` is an enumeration of enumerations, comparing each element
+/// with those it has (UnionValue.union), and else keeps it as it is: `s` is sorted, or fails to be, when
+/// something asks for the elements. (A union of nothing but a set that is not sorted stands for that one.)
+/// The error: an element of `s` that is no set.
+pub fn union_of(s: &Rc<SetV>) -> R<Result<Value, Value>> {
+    let (es, unsorted) = match (s.as_made(), s.elems()) {
+        (_, Ok(es)) => (es, false),
+        (Some(es), Err(_)) => (es, true),
+        (None, Err(e)) => return Err(e),
+    };
+    let mut sets: Vec<Rc<SetV>> = Vec::with_capacity(es.len());
+    for x in es {
+        match x {
+            Value::Set(xs) => sets.push(xs.clone()),
+            _ if unsorted => return Ok(Ok(Value::Set(Rc::new(SetV::new(SetK::Union(vec![s.clone()])))))),
+            _ => return Ok(Err(x.clone())),
+        }
+    }
+    if sets.iter().any(|x| !matches!(x.k, SetK::Enum(_) | SetK::Raw(_))) {
+        return Ok(Ok(Value::Set(Rc::new(SetV::new(SetK::Union(if unsorted { vec![s.clone()] } else { sets }))))));
+    }
+    let made = |x: &Rc<SetV>| -> R<Vec<Value>> { Ok(x.as_made().map_or_else(|| x.elems(), Ok)?.to_vec()) };
+    let mut all: Vec<Value> = Vec::new();
+    if !unsorted && !sets.iter().any(|x| x.as_made().is_some()) {
+        for x in &sets {
+            all.extend_from_slice(x.elems()?);
+        }
+        if let Ok(all) = sort_dedup(all) {
+            return Ok(Ok(SetV::of(all)));
+        }
+        all = Vec::new();
+    }
+    for x in &sets {
+        for v in made(x)? {
+            if !in_as_made(&all, &v)? {
+                all.push(v);
+            }
+        }
+    }
+    Ok(Ok(set_as_made(all)))
 }
 /// A set kept as it was made (one of fewer than two elements is sorted as it is).
 fn raw_set(elems: Vec<Value>) -> Value {
