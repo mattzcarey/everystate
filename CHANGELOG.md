@@ -1,5 +1,28 @@
 # everystate
 
+## 0.4.14
+
+### Patch Changes
+
+- 06b376b: A violation is no longer missed when an `INSTANCE` substitutes a variable for a constant and the instance is inside a `LET`, or the constant is reached through an operator that the configuration replaces (`Op <- Other`).
+- 76d8caa: A parameter, bound name, `LET` definition or definition that reuses a name in scope is now an error, as in TLC (`Multiply-defined symbol 'S'` or `Operator S already defined or declared`, exit 150; #236). A specification that has only ever been run with everystate may need a name changed; the error lists each one in the module with its position.
+- 7318e6a: Fixed missed violations with a function over an infinite set, or a recursive function, that reads variables and is used across a prime: with `f == [i \in Nat |-> x]`, `f'[0]` was `x` instead of `x'`, and a function made in one state and applied under a prime was evaluated in the other one. The verdict or state counts of such a model may change. `(ENABLED A)'` no longer stops with a false error.
+- 75aee3a: Fixed missed and false violations where a LET name or an operator's parameter stands for a primed expression, or is primed (also inside `ENABLED`) through another name, as in `LET a == x'  b == {a} \subseteq S IN x' \in T /\ y' = b`. The verdict or state counts of such a model may change. An action or predicate that could be affected is no longer compiled, which is slower. With `EVERYSTATE_EVAL=tree` and in such an action, an operator argument or LET value that reads the next state is no longer computed again at every use, which made a recursion over it exponential in its depth.
+- b0a4442: Temporal properties are taken apart, simplified and evaluated as TLC does it, which changes the verdict or the exit status of some models:
+  
+  - An evaluation error in the condition of an `IF` in a property, in a fairness condition of an action that is not one of `Next`, or in `Q` of `<>[]FALSE ~> Q` is reported. It could be missed.
+  - A property that is violated in one of its branches is reported as violated when another branch has an evaluation error in the same state (0.4.13 reported the error).
+  - `P ~> FALSE` is checked as a liveness property (exit status 13), and a property that comes to `FALSE` in the initial states (12).
+  - A label on a property or on a part of it is not looked through: `L :: []P` is a temporal property, and `L :: FALSE` a part that is violated, not a configuration error.
+  - An operator passed to one that does not use it no longer makes a constant property an action-level one, which was refused.
+  - An evaluation error in the initial states comes before the search and before a violation in a later state, or in the same one (exit status 255 or 75, not 12).
+- b0a4442: Function constructors and `UNION` are evaluated where TLC evaluates them:
+  
+  - An error in the body of a function constructor is reported when only the `DOMAIN` of the function is needed (`DOMAIN [i \in S |-> e]`, `VariantTag`). It was missed.
+  - A function constructor in a tuple, record or set that an application does not reach is no longer an error: `<<1, [i \in S |-> e]>>[1]` is 1 whatever `e` is.
+  - `UNION` of a set that holds `Int` or another infinite set next to a finite one fails only where its elements are needed, and `UNION {{Int, {1}}}` fails at once.
+  - A function can be applied to `SUBSET Int` and `SUBSET Nat`.
+
 ## 0.4.13
 
 ### Patch Changes
