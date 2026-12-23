@@ -6453,5 +6453,240 @@
   "exit": 14,
   "generated": 6,
   "distinct": 6
+ },
+ "assume-level-or-after": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-or-before": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-variable": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-primed": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-temporal": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-operator": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-quantifier": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-used-argument": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-used-operator": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-recursive-argument": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-let-used": {
+  "exit": 150,
+  "generated": null,
+  "distinct": null
+ },
+ "assume-level-unused-argument": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "assume-level-unused-argument-twice": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "assume-level-unused-operator": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "assume-level-let-unused": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "assume-level-constant": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-domain-parameter": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-parameter-rec": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-let": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-constant": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-constant-domain": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-constant-in-let": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-constant-applied-before": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "unbuilt-domain-let-applied-before": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "unbuilt-domain-let-applied-after": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "translate-exists-empty": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-exists-empty-implies": {
+  "exit": 77,
+  "generated": null,
+  "distinct": null
+ },
+ "translate-exists-empty-named-set": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-exists-empty-in-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-exists-empty-operator": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "translate-exists-empty-in-or": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "translate-exists-state-set": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "translate-forall-empty": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-if-chosen": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-constant-error-in-and": {
+  "exit": 255,
+  "generated": null,
+  "distinct": null
+ },
+ "translate-constant-error-in-if": {
+  "exit": 255,
+  "generated": null,
+  "distinct": null
+ },
+ "translate-constant-error-in-exists": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-ignored-variable": {
+  "exit": 255,
+  "generated": 2,
+  "distinct": 2
+ },
+ "translate-ignored-action": {
+  "exit": 255,
+  "generated": null,
+  "distinct": null
+ },
+ "translate-ignored-temporal": {
+  "exit": 255,
+  "generated": null,
+  "distinct": null
+ },
+ "translate-temporal-argument": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-state-argument": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-recursive": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-ignored-operator": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-ignored-operator-lambda": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-ignored-operator-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "translate-ignored-operator-let-chain": {
+  "exit": 77,
+  "generated": null,
+  "distinct": null
  }
 }

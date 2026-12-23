@@ -748,6 +748,64 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
         }
     };
 
+    // SANY's level checks, as it reads the modules (before what the configuration names stands for anything):
+    // a temporal operator may not be applied to an action (no "raw TLA"), and an assumption is constant
+    {
+        struct Check<'a> {
+            ev: &'a Evaluator,
+            root_name: &'a str,
+            errs: Vec<String>,
+        }
+        impl Check<'_> {
+            fn error(&mut self, l: Loc, module: Option<String>, msg: &str) {
+                let m = module.unwrap_or_else(|| self.root_name.to_string());
+                self.errs.push(format!("line {}, col {} to line {}, col {} of module {}\n\n{}", l[0], l[1], l[2], l[3], m, msg));
+            }
+            /// `lets`: the LET definitions around `x`.
+            fn walk(&mut self, x: N, lets: &mut SanyEnv) {
+                if let E::Op(K::Always | K::Eventually | K::LeadsTo | K::Guarantee, a) = &x.e {
+                    for arg in a {
+                        if !arg.is_k(K::BoxAct) && !arg.is_k(K::AngleAct) && self.ev.sany_level_in(arg, lets) == 2 {
+                            self.error(arg.loc, arg.module_str(), "Action used where only temporal formula or state predicate allowed.");
+                        }
+                    }
+                }
+                let k = lets.len();
+                if let E::Let { defs, .. } = &x.e {
+                    self.ev.sany_lets(defs, lets);
+                }
+                for_children(x, &mut |c| self.walk(c, lets));
+                lets.truncate(k);
+            }
+        }
+        let mut ck = Check { ev, root_name, errs: vec![] };
+        for mname in &loader.load_order {
+            let m = &loader.modules[mname];
+            for d in &m.own_defs {
+                if let Some(b) = d.body.get() {
+                    ck.walk(b, &mut SanyEnv::new());
+                }
+            }
+            for a in m.assumes.iter().filter(|a| a.module == *mname) {
+                ck.walk(a.e, &mut SanyEnv::new());
+                let l = ev.sany_level_in(a.e, &mut SanyEnv::new());
+                if l > 0 {
+                    ck.error(a.loc, Some(a.module.to_string()), &format!("Level error: assumptions must be level 0 (Constant), \nbut this one has level {}.", l));
+                }
+            }
+        }
+        let errs = ck.errs;
+        if !errs.is_empty() {
+            return Err(Box::new(Fail::Tla(TlaError {
+                msg: format!("Semantic errors:\n\n*** Errors: {}\n\n{}", errs.len(), errs.join("\n\n\n")),
+                loc: None,
+                module: Some(root_name.to_string()),
+                kind: "semantic",
+                in_fcn: false,
+            })));
+        }
+    }
+
     // ---- constants ----
     for c in &cfg.constants {
         let scope = match &c.module {
@@ -856,45 +914,6 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
     for c in &root.consts {
         if c.value.borrow().is_none() && c.subst.get().is_none() {
             return config_err(format!("The constant parameter {} is not assigned a value by the configuration file.", c.name));
-        }
-    }
-
-    // SANY's level check: a temporal operator may not be applied to an action (no "raw TLA")
-    {
-        let mut errs: Vec<String> = vec![];
-        fn walk(x: N, root_name: &str, errs: &mut Vec<String>) {
-            if let E::Op(K::Always | K::Eventually | K::LeadsTo | K::Guarantee, a) = &x.e {
-                for arg in a {
-                    if !arg.is_k(K::BoxAct) && !arg.is_k(K::AngleAct) && level_of(arg) == 2 {
-                        let l = arg.loc;
-                        errs.push(format!(
-                            "line {}, col {} to line {}, col {} of module {}\n\nAction used where only temporal formula or state predicate allowed.",
-                            l[0],
-                            l[1],
-                            l[2],
-                            l[3],
-                            arg.module_str().unwrap_or_else(|| root_name.to_string())
-                        ));
-                    }
-                }
-            }
-            for_children(x, &mut |c| walk(c, root_name, errs));
-        }
-        for mname in &loader.load_order {
-            for d in &loader.modules[mname].own_defs {
-                if let Some(b) = d.body.get() {
-                    walk(b, root_name, &mut errs);
-                }
-            }
-        }
-        if !errs.is_empty() {
-            return Err(Box::new(Fail::Tla(TlaError {
-                msg: format!("Semantic errors:\n\n*** Errors: {}\n\n{}", errs.len(), errs.join("\n\n\n")),
-                loc: None,
-                module: Some(root_name.to_string()),
-                kind: "semantic",
-                in_fcn: false,
-            })));
         }
     }
 
@@ -1212,6 +1231,115 @@ pub fn expr_level(ev: &Evaluator, e: N, ctx: &C) -> i8 {
         for_children(x, &mut |c| visit(ev, c, cc, seen, l));
     }
     go(ev, e, ctx, &mut seen)
+}
+
+/// The level TLC goes by where it takes a whole expression of a temporal formula for one predicate
+/// (SymbolNodeValueLookupProvider.getLevelBound): like `expr_level`, it counts every argument of an operator
+/// and every definition of a LET, used or not, but nothing for an operator passed as an argument, nor for one
+/// that a parameter of an operator looked into stands for.
+pub fn level_bound(ev: &Evaluator, e: N, ctx: &C) -> i8 {
+    /// Is the argument `a` the name of an operator with parameters?
+    fn names_op(ev: &Evaluator, a: N, c: &C) -> bool {
+        let E::App { name, args, r, .. } = &a.e else { return false };
+        args.is_empty()
+            && match r.get() {
+                Res::Def(d) => !d.params.is_empty(),
+                Res::Decl(d) => d.arity > 0,
+                Res::Local => match ev.let_def(c, *name) {
+                    Some(d) => !d.params.is_empty(),
+                    None => matches!(ev.lookup_value(c, *name, None), Ok(Value::Closure(_) | Value::DefRef(_))),
+                },
+                Res::None => false,
+            }
+    }
+    fn go(ev: &Evaluator, n: N, c: &C, seen: &mut HashSet<*const Node>, l: &mut i8) {
+        if *l >= 3 {
+            return;
+        }
+        match &n.e {
+            E::Op(k, _) => {
+                let v = match k {
+                    K::Always | K::Eventually | K::LeadsTo | K::Guarantee | K::Wf | K::Sf => 3,
+                    K::Prime | K::Unchanged | K::BoxAct | K::AngleAct | K::Cdot => 2,
+                    K::Enabled => 1,
+                    _ => 0,
+                };
+                if v > 0 {
+                    *l = (*l).max(v);
+                    return;
+                }
+            }
+            E::TQuant { .. } => {
+                *l = 3;
+                return;
+            }
+            E::Lambda { .. } => return,
+            E::Let { defs, body } => {
+                for d in defs.iter() {
+                    if let LetDef::Def(d) = d {
+                        go(ev, &d.body, c, seen, l);
+                    }
+                }
+                return go(ev, body, &ev.bind_let(defs, c), seen, l);
+            }
+            E::App { name, args, r, .. } => {
+                for a in args.iter().filter(|a| !names_op(ev, a, c)) {
+                    go(ev, a, c, seen, l);
+                }
+                let mut body = |b: N, c: &C| {
+                    if seen.insert(b) {
+                        go(ev, b, c, seen, l);
+                    }
+                };
+                match r.get() {
+                    Res::Local => {
+                        if let Some(d) = ev.let_def(c, *name) {
+                            return body(&d.body, c);
+                        }
+                        match ev.lookup_value(c, *name, None) {
+                            Ok(Value::Thunk(lz)) => body(lz.e, &lz.ctx),
+                            Ok(Value::Closure(f)) => body(f.body, &f.ctx),
+                            Ok(Value::DefRef(_)) => {
+                                if let Ok(Some((b, c))) = ev.expand_app(n, c) {
+                                    body(b, &c);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Res::Def(d) => {
+                        let d = d.resolved();
+                        if d.inst.is_some() {
+                            if let Ok(Some((b, c))) = ev.expand_app(n, c) {
+                                body(b, &c);
+                            }
+                        } else if let (None, Some(b)) = (d.builtin.get(), d.body.get()) {
+                            body(b, &base_of(c));
+                        }
+                    }
+                    Res::Decl(d) if d.is_var && base_of(c).is_none() => *l = (*l).max(1),
+                    Res::Decl(d) => match (ev.env_lookup(&base_of(c), *name), d.subst.get()) {
+                        (Some(Value::Thunk(lz)), _) => body(lz.e, &lz.ctx),
+                        (Some(Value::Closure(f)), _) => body(f.body, &f.ctx),
+                        (None, Some(d)) => {
+                            if let Some(b) = d.resolved().body.get() {
+                                body(b, &None);
+                            }
+                        }
+                        (None, None) if d.is_var => *l = (*l).max(1),
+                        _ => {}
+                    },
+                    Res::None => {}
+                }
+                return;
+            }
+            _ => {}
+        }
+        for_children(n, &mut |x| go(ev, x, c, seen, l));
+    }
+    let mut l = 0;
+    go(ev, e, ctx, &mut HashSet::new(), &mut l);
+    l
 }
 
 // TLC lists variables in the iteration order of SANY's symbol Hashtable for the root module, so the

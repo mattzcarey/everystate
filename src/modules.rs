@@ -149,6 +149,8 @@ pub struct Assume {
     pub module: Name,
     /// AXIOM: parsed and resolved like ASSUME, but TLC does not evaluate it (SpecProcessor.assumptionIsAxiom).
     pub axiom: bool,
+    /// the whole statement
+    pub loc: Loc,
 }
 
 #[derive(Default)]
@@ -543,7 +545,7 @@ impl Loader {
                     resolve_later.push((u, substs));
                 }
                 Unit::Assume { name: nm, e, loc, axiom } => {
-                    info.assumes.push(leak(Assume { e, module: me, axiom: *axiom }));
+                    info.assumes.push(leak(Assume { e, module: me, axiom: *axiom, loc: *loc }));
                     if let Some(nm) = nm {
                         let def = leak(Def::new(*nm, vec![], Some(e), me, *loc));
                         add(&mut info, outer, me, *nm, Sym::Def(def), false, *loc)?;
@@ -1750,17 +1752,51 @@ fn param_of(d0: &'static Def, i: usize) -> Option<(&'static Def, usize, N)> {
     }
 }
 
-/// Is the i-th parameter of definition `d0` an operator that its body does not name?
+/// Is the i-th parameter of definition `d0` an operator that its body does not use? Naming it in an
+/// argument of an operator that ignores that one, or in a LET definition that is not used, is no use.
 fn ignores_operator(d0: &'static Def, i: usize) -> bool {
-    fn names(x: N, p: Name) -> bool {
-        if matches!(&x.e, E::App { name, r, .. } if *name == p && matches!(r.get(), Res::Local)) {
-            return true;
+    /// `open`: the parameters being looked into (an operator that applies itself uses what it is given)
+    fn ignores(d0: &'static Def, i: usize, open: &mut Vec<(*const Def, usize)>) -> bool {
+        let Some((d, i, body)) = param_of(d0, i) else { return false };
+        if d.params[i].arity == 0 || open.contains(&(d as *const Def, i)) {
+            return false;
         }
-        let mut any = false;
-        for_children(x, &mut |c| any = any || names(c, p));
-        any
+        open.push((d, i));
+        let used = names(body, d.params[i].name, open);
+        open.pop();
+        !used
     }
-    matches!(param_of(d0, i), Some((d, i, body)) if d.params[i].arity > 0 && !names(body, d.params[i].name))
+    fn names(x: N, p: Name, open: &mut Vec<(*const Def, usize)>) -> bool {
+        match &x.e {
+            E::App { name, r, args, .. } => {
+                if *name == p && matches!(r.get(), Res::Local) {
+                    return true;
+                }
+                args.iter().enumerate().any(|(k, a)| names(a, p, open) && !matches!(r.get(), Res::Def(d) if ignores(d, k, open)))
+            }
+            E::Let { defs, body } => {
+                // from the last definition back: one is used by the body or by a later one that is
+                let mut live: Vec<N> = vec![body];
+                for d in defs.iter().rev() {
+                    match d {
+                        LetDef::Def(d) => {
+                            if d.rec.is_some() || live.iter().any(|x| names(x, d.name, open)) {
+                                live.push(&d.body);
+                            }
+                        }
+                        LetDef::Inst(_) => return true,
+                    }
+                }
+                live.iter().any(|x| names(x, p, open))
+            }
+            _ => {
+                let mut any = false;
+                for_children(x, &mut |c| any = any || names(c, p, open));
+                any
+            }
+        }
+    }
+    ignores(d0, i, &mut Vec::new())
 }
 
 /// Does definition `d0` use its i-th parameter only inside ENABLED?
