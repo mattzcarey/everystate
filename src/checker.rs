@@ -1014,6 +1014,8 @@ pub struct Checker<'a> {
     pub(crate) lean: bool,
     /// The search on ids: one per action property, None for one that is evaluated on every step.
     step_memo: std::cell::RefCell<Vec<Option<crate::stepmemo::StepMemo>>>,
+    /// `step_holds_ids`: the row of the step, with ids for values that it has as they are
+    step_key: std::cell::RefCell<Vec<crate::hashcons::Id>>,
     /// The search on ids: for every invariant its conjuncts (`stepmemo::conjuncts`), None for one that
     /// is evaluated on every new state; and whether the invariant has to be evaluated on the state
     /// last asked about (`invariants_known`).
@@ -1127,6 +1129,7 @@ impl<'a> Checker<'a> {
             ext,
             lean: false,
             step_memo: Default::default(),
+            step_key: Default::default(),
             inv_memo: Default::default(),
             inv_need: Default::default(),
             inv_nodes: Default::default(),
@@ -2655,7 +2658,26 @@ impl<'a> Checker<'a> {
     /// The action properties on the step from `s` (state `sid`) to `t` by action `ai`: None when they
     /// hold, else the result (for `go_on`). `new`: `t` is a new state, not yet in the queue count.
     fn step_holds(&self, s: &StateRef, t: &StateRef, sid: usize, ai: usize, id: i64, new: bool) -> Option<CheckResult> {
-        self.model.implied_actions.iter().find_map(|p| self.step_holds_one(p, s, t, sid, ai, id, new))
+        self.model.implied_actions.iter().enumerate().find_map(|(i, p)| if self.step_planned(i, s, t).is_some_and(|r| r.1) { None } else { self.step_holds_one(p, s, t, sid, ai, id, new) })
+    }
+    /// Action property `i`, `[A]_v`, on the step from `s` to `t` by its plan: whether `A` is true, and
+    /// whether the step satisfies the property. None: it has no plan, or the plan failed. (A step that
+    /// does not satisfy the property is left to `eval_pred` as well, which finds it again for the report.)
+    pub(crate) fn step_planned(&self, i: usize, s: &StateRef, t: &StateRef) -> Option<(bool, bool)> {
+        let plans = self.plans.as_ref()?;
+        let ev = self.ev;
+        ev.set_state(s, Some(t));
+        ev.reset_top();
+        let r = ev.with_pair(|| plans.run_step(ev, i, s, t, self.nvars));
+        if cfg!(debug_assertions) {
+            if let Some((_, holds)) = r {
+                let p = &self.model.implied_actions[i];
+                assert!(matches!(self.eval_pred(p, s, Some(t)), Ok(x) if x == holds), "action property {}: its plan gives {holds}", p.name);
+                ev.set_state(s, Some(t));
+                ev.reset_top();
+            }
+        }
+        r
     }
     fn step_holds_one(&self, p: &Pred, s: &StateRef, t: &StateRef, sid: usize, ai: usize, id: i64, new: bool) -> Option<CheckResult> {
         match self.eval_pred(p, s, Some(t)) {
@@ -2697,7 +2719,12 @@ impl<'a> Checker<'a> {
             *memo = props.iter().map(|p| crate::stepmemo::StepMemo::of(self.ev, p, self.nvars, &room)).collect();
         }
         let mut made = false;
-        for (p, memo) in props.iter().zip(memo.iter_mut()) {
+        // (a memo is asked by ids: values that the row has as they are get theirs)
+        let mut key = self.step_key.borrow_mut();
+        let row_of = row;
+        let keyed = row.iter().any(|&x| x >= crate::hashcons::NOT_INTERNED) && memo.iter().flatten().any(|m| m.asking()) && rows.interned_row(row, &mut key);
+        let row = if keyed { &key[..] } else { row };
+        for (i, (p, memo)) in props.iter().zip(memo.iter_mut()).enumerate() {
             // (with debug assertions a known step is evaluated all the same, and must hold)
             let known = memo.as_mut().is_some_and(|m| m.known(cur, row));
             if known && !cfg!(debug_assertions) {
@@ -2709,12 +2736,18 @@ impl<'a> Checker<'a> {
                 if Rc::strong_count(buf) > 2 {
                     *buf = StateData::blank(self.nvars);
                 }
-                buf.refill_with(|v| v.extend(row.iter().map(|&x| rows.value(x))));
+                buf.refill_with(|v| v.extend(row_of.iter().map(|&x| rows.value(x))));
                 made = true;
             }
             let t = t.unwrap_or(buf);
             if known {
                 assert!(matches!(self.eval_pred(p, s, Some(t)), Ok(true)), "action property {}: a step known to satisfy it does not", p.name);
+                continue;
+            }
+            if let Some((a, true)) = self.step_planned(i, s, t) {
+                if let Some(m) = memo.as_mut() {
+                    m.note(a, cur, row);
+                }
                 continue;
             }
             // (`[A]_v`, in its two parts: a step that satisfies it is noted with what `A` gave)

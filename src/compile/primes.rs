@@ -132,7 +132,7 @@ fn level<'a>(exprs: impl IntoIterator<Item = Expr<'a>>) -> i8 {
     used.iter().map(|l| level_of(l.expr.0)).fold(own, i8::max)
 }
 /// May the left side `e` be a primed variable, or a name for one (`Evaluator::target_var`)?
-fn assignable(mut e: Expr) -> bool {
+pub(super) fn assignable(mut e: Expr) -> bool {
     for _ in 0..100 {
         match &e.0.e {
             E::App { name, args, r, .. } if args.is_empty() => match &Vec::from_iter(locals(e.1).filter(|l| l.name == *name))[..] {

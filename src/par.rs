@@ -998,7 +998,7 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
                 // (an action property looks at every step, also one to a known state)
                 let t = reused(&mut scratch.step, nv);
                 t.refill_from(row);
-                if m.implied_actions.iter().find_map(|p| step_stops(ck, p, s, &t)) == Some(true) {
+                if (0..m.implied_actions.len()).find_map(|i| planned_stops(ck, i, s, &t)) == Some(true) {
                     return Some(Event::Check);
                 }
             }
@@ -1082,7 +1082,7 @@ fn expand(ck: &Checker, s: &StateRef, sb: &[u8], lvl: u32, fps: &FpSet, local: &
             return Some(Event::Check);
         }
         level.set(lvl as i64);
-        if m.implied_actions.iter().find_map(|p| step_stops(ck, p, s, t)) == Some(true) {
+        if (0..m.implied_actions.len()).find_map(|i| planned_stops(ck, i, s, t)) == Some(true) {
             return Some(Event::Check);
         }
     }
@@ -1321,6 +1321,13 @@ fn stops(ck: &Checker, res: R<bool>) -> bool {
 /// `stops` for the invariants in the successor `t` (`ids`: as for `Checker::broken_invariant`).
 fn state_stops(ck: &Checker, t: &StateRef, ids: Option<&[crate::hashcons::Id]>) -> bool {
     ck.broken_invariant(t, ids).is_some_and(|(_, res)| stops(ck, res))
+}
+/// `step_stops` for the action property `i`, by its plan where that finds that it holds.
+fn planned_stops(ck: &Checker, i: usize, s: &StateRef, t: &StateRef) -> Option<bool> {
+    if ck.step_planned(i, s, t).is_some_and(|r| r.1) {
+        return None;
+    }
+    step_stops(ck, &ck.model.implied_actions[i], s, t)
 }
 /// `stops` for the action property `p` on the step from `s` to `t`; None when it holds.
 fn step_stops(ck: &Checker, p: &Pred, s: &StateRef, t: &StateRef) -> Option<bool> {

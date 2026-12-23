@@ -2713,35 +2713,8 @@ impl Evaluator {
                 Ok(Value::Bool(r == (k == K::In)))
             }
             K::Subseteq => {
-                let (mut x, mut y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
-                self.sets_built_in(&x, &y)?;
-                // SUBSET A \subseteq SUBSET B  iff  A \subseteq B
-                loop {
-                    let (bx, by) = match (&x.k, &y.k) {
-                        (SetK::Subset(bx), SetK::Subset(by)) => (bx.clone(), by.clone()),
-                        _ => break,
-                    };
-                    x = bx;
-                    y = by;
-                }
-                if !x.enumerable() {
-                    // (TLC refuses Nat, Int, STRING, Seq(S) and Any here, and enumerates any other set,
-                    // which refuses in its own words)
-                    if x.overridden() {
-                        return self.fail(format!("Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n{}", self.place(n)), n);
-                    }
-                    self.at_node(x.elems().map(|_| ()), n)?;
-                    return self.fail(format!("Attempted to check if the non-enumerable set {} is a subset of {}", fmt_set(&x), fmt_set(&y)), n);
-                }
-                if let (SetK::Interval(l1, h1), SetK::Interval(l2, h2)) = (&x.k, &y.k) {
-                    return Ok(Value::Bool(h1 < l1 || (l1 >= l2 && h1 <= h2)));
-                }
-                for e in x.elems()? {
-                    if !y.contains(e)? {
-                        return Ok(Value::Bool(false));
-                    }
-                }
-                Ok(Value::Bool(true))
+                let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
+                self.subseteq(n, x, y)
             }
             K::Cup => {
                 let (x, y) = (self.eval_set(&a[0], ctx)?, self.eval_set(&a[1], ctx)?);
@@ -2783,14 +2756,7 @@ impl Evaluator {
                 Ok(Value::Set(Rc::new(SetV::new(SetK::Diff(x, y)))))
             }
             K::Powerset => Ok(Value::Set(Rc::new(SetV::new(SetK::Subset(self.eval_set(&a[0], ctx)?))))),
-            K::BigUnion => {
-                let s = self.eval_set(&a[0], ctx)?;
-                self.sets_built_in(&s, &s)?;
-                match self.at_node(union_of(&s), &a[0])? {
-                    Ok(v) => Ok(v),
-                    Err(x) => self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(&x)), n),
-                }
-            }
+            K::BigUnion => self.big_union(n, &a[0], self.eval_set(&a[0], ctx)?),
             K::Domain => {
                 let f = self.eval_fn_operand(&a[0], ctx)?;
                 if let Value::LazyFcn(lf) = &f {
@@ -3019,6 +2985,18 @@ impl Evaluator {
         val_eq(&r?, v0)
     }
 
+    /// `f` with the evaluator in the next state, as for what is under a prime. None: there is no next state.
+    pub fn primed<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        let sn = self.nxt.borrow_mut().take()?;
+        let sc = self.cur.replace(sn);
+        self.prime_depth.set(self.prime_depth.get() + 1);
+        let r = f();
+        let sn = self.cur.replace(sc);
+        *self.nxt.borrow_mut() = Some(sn);
+        self.prime_depth.set(self.prime_depth.get() - 1);
+        Some(r)
+    }
+
     /// `[A]_v` (`a`: the two) on the step the evaluator is at: whether `A` is true, and the value of the
     /// whole.
     pub(crate) fn box_act(&self, a: &'static [Node], ctx: &C) -> R<(bool, bool)> {
@@ -3035,6 +3013,45 @@ impl Evaluator {
         self.primed_eq(e, ctx, &v0)
     }
 
+    /// `x \subseteq y`, which `n` is.
+    pub(crate) fn subseteq(&self, n: N, mut x: Rc<SetV>, mut y: Rc<SetV>) -> R<Value> {
+        self.sets_built_in(&x, &y)?;
+        // SUBSET A \subseteq SUBSET B  iff  A \subseteq B
+        loop {
+            let (bx, by) = match (&x.k, &y.k) {
+                (SetK::Subset(bx), SetK::Subset(by)) => (bx.clone(), by.clone()),
+                _ => break,
+            };
+            x = bx;
+            y = by;
+        }
+        if !x.enumerable() {
+            // (TLC refuses Nat, Int, STRING, Seq(S) and Any here, and enumerates any other set,
+            // which refuses in its own words)
+            if x.overridden() {
+                return self.fail(format!("Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n{}", self.place(n)), n);
+            }
+            self.at_node(x.elems().map(|_| ()), n)?;
+            return self.fail(format!("Attempted to check if the non-enumerable set {} is a subset of {}", fmt_set(&x), fmt_set(&y)), n);
+        }
+        if let (SetK::Interval(l1, h1), SetK::Interval(l2, h2)) = (&x.k, &y.k) {
+            return Ok(Value::Bool(h1 < l1 || (l1 >= l2 && h1 <= h2)));
+        }
+        for e in x.elems()? {
+            if !y.contains(e)? {
+                return Ok(Value::Bool(false));
+            }
+        }
+        Ok(Value::Bool(true))
+    }
+    /// `UNION s`, which `n` is, `s` the value of `of`.
+    pub(crate) fn big_union(&self, n: N, of: N, s: Rc<SetV>) -> R<Value> {
+        self.sets_built_in(&s, &s)?;
+        match self.at_node(union_of(&s), of)? {
+            Ok(v) => Ok(v),
+            Err(x) => self.fail(format!("Attempted to apply UNION to a set containing the non-set value {}", fmt(&x)), n),
+        }
+    }
     pub(crate) fn set_union(&self, a: Rc<SetV>, b: Rc<SetV>) -> R<Value> {
         if let Some(r) = op_as_made(0, &a, &b) {
             return r;

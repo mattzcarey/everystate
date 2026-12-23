@@ -337,6 +337,8 @@ enum ScK {
     /// `slot` of the call's frame once computed, and the tree-walker's thunk for it in `thunk` once a
     /// fallback needed one
     Param { name: Name, idx: usize, slot: usize, thunk: usize },
+    /// inside the body of a recursive function (`LoopFn`): its own name
+    Fn { f: Rc<LoopFn> },
 }
 enum ArgBd {
     Const(Value),
@@ -344,6 +346,88 @@ enum ArgBd {
     /// `lazy`: what a use as the function of `f[x]` evaluates, when that is not `ce` (see `Comp::lazy_arg`)
     /// `rec`: evaluating it may call a recursive definition (see `Comp::rec_seen`)
     ByName { ce: Rc<CE>, lazy: Option<Rc<CE>>, cache: Option<usize>, stable: bool, rec: bool },
+}
+/// A recursive function `f[x \in S] == e` that is applied, `f[a]`, where it is defined, in a LET or as a
+/// definition that reads the state: Paxos specifications define `SafeAt` so. The tree-walker makes a function that is
+/// not built and enters `e` at every application. Here `e` is compiled once, in the scope of the
+/// definition and in the same frame: an application inside `e` puts the slots of `e` aside and back.
+/// Within one application from outside, neither the state nor what `e` uses from around it changes, and a
+/// plan has no effects, so a value once found for an argument is kept for the rest of it (the tree-walker
+/// keeps those that read no state).
+struct LoopFn {
+    node: N,
+    name: Name,
+    x: usize,
+    /// the slot of the domain
+    dom: usize,
+    /// the slots of `e`: from `x` up to this one
+    end: Cell<usize>,
+    body: OnceCell<LoopBody>,
+    counts: bool,
+    known: RefCell<Vec<(Value, Value)>>,
+}
+enum LoopBody {
+    Value(CE),
+    /// `e` in an action (`counts`), where the enumerator enters it (`Evaluator::enumerate`): it goes on once for
+    /// every way of satisfying it. It assigns nothing, so the ways are counted (as for `\A`), and the
+    /// number is what is found for an argument.
+    Ways(AE),
+}
+impl LoopFn {
+    /// (a function over more arguments than these keeps the values of the first)
+    const KNOWN: usize = 32;
+    /// `f[arg]` from outside `e`, with the domain `dom`.
+    fn enter(&self, cx: &Cx, dom: Value, arg: Value) -> R<Value> {
+        cx.f.set(self.dom, dom);
+        let outer = self.known.take();
+        let r = self.run(cx, arg);
+        *self.known.borrow_mut() = outer;
+        r
+    }
+    /// `f[arg]` inside `e`.
+    fn again(&self, cx: &Cx, arg: Value) -> R<Value> {
+        let keep: Vec<Value> = (self.x..self.end.get()).map(|i| cx.f.get(i)).collect();
+        let r = self.run(cx, arg);
+        for (i, v) in keep.into_iter().enumerate() {
+            cx.f.set(self.x + i, v);
+        }
+        r
+    }
+    fn run(&self, cx: &Cx, arg: Value) -> R<Value> {
+        let scalar = matches!(arg, Value::Int(_) | Value::Str(_) | Value::Model(_));
+        if scalar {
+            // (compared as `val_eq` does two of one kind; of two kinds, which it may refuse, none is found)
+            let known = self.known.borrow();
+            if let Some((_, v)) = known.iter().find(|(a, _)| same(a, &arg) == Some(true)) {
+                return Ok(v.clone());
+            }
+        }
+        check_stack()?;
+        match cx.f.get(self.dom) {
+            Value::Set(s) if s.contains(&arg)? => {}
+            _ => return bail(),
+        }
+        cx.f.set(self.x, arg.clone());
+        let v = match self.body.get() {
+            Some(LoopBody::Value(e)) => e(cx)?,
+            Some(LoopBody::Ways(e)) => {
+                let mut n: i64 = 0;
+                e(cx, &mut || {
+                    n += 1;
+                    Ok(())
+                })?;
+                Value::Int(n)
+            }
+            None => return bail(),
+        };
+        if matches!(v, Value::LazyFcn(_)) {
+            return bail();
+        }
+        if scalar && self.known.borrow().len() < LoopFn::KNOWN {
+            self.known.borrow_mut().push((arg, v.clone()));
+        }
+        Ok(v)
+    }
 }
 /// A call of a recursive definition: its arguments, compiled in the caller's scope `sc`.
 struct Call {
@@ -937,6 +1021,11 @@ fn build(sc: &Rc<Sc>, cx: &Cx, share: bool) -> R<C> {
             cons(*name, v, &below(cx)?)
         }
         ScK::Let { root: true, .. } | ScK::RootVal { .. } => below(cx)?,
+        // (`LazyFcn::self_ctx`)
+        ScK::Fn { f } => {
+            let c = below(cx)?;
+            cons(f.name, Value::LazyFcn(LazyFcn::new(f.node, c.clone())), &c)
+        }
         ScK::Param { name, idx, slot, thunk } => {
             let mut v = if share { cx.f.get(*slot) } else { Value::Undef };
             if matches!(v, Value::Undef | Value::LazyFcn(_)) {
@@ -1099,45 +1188,28 @@ fn pure_builtin(d: &'static Def) -> bool {
         return true;
     }
     let (m, n) = (name_str(d.module), name_str(d.name));
-    if m.as_ref() == "TLC" && matches!(n.as_ref(), ":>" | "@@") {
-        return true;
+    // (an error, as of Assert, is not an effect: the tree-walker finds it again and words it)
+    match m.as_ref() {
+        "TLC" => matches!(n.as_ref(), ":>" | "@@" | "Assert" | "ToString" | "Permutations" | "SortSeq" | "TLCEval"),
+        "Functions" | "FiniteSetsExt" | "SequencesExt" | "Folds" | "Bitwise" | "BagsExt" | "Combinatorics" | "Relation" | "Graphs" | "UndirectedGraphs" | "DyadicRationals" | "VectorClocks" => true,
+        _ => false,
     }
-    // (`same_again`: operators the compiler and the step cache do not handle, but which have no effect
-    // and give the same value every time)
-    AGAIN.with(|a| a.get())
-        && match m.as_ref() {
-            "TLC" => matches!(n.as_ref(), "Assert" | "ToString" | "Permutations" | "SortSeq" | "TLCEval"),
-            "Functions" | "FiniteSetsExt" | "SequencesExt" | "Folds" | "Bitwise" | "BagsExt" | "Combinatorics" | "Relation" | "Graphs" | "UndirectedGraphs" | "DyadicRationals" | "VectorClocks" => true,
-            _ => false,
-        }
-}
-thread_local! {
-    static AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Does evaluating `n` a second time, in the same state, give the same value and have no effect (no
 /// output, no register or file written or read, no random choice, no clock)? Conservative, as `impure`.
 pub(crate) fn same_again(n: N) -> bool {
-    AGAIN.with(|a| a.set(true));
-    let r = !impure(n, &mut HashSet::new());
-    AGAIN.with(|a| a.set(false));
-    r
+    !impure(n, &mut HashSet::new())
 }
 
 /// `same_again` of `n` where `ctx` gives its local names their meaning: the definitions of a LET
 /// around it and the arguments of the operators it is inside of are looked at too.
 pub(crate) fn same_again_in(n: N, ctx: &C) -> bool {
-    AGAIN.with(|a| a.set(true));
     let (mut seen, mut met) = (HashSet::new(), HashSet::new());
-    let r = !(impure(n, &mut seen) || impure_context(ctx, &mut seen, &mut met));
-    AGAIN.with(|a| a.set(false));
-    r
+    !(impure(n, &mut seen) || impure_context(ctx, &mut seen, &mut met))
 }
 /// `same_again` of applying the operator `v` (an operator argument: a LAMBDA, a definition) to values.
 pub(crate) fn op_same_again(v: &Value) -> bool {
-    AGAIN.with(|a| a.set(true));
-    let r = !impure_value(v, &mut HashSet::new(), &mut HashSet::new());
-    AGAIN.with(|a| a.set(false));
-    r
+    !impure_value(v, &mut HashSet::new(), &mut HashSet::new())
 }
 fn impure_value(v: &Value, seen: &mut HashSet<usize>, met: &mut HashSet<usize>) -> bool {
     match v {
@@ -1171,10 +1243,7 @@ fn impure_context(ctx: &C, seen: &mut HashSet<usize>, met: &mut HashSet<usize>) 
 
 /// `same_again` of a builtin operator.
 pub(crate) fn builtin_same_again(d: &'static Def) -> bool {
-    AGAIN.with(|a| a.set(true));
-    let r = pure_builtin(d) || matches!(d.builtin.get().map(|b| &b.f), Some(BFn::Const(_) | BFn::Table(..)));
-    AGAIN.with(|a| a.set(false));
-    r
+    pure_builtin(d) || matches!(d.builtin.get().map(|b| &b.f), Some(BFn::Const(_) | BFn::Table(..)))
 }
 
 /// May evaluating `n` reach an operator with an effect? (Conservative: anything not understood counts.)
@@ -1364,6 +1433,10 @@ fn impure0(n: N, seen: &mut HashSet<usize>) -> bool {
 }
 
 // ---------- the compiler ----------
+/// By the address of the definition: what evaluates it, and the slot that keeps its value for the run.
+type Substs = Vec<(usize, Rc<CE>, usize)>;
+/// What `Comp::enter_fn` puts aside.
+type Outer = (usize, Vec<usize>, Vec<usize>, bool, [Option<Substs>; 2]);
 struct Comp {
     nslots: usize,
     /// definitions and LET definitions being inlined (recursion guard)
@@ -1413,6 +1486,73 @@ struct Comp {
     /// in an invariant: the definitions that are invariants checked before it, which hold when it runs
     held: Vec<usize>,
     primes: primes::Primes,
+    /// the expressions substituted for declared names (`Def::subst`) that the plan evaluates once, in
+    /// the current state and in the next one (`subst_value`); None: they are evaluated at every use
+    substs: [Option<Substs>; 2],
+    /// what they last gave, for all plans (`Kept`)
+    kept: Rc<KeptAll>,
+    /// what is compiled is evaluated on a step whose two states are complete (`StepPlan`): a value that
+    /// reads the next state does not change during a run
+    frozen: bool,
+    /// the plan is for an action property: a definition of a value of the state is evaluated once
+    frozen_plan: bool,
+    /// the variables that have a value where the action is compiled now (`assigns`), as bits
+    done: u128,
+    /// `assigns` of the expressions it was asked for, by address
+    assigned: std::collections::HashMap<usize, u128>,
+}
+/// What an expression without parameters gave for the last two states it was evaluated in, by the
+/// values of the variables it reads. The steps from one state all ask what the names of an instance are
+/// in it, and most lead to a state in which the variables behind such a name are the same. Two values
+/// are taken for the same only by identity (`checker::same_value`), and those kept here stay alive.
+struct Kept {
+    reads: Vec<u32>,
+    /// the entries, that of the last use first
+    last: RefCell<[Option<(Vec<Value>, Value)>; 2]>,
+}
+/// `Kept` for the definitions met so far, by address (None: what it reads cannot be told).
+#[derive(Default)]
+struct KeptAll {
+    nvars: usize,
+    by_def: RefCell<std::collections::HashMap<usize, Option<Rc<Kept>>>>,
+}
+impl KeptAll {
+    fn of(&self, id: usize, body: N) -> Option<Rc<Kept>> {
+        self.by_def
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| crate::stepmemo::state_reads(crate::eval::ev(), body, self.nvars).map(|reads| Rc::new(Kept { reads, last: Default::default() })))
+            .clone()
+    }
+}
+impl Kept {
+    fn find(&self, cur: &StateData) -> Option<Value> {
+        let mut last = self.last.borrow_mut();
+        let i = last.iter().position(|e| e.as_ref().is_some_and(|e| self.reads.iter().zip(&e.0).all(|(&i, x)| cur.with(|v| crate::checker::same_value(&v[i as usize], x)))))?;
+        if i == 1 {
+            last.swap(0, 1);
+        }
+        last[0].as_ref().map(|e| e.1.clone())
+    }
+    fn keep(&self, cur: &StateData, v: &Value) {
+        if settled(v) {
+            let mut last = self.last.borrow_mut();
+            last.swap(0, 1);
+            last[0] = Some((self.reads.iter().map(|&i| cur.get(i as usize)).collect(), v.clone()));
+        }
+    }
+}
+/// `v` is all there: no part of it is still to be evaluated, in a state it may be tied to.
+fn settled(v: &Value) -> bool {
+    match v {
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) => true,
+        Value::Undef | Value::Closure(_) | Value::DefRef(_) | Value::LazyFcn(_) | Value::Thunk(_) => false,
+        _ if v.meta().is_some_and(|m| m.canon.get() != 0) => true,
+        Value::Tuple(t) => t.e.iter().all(settled),
+        Value::Record(r) => r.vals.iter().all(settled),
+        Value::Fcn(f) => f.dom.iter().chain(&f.vals).all(settled),
+        Value::Set(s) => matches!(&s.k, SetK::Enum(es) if es.iter().all(settled)),
+    }
 }
 pub struct UnitStat {
     loc: Loc4,
@@ -1922,6 +2062,7 @@ enum Found {
     Let(Rc<Sc>, Rc<Sc>),
     Arg(Rc<Sc>),
     Param { idx: usize, slot: usize },
+    Fn(Rc<LoopFn>),
     No,
 }
 
@@ -1945,6 +2086,7 @@ fn lookup(sc: &Rc<Sc>, nm: Name) -> Found {
                 }
             }
             ScK::RootVal { name, v } if *name == nm => return Found::Const(v.clone()),
+            ScK::Fn { f } if f.name == nm => return Found::Fn(f.clone()),
             ScK::Root(_) => return Found::No,
             _ => {}
         }
@@ -1964,6 +2106,47 @@ fn lookup_at(sc: &Rc<Sc>) -> Option<usize> {
 }
 fn push(sc: &Rc<Sc>, k: ScK) -> Rc<Sc> {
     Rc::new(Sc { k, next: Some(sc.clone()) })
+}
+/// Does `n` use the local name `name`?
+fn mentions(n: N, name: Name) -> bool {
+    if matches!(&n.e, E::App { name: x, r, .. } if *x == name && matches!(r.get(), Res::Local)) {
+        return true;
+    }
+    let mut hit = false;
+    for_children(n, &mut |c| hit = hit || mentions(c, name));
+    hit
+}
+/// Does `n`, in the scope `sc`, use a name whose value a plan keeps once it has computed it: a parameter or a
+/// LET definition from outside `n`? (A name bound inside `n` that is also one of those counts as it.)
+fn keeps(n: N, sc: &Rc<Sc>) -> bool {
+    if let E::App { name, r, .. } = &n.e {
+        if matches!(r.get(), Res::Local) && matches!(lookup(sc, *name), Found::Arg(_) | Found::Let(..) | Found::Param { .. } | Found::Fn(_)) {
+            return true;
+        }
+    }
+    let mut hit = false;
+    for_children(n, &mut |c| hit = hit || keeps(c, sc));
+    hit
+}
+/// The variable that `n`, the left side of `=` or `\in`, assigns when it is `x'`, or a parameter that stands for `x'`
+/// or for `x` under the prime, as `Evaluator::target_var` finds it.
+fn target(n: N, sc: &Rc<Sc>) -> Option<usize> {
+    fn stands_for(mut n: N, mut sc: Rc<Sc>) -> (N, Rc<Sc>) {
+        while let E::App { name, args, r, .. } = &n.e {
+            if !args.is_empty() || !matches!(r.get(), Res::Local) {
+                break;
+            }
+            let Found::Arg(a) = lookup(&sc, *name) else { break };
+            let ScK::Arg { node, sc: asc, .. } = &a.k else { break };
+            (n, sc) = (node, asc.clone());
+        }
+        (n, sc)
+    }
+    let (n, sc) = stands_for(n, sc.clone());
+    match &n.e {
+        E::Op(K::Prime, p) => var_of(stands_for(&p[0], sc).0),
+        _ => None,
+    }
 }
 /// Several bounds, several names per bound, tuple patterns: `\E x, y \in S, <<a, b>> \in T : ...`.
 struct Bnds {
@@ -2080,7 +2263,7 @@ fn var_of(n: N) -> Option<usize> {
 
 impl Comp {
     fn new(cache: bool, plan_id: u32) -> Comp {
-        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![], primes: Default::default() }
+        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![], primes: Default::default(), substs: [Some(vec![]), None], kept: Default::default(), frozen: false, frozen_plan: false, done: 0, assigned: Default::default() }
     }
     /// The compiled bounds of a quantifier and the scope of its body. None when a bound has no set.
     fn bounds(&mut self, bounds: &'static [Bound], sc: &Rc<Sc>) -> Option<(Bnds, Rc<Sc>)> {
@@ -2146,7 +2329,7 @@ impl Comp {
                     let was_rec = std::mem::replace(&mut self.rec_seen, false);
                     let ce = self.expr(a, sc);
                     let lazy = self.lazy_arg(a, sc);
-                    let stable = !self.unstable;
+                    let stable = !self.unstable || self.frozen;
                     self.unstable |= was;
                     let rec = self.rec_seen;
                     self.rec_seen |= was_rec;
@@ -2242,7 +2425,7 @@ impl Comp {
                 // a definition that is a function constructor: `f[x \in S] == e`
                 let d = d.resolved();
                 let body = d.body.get()?;
-                if d.builtin.get().is_some() || d.inst.is_some() || !d.params.is_empty() || !matches!(body.e, E::FnDef { .. }) {
+                if d.builtin.get().is_some() || d.inst.is_some() || d.subst || !d.params.is_empty() || !matches!(body.e, E::FnDef { .. }) {
                     return None;
                 }
                 let level = crate::modules::def_level(d);
@@ -2329,11 +2512,155 @@ impl Comp {
         let _ = (pt.sets.set(sets), pt.pats.set(pats), pt.body.set(b));
     }
     /// Starts compiling code that runs in a frame of its own; `leave_fn` goes back to the caller's.
-    fn enter_fn(&mut self) -> (usize, Vec<usize>, Vec<usize>, bool) {
-        (std::mem::replace(&mut self.nslots, 0), std::mem::take(&mut self.stack), std::mem::take(&mut self.cache_slots), std::mem::replace(&mut self.unstable, false))
+    fn enter_fn(&mut self) -> Outer {
+        (std::mem::replace(&mut self.nslots, 0), std::mem::take(&mut self.stack), std::mem::take(&mut self.cache_slots), std::mem::replace(&mut self.unstable, false), std::mem::take(&mut self.substs))
     }
-    fn leave_fn(&mut self, saved: (usize, Vec<usize>, Vec<usize>, bool)) {
-        (self.nslots, self.stack, self.cache_slots, self.unstable) = saved;
+    fn leave_fn(&mut self, saved: Outer) {
+        (self.nslots, self.stack, self.cache_slots, self.unstable, self.substs) = saved;
+    }
+    /// The slots to clear when a run starts: those of `subst_value`.
+    fn subst_slots(&self) -> Vec<PreOp> {
+        self.substs.iter().flatten().flatten().map(|s| PreOp::Clear(s.2)).collect()
+    }
+    /// What `d` is substituted for is evaluated once in a run, as the tree-walker's thunk in the
+    /// environment of an instance is once in a state. None where there is no slot for it (in code with
+    /// a frame of its own), or when its value may change during the run.
+    fn subst_value(&mut self, d: &'static Def, body: N) -> Option<CE> {
+        let id = d as *const Def as usize;
+        let known = self.substs[0].as_ref()?.iter().find(|s| s.0 == id).map(|s| (s.1.clone(), s.2));
+        let (ce, slot) = match known {
+            Some(x) => x,
+            None => {
+                if self.stack.contains(&id) || level_of(body) >= 2 {
+                    return None;
+                }
+                self.stack.push(id);
+                let root = Rc::new(Sc { k: ScK::Root(None), next: None });
+                let was = std::mem::replace(&mut self.unstable, false);
+                let ce = Rc::new(self.expr(body, &root));
+                let stable = !self.unstable;
+                self.unstable |= was;
+                self.stack.pop();
+                if !stable {
+                    return None;
+                }
+                let ce = match self.kept.of(id, body) {
+                    None => ce,
+                    Some(kept) => Rc::new(Box::new(move |cx: &Cx| {
+                        // (an entry of the step cache is to have what was read)
+                        if cx.rec_on.get() {
+                            return ce(cx);
+                        }
+                        if let Some(v) = kept.find(cx.cur) {
+                            debug_assert!(ce(cx).is_ok_and(|x| val_eq(&x, &v).unwrap_or(false)), "a value kept for a state");
+                            return Ok(v);
+                        }
+                        let v = ce(cx)?;
+                        kept.keep(cx.cur, &v);
+                        Ok(v)
+                    }) as CE),
+                };
+                let slot = self.slot();
+                self.cache_slots.push(slot);
+                self.substs[0].as_mut()?.push((id, ce.clone(), slot));
+                (ce, slot)
+            }
+        };
+        let ce = Comp::by_name(ce, Some(slot), false);
+        Some(if tail_fn(body) {
+            Box::new(move |cx: &Cx| match ce(cx)? {
+                Value::LazyFcn(f) => f.named(cx.ev),
+                v => Ok(v),
+            })
+        } else {
+            ce
+        })
+    }
+
+    /// `e'`. A variable is read in the next state, and so is one that a parameter stands for. Any other
+    /// expression is evaluated with the two states changed over, as the tree-walker does it, when it uses
+    /// no name whose value this plan may have kept from the current state.
+    fn prime(&mut self, n: N, e: N, sc: &Rc<Sc>) -> CE {
+        self.unstable = true;
+        let (mut e, mut sc) = (e, sc.clone());
+        let whole = sc.clone();
+        while let E::App { name, args, r, .. } = &e.e {
+            if !args.is_empty() || !matches!(r.get(), Res::Local) {
+                break;
+            }
+            let Found::Arg(a) = lookup(&sc, *name) else { break };
+            let ScK::Arg { node, sc: asc, .. } = &a.k else { break };
+            (e, sc) = (node, asc.clone());
+        }
+        if let Some(idx) = var_of(e) {
+            return Box::new(move |cx| {
+                if cx.rec_on.get() && cx.rec.borrow().delta[idx].is_some() {
+                    // (assigned as a change of the value in the current state, which was not read for it)
+                    cx.rec.borrow_mut().reads.push((Loc::Whole(idx as u32), cx.cur.get(idx)));
+                }
+                match cx.nxt.get(idx) {
+                    Value::Undef => bail(),
+                    v => Ok(v),
+                }
+            });
+        }
+        if level_of(e) >= 2 || keeps(e, &sc) {
+            return self.fallback(n, &whole);
+        }
+        let next = if self.frozen { self.substs[1].take() } else { None };
+        let here = std::mem::replace(&mut self.substs[0], next);
+        let was = std::mem::replace(&mut self.frozen, false);
+        let ce = self.expr(e, &sc);
+        self.frozen = was;
+        let next = std::mem::replace(&mut self.substs[0], here);
+        if self.frozen {
+            self.substs[1] = next;
+        }
+        self.unstable = true;
+        // (left in the shape of what was compiled inside, a value of the next state would be taken for one
+        // of this one)
+        (self.shape, self.dshape) = (None, None);
+        (self.shape_ok, self.dshape_ok) = (false, false);
+        let blank = StateData::blank(0);
+        Box::new(move |cx| {
+            if cx.rec_on.get() {
+                // (what it reads is not of the current state: not something an entry describes)
+                cx.rec.borrow_mut().bad = true;
+            }
+            let _run = cx.ev.plan_scope();
+            let off = Cell::new(false);
+            let inner = Cx { cur: cx.nxt, nxt: &blank, rec_on: &off, cache: None, cur_ids: &[], out: None, vals: None, fpx: None, ..*cx };
+            cx.ev.primed(|| ce(&inner)).unwrap_or_else(bail)
+        })
+    }
+    /// `UNCHANGED e` as a condition on a next state that has its values.
+    fn unchanged(&mut self, n: N, e: N, sc: &Rc<Sc>) -> CE {
+        self.unstable = true;
+        let mut idxs = vec![];
+        if self.unchanged_vars(e, &mut idxs, 0) {
+            return Box::new(move |cx| {
+                for &i in &idxs {
+                    let (x, y) = (cx.cur.get(i as usize), cx.nxt.get(i as usize));
+                    if matches!(x, Value::Undef) || matches!(y, Value::Undef) {
+                        return bail();
+                    }
+                    if !val_eq(&y, &x)? {
+                        return Ok(Value::Bool(false));
+                    }
+                }
+                Ok(Value::Bool(true))
+            });
+        }
+        if level_of(e) >= 2 || keeps(e, sc) {
+            // (`n` is `UNCHANGED e` or `[A]_e`: only of the first can the tree-walker be asked)
+            return if n.is_k(K::Unchanged) { self.fallback(n, sc) } else { Box::new(|_| bail()) };
+        }
+        let x = self.expr(e, sc);
+        let y = self.prime(n, e, sc);
+        Box::new(move |cx| {
+            let x = x(cx)?;
+            Ok(Value::Bool(val_eq(&y(cx)?, &x)?))
+        })
     }
 
     /// The compiled body of a LET definition without parameters (compiled once, on first use).
@@ -2352,12 +2679,13 @@ impl Comp {
                 let was = std::mem::replace(&mut self.unstable, false);
                 let was_rec = std::mem::replace(&mut self.rec_seen, false);
                 let body = self.expr(&d.body, head);
-                let stable = !self.unstable;
+                let same = !self.unstable;
+                let stable = same || self.frozen;
                 self.unstable |= was;
                 let rec = self.rec_seen;
                 self.rec_seen |= was_rec;
                 self.stack.pop();
-                let keys = if stable && !rec && !crate::modules::let_closed(d) { memo_keys(d, head) } else { None };
+                let keys = if same && !rec && !crate::modules::let_closed(d) { memo_keys(d, head) } else { None };
                 let body = match keys {
                     Some(keys) => memo_let(body, keys),
                     None => body,
@@ -2412,6 +2740,65 @@ impl Comp {
         Some((inner, clear))
     }
 
+    /// `f[args]` for a recursive function (`LoopFn`): what evaluates the application, or in an action
+    /// (`ways`) counts the ways of satisfying it. None: `f` is not such a function.
+    fn loop_app(&mut self, f: N, args: &'static [Node], sc: &Rc<Sc>, ways: bool) -> Option<CE> {
+        let E::App { name, args: none, r, .. } = &f.e else { return None };
+        let [arg] = args else { return None };
+        if !none.is_empty() {
+            return None;
+        }
+        let (fd, base): (N, Rc<Sc>) = match r.get() {
+            Res::Local => match lookup(sc, *name) {
+                Found::Fn(f) => {
+                    if ways && !f.counts {
+                        return None;
+                    }
+                    let arg = self.expr(arg, sc);
+                    return Some(Box::new(move |cx| match f.again(cx, arg(cx)?)? {
+                        // (a condition in `e`: it holds when there is a way of satisfying it)
+                        Value::Int(n) if f.counts && !ways => Ok(Value::Bool(n > 0)),
+                        v => Ok(v),
+                    }));
+                }
+                Found::Let(def_sc, head) => match &def_sc.k {
+                    ScK::Let { d, .. } if d.params.is_empty() && !crate::modules::let_closed(d) => (&d.body, head),
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            Res::Def(d) => {
+                let d = d.resolved();
+                if d.builtin.get().is_some() || d.inst.is_some() || d.subst || !d.params.is_empty() || crate::modules::def_level(d) != 1 {
+                    return None;
+                }
+                (d.body.get()?, Rc::new(Sc { k: ScK::Root(None), next: None }))
+            }
+            _ => return None,
+        };
+        let E::FnDef { bounds, body, is_rec, recname: Some(rn) } = &fd.e else { return None };
+        let id = fd as *const Node as usize;
+        let (x, set) = simple_bound(bounds)?;
+        if !(is_rec.get() || ways) || level_of(fd) > 1 || tail_fn(body) || mentions(set, *rn) || self.stack.contains(&id) || self.stack.len() > 40 {
+            return None;
+        }
+        self.stack.push(id);
+        let arg = self.expr(arg, sc);
+        let set = self.expr(set, &base);
+        let (dom, slot) = (self.slot(), self.slot());
+        let f = Rc::new(LoopFn { node: fd, name: *rn, x: slot, dom, end: Cell::new(0), body: OnceCell::new(), counts: ways, known: RefCell::default() });
+        let inner = push(&push(&base, ScK::Fn { f: f.clone() }), ScK::Slot { name: x, slot });
+        let body = if ways { LoopBody::Ways(self.act_inner(body, &inner)) } else { LoopBody::Value(self.expr(body, &inner)) };
+        f.end.set(self.nslots);
+        let _ = f.body.set(body);
+        self.stack.pop();
+        Some(Box::new(move |cx| {
+            // (the domain first: the function is made before the argument is evaluated)
+            let dom = set(cx)?;
+            f.enter(cx, dom, arg(cx)?)
+        }))
+    }
+
     /// Can the function operand of `f[x]` / `DOMAIN f` be evaluated as an ordinary value? (The tree-walker
     /// keeps a function constructor unevaluated there.)
     fn operand_ok(&self, f: N, sc: &Rc<Sc>) -> bool {
@@ -2419,7 +2806,9 @@ impl Comp {
             return false;
         }
         match &f.e {
-            E::App { name, args, r, .. } if args.is_empty() => match r.get() {
+            // (what `Head(s)` gives, say, is a value)
+            E::App { args, r, .. } if !args.is_empty() => matches!(r.get(), Res::Def(d) if d.resolved().builtin.get().is_some_and(|b| b.ops == 0 && !b.lazy)),
+            E::App { name, r, .. } => match r.get() {
                 Res::Local => match lookup(sc, *name) {
                     Found::Slot(_) | Found::Const(_) => true,
                     Found::Arg(a) => match &a.k {
@@ -2431,11 +2820,17 @@ impl Comp {
                     _ => false,
                 },
                 Res::Decl(d) => d.subst.get().is_none(),
-                Res::Def(_) => false,
+                // (not a constructor, `tail_fn`: the value of the definition, as in `eval_fn_operand`)
+                Res::Def(d) => {
+                    let d = d.resolved();
+                    d.builtin.get().is_none() && d.inst.is_none() && d.params.is_empty()
+                }
                 Res::None => false,
             },
             E::Dot { .. } | E::FnApp { .. } | E::Except { .. } | E::Rec(..) => true,
             E::Op(K::Tuple, _) => true,
+            // (the next value of a variable is one that it has been given)
+            E::Op(K::Prime, a) => var_of(&a[0]).is_some(),
             _ => false,
         }
     }
@@ -2941,6 +3336,9 @@ impl Comp {
                 })
             }
             E::FnApp { f, args } => {
+                if let Some(ce) = self.loop_app(f, args, sc, false) {
+                    return ce;
+                }
                 if let Some(fce) = self.lazy_operand(f, sc) {
                     let args: Vec<CE> = args.iter().map(|a| self.expr(a, sc)).collect();
                     let pts = self.fnpts.clone();
@@ -3226,6 +3624,11 @@ impl Comp {
                 }
                 Ok(v)
             });
+        }
+        if (d.subst || self.frozen_plan) && d.params.is_empty() && args.is_empty() {
+            if let Some(ce) = self.subst_value(d, body) {
+                return ce;
+            }
         }
         let root = Rc::new(Sc { k: ScK::Root(None), next: None });
         match self.bind_args(&d.params, args, root, sc) {
@@ -3885,6 +4288,17 @@ impl Comp {
                 let s = self.expr(&a[0], sc);
                 Box::new(move |cx| Ok(Value::Set(Rc::new(SetV::new(SetK::Subset(as_set(s(cx)?)?))))))
             }
+            K::Subseteq => {
+                let (x, y) = (self.expr(&a[0], sc), self.expr(&a[1], sc));
+                Box::new(move |cx| {
+                    let x = as_set(x(cx)?)?;
+                    cx.ev.subseteq(n, x, as_set(y(cx)?)?)
+                })
+            }
+            K::BigUnion => {
+                let s = self.expr(&a[0], sc);
+                Box::new(move |cx| cx.ev.big_union(n, &a[0], as_set(s(cx)?)?))
+            }
             K::Domain => {
                 if !self.operand_ok(&a[0], sc) {
                     return self.fallback(n, sc);
@@ -3900,6 +4314,13 @@ impl Comp {
                         None => bail(),
                     }
                 })
+            }
+            K::Prime => self.prime(n, &a[0], sc),
+            K::Unchanged => self.unchanged(n, &a[0], sc),
+            K::BoxAct => {
+                let act = self.expr(&a[0], sc);
+                let same = self.unchanged(n, &a[1], sc);
+                Box::new(move |cx| if truth(act(cx)?)? { Ok(Value::Bool(true)) } else { same(cx) })
             }
             _ => self.fallback(n, sc),
         }
@@ -3931,7 +4352,55 @@ impl Comp {
         }
     }
 
+    /// The variables, as bits, that every way of taking the action `n` has given a value when it is
+    /// through: a guess, for what is compiled (`Comp::act`). A variable behind a parameter is not found.
+    fn assigns(&mut self, n: N) -> u128 {
+        let id = n as *const Node as usize;
+        if let Some(&x) = self.assigned.get(&id) {
+            return x;
+        }
+        // (a recursive definition is met again)
+        self.assigned.insert(id, 0);
+        let mut vars = vec![];
+        let x = match &n.e {
+            E::Op(K::And, a) => a.iter().fold(0, |x, c| x | self.assigns(c)),
+            E::Op(K::Or, a) => a.iter().map(|c| self.assigns(c)).reduce(|x, y| x & y).unwrap_or(0),
+            E::Op(K::If, a) => self.assigns(&a[1]) & self.assigns(&a[2]),
+            E::Op(K::Eq | K::In, a) => match &a[0].e {
+                E::Op(K::Prime, v) => var_of(&v[0]).filter(|&i| i < 128).map_or(0, |i| 1 << i),
+                _ => 0,
+            },
+            E::Op(K::Unchanged, a) if self.unchanged_vars(&a[0], &mut vars, 0) => vars.iter().filter(|&&i| i < 128).fold(0, |x, &i| x | 1 << i),
+            E::Quant { forall: false, body, .. } => self.assigns(body),
+            E::Let { body, .. } => self.assigns(body),
+            E::App { r, .. } => match r.get() {
+                Res::Def(d) => d.over.get().unwrap_or(d).body.get().map_or(0, |b| self.assigns(b)),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        self.assigned.insert(id, x);
+        x
+    }
+
     fn act(&mut self, n: N, sc: &Rc<Sc>) -> AE {
+        if self.done != 0 && self.done == u128::MAX >> (128 - self.kept.nvars.clamp(1, 128)) && self.kept.nvars <= 128 && !n.is_k(K::Cdot) {
+            // every variable has its value: what follows is a predicate on the two states
+            (self.top, self.descend, self.skel, self.quick_open) = (false, false, None, false);
+            let other = fb_act(n, sc);
+            self.primes.parts = Some(primes::Assigns::Nothing);
+            let ce = self.expr(n, sc);
+            return Box::new(move |cx, k| {
+                if cx.ev.n_assigned.get() != cx.nv {
+                    return other(cx, k);
+                }
+                if truth(ce(cx)?)? {
+                    k()
+                } else {
+                    Ok(())
+                }
+            });
+        }
         let inner = self.act_inner(n, sc);
         // once every variable is assigned the tree-walker treats what follows as a plain predicate
         let sc = sc.clone();
@@ -4022,7 +4491,13 @@ impl Comp {
                 K::And => {
                     self.quick_open = quick;
                     // (the first conjunct starts with the same assignments as the conjunction itself)
-                    let items: Vec<AE> = a.iter().enumerate().map(|(i, x)| if i == 0 { self.act_inner(x, sc) } else { self.act(x, sc) }).collect();
+                    let done = self.done;
+                    let mut items: Vec<AE> = Vec::with_capacity(a.len());
+                    for (i, x) in a.iter().enumerate() {
+                        items.push(if i == 0 { self.act_inner(x, sc) } else { self.act(x, sc) });
+                        self.done |= self.assigns(x);
+                    }
+                    self.done = done;
                     if items.is_empty() {
                         return Box::new(|_, k| k());
                     }
@@ -4061,13 +4536,16 @@ impl Comp {
                     let (t, e) = (self.act_inner(&a[1], sc), self.act_inner(&a[2], sc));
                     Box::new(move |cx, k| if truth(c(cx)?)? { t(cx, k) } else { e(cx, k) })
                 }
-                K::Eq | K::In => {
-                    // x' = e / x' \in S with x' a variable named directly
-                    let tgt = match &a[0].e {
-                        E::Op(K::Prime, p) => var_of(&p[0]),
-                        _ => None,
-                    };
+                K::Imp => {
+                    let c = self.expr(&a[0], sc);
+                    let t = self.act_inner(&a[1], sc);
+                    Box::new(move |cx, k| if truth(c(cx)?)? { t(cx, k) } else { k() })
+                }
+                K::Eq | K::In | K::Subseteq => {
+                    // x' = e / x' \in S with x' a variable named directly or by a parameter
+                    let tgt = target(&a[0], sc);
                     match tgt {
+                        Some(_) if *k == K::Subseteq => fb_act(n, sc),
                         Some(idx) => {
                             let rhs = self.expr(&a[1], sc);
                             let dprog = self.dshape.take().filter(|d| d.var == idx && self.cache && *k == K::Eq).map(|d| d.prog);
@@ -4139,6 +4617,7 @@ impl Comp {
                             E::App { name, args, r, .. } if args.is_empty() => match r.get() {
                                 Res::Local if matches!(lookup(sc, *name), Found::Slot(_) | Found::Const(_)) => self.guard(n, sc),
                                 Res::Decl(d) if d.subst.get().is_none() => self.guard(n, sc),
+                                _ if !primes::assignable((&a[0], sc)) => self.guard(n, sc),
                                 _ => fb_act(n, sc),
                             },
                             _ => self.guard(n, sc),
@@ -4227,7 +4706,7 @@ impl Comp {
                     })
                 }
                 // the enumerator has its own rules for these
-                K::Imp | K::Subseteq | K::BoxAct | K::AngleAct | K::Cdot => fb_act(n, sc),
+                K::BoxAct | K::AngleAct | K::Cdot => fb_act(n, sc),
                 _ => self.guard(n, sc),
             },
             E::Quant { forall: false, bounds, body } => {
@@ -4448,7 +4927,19 @@ impl Comp {
             }
             // the enumerator enters the body of a lazily evaluated function; a state variable is not one
             E::FnApp { f, .. } if var_of(f).is_some() => self.guard(n, sc),
-            E::FnApp { .. } => fb_act(n, sc),
+            E::FnApp { f, args } => match self.loop_app(f, args, sc, true) {
+                Some(ways) => {
+                    self.primes.parts = Some(primes::Assigns::Nothing);
+                    Box::new(move |cx, k| {
+                        let Value::Int(n) = ways(cx)? else { return bail() };
+                        for _ in 0..n {
+                            k()?;
+                        }
+                        Ok(())
+                    })
+                }
+                None => fb_act(n, sc),
+            },
             _ => self.guard(n, sc),
         }
     }
@@ -5273,6 +5764,8 @@ pub struct Plans {
     pub invariants: Vec<Option<PredPlan>>,
     /// the state constraints (CONSTRAINT), compiled as the invariants are
     pub constraints: Vec<Option<PredPlan>>,
+    /// the action properties, `[A]_v`: `A`, and whether the step leaves `v` alone
+    pub steps: Vec<Option<(PredPlan, PredPlan)>>,
     /// some function of the state keeps its values for a run of a plan (`FnMemo`): only then does a run
     /// take a number of its own (`Evaluator::plan_scope`), which costs a search of many short runs 1%
     fn_memo: bool,
@@ -5355,6 +5848,17 @@ pub fn enabled() -> bool {
     !matches!(std::env::var("EVERYSTATE_EVAL").as_deref(), Ok("tree")) || cache_enabled()
 }
 
+/// What of a predicate a plan is for: all of it, or a part of an action property `[A]_v`, which is on a
+/// step whose states are both complete.
+#[derive(Clone, Copy)]
+enum Part {
+    Whole,
+    /// `A`
+    Act(N),
+    /// `UNCHANGED v`
+    Same(N),
+}
+
 /// `cache`: with the step cache, unless the environment turns it off (`cache_enabled`).
 pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     let cache_on = cache && cache_enabled();
@@ -5363,13 +5867,19 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     let mut units = vec![];
     let mut actions = vec![];
     let reaches: Rc<RefCell<std::collections::HashMap<usize, bool>>> = Default::default();
+    // (what reaches an instance is compiled from a copy without it)
+    let special = RefCell::new(crate::special::Special::new(crate::eval::ev()));
+    let written_in = |e: N, ctx: &C| special.borrow_mut().of(e, ctx).unwrap_or_else(|| (e, ctx.clone()));
+    let kept = Rc::new(KeptAll { nvars: model.vars.len(), ..Default::default() });
     for a in &model.actions {
         let mut seen = HashSet::new();
+        let (ae, actx) = written_in(a.e, &a.ctx);
         let mut c = Comp::new(cache_on, plan_id);
         c.reaches = reaches.clone();
+        c.kept = kept.clone();
         plan_id += 1;
-        let root = if impure(a.e, &mut seen) { None } else { root_scope(&a.ctx, &mut c, &mut seen) };
-        let (root, clear) = match root {
+        let root = if impure(ae, &mut seen) { None } else { root_scope(&actx, &mut c, &mut seen) };
+        let (root, mut clear) = match root {
             Some(x) => x,
             None => {
                 if eval_debug() {
@@ -5382,7 +5892,8 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         c.top = true;
         // (with no variable the tree-walker takes the whole action as a predicate: `Comp::act`)
         c.quick_open = !model.vars.is_empty();
-        let body = c.act(a.e, &root);
+        let body = c.act(ae, &root);
+        clear.extend(c.subst_slots());
         if c.primes.hazard() {
             if eval_debug() {
                 eprintln!("action {}{} is not compiled (a name with a prime behind it)", a.name, a.params);
@@ -5409,15 +5920,27 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     }
     let with_cache = cache_on;
     // (invariants and constraints are not cached)
-    let mut pred = |p: &crate::model::Pred, held: &[usize]| {
+    let mut pred = |p: &crate::model::Pred, held: &[usize], part: Part| {
+        let next = !matches!(part, Part::Whole);
         let mut seen = HashSet::new();
         let mut c = Comp::new(false, plan_id);
+        if next {
+            (c.frozen, c.frozen_plan) = (true, true);
+            c.substs[1] = Some(vec![]);
+        }
         c.held = held.to_vec();
         c.reaches = reaches.clone();
+        c.kept = kept.clone();
         plan_id += 1;
-        let root = if impure(p.e, &mut seen) || level_of(p.e) > 1 { None } else { root_scope(&p.ctx, &mut c, &mut seen) };
-        let (root, clear) = root?;
-        let run = with_clear(clear, c.expr(p.e, &root));
+        let root = if impure(p.e, &mut seen) || level_of(p.e) > 1 + next as i8 { None } else { root_scope(&p.ctx, &mut c, &mut seen) };
+        let (root, mut clear) = root?;
+        let body = match part {
+            Part::Whole => c.expr(p.e, &root),
+            Part::Act(a) => c.expr(a, &root),
+            Part::Same(v) => c.unchanged(p.e, v, &root),
+        };
+        clear.extend(c.subst_slots());
+        let run = with_clear(clear, body);
         if c.primes.hazard() {
             if eval_debug() {
                 eprintln!("the predicate at line {} is not compiled (a name with a prime behind it)", p.e.loc[0]);
@@ -5432,12 +5955,28 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     // it again. (A plan has no operator with an effect, and the tree-walker evaluates everything.)
     let mut held = vec![];
     let mut invariants = vec![];
+    let plain_pred = |p: &crate::model::Pred| {
+        let (e, ctx) = written_in(p.e, &p.ctx);
+        crate::model::Pred { name: String::new(), e, ctx }
+    };
     for p in &model.invariants {
-        invariants.push(pred(p, &held));
-        held.extend(named_def(p));
+        let p = plain_pred(p);
+        invariants.push(pred(&p, &held, Part::Whole));
+        held.extend(named_def(&p));
     }
     // (a constraint is evaluated in every generated state: no invariant is known to hold there)
-    let constraints = model.constraints.iter().map(|p| pred(p, &[])).collect();
+    let constraints = model.constraints.iter().map(|p| pred(&plain_pred(p), &[], Part::Whole)).collect();
+    // An action property `[A]_v`, in its two parts: a step that satisfies it is noted with what `A` gave
+    // (`Checker::step_holds_ids`).
+    let mut steps = vec![];
+    for p in &model.implied_actions {
+        let p = plain_pred(p);
+        let E::Op(K::BoxAct, a) = &p.e.e else {
+            steps.push(None);
+            continue;
+        };
+        steps.push(pred(&p, &[], Part::Act(&a[0])).and_then(|act| Some((act, pred(&p, &[], Part::Same(&a[1]))?))));
+    }
     // The parts of the initial predicate that the enumeration may meet once every variable has a value
     // and evaluates then as a predicate (`Checker::each_init`): the predicates, the conjuncts of a
     // conjunction and the bodies of definitions without parameters, in no context.
@@ -5462,7 +6001,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         parts(p.e, &mut nodes);
     }
     for e in nodes {
-        if let Some(plan) = pred(&crate::model::Pred { name: String::new(), e, ctx: None }, &[]) {
+        if let Some(plan) = pred(&crate::model::Pred { name: String::new(), e, ctx: None }, &[], Part::Whole) {
             inits.push((e as *const Node as usize, plan));
         }
     }
@@ -5472,6 +6011,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         actions,
         invariants,
         constraints,
+        steps,
         fn_memo,
         inits: Rc::new(InitPlans { fn_memo, list: inits, n: Counters::default(), blank: StateData::blank(model.vars.len()), rec_on: Cell::new(false), rec: RefCell::new(Rec::default()), meas: Meas::new() }),
         n: Counters::default(),
@@ -5616,6 +6156,23 @@ impl Plans {
     /// The same for constraint `i`.
     pub fn run_constraint(&self, ev: &Evaluator, i: usize, s: &StateData, nv: usize) -> Option<bool> {
         self.run_pred(&self.constraints[i], ev, s, nv)
+    }
+    /// Action property `i`, `[A]_v`, on the step from `s` to `t` (the evaluator's states): whether `A` is
+    /// true, and whether the step satisfies the property. None for the tree-walker to decide.
+    pub fn run_step(&self, ev: &Evaluator, i: usize, s: &StateData, t: &StateData, nv: usize) -> Option<(bool, bool)> {
+        let Some((act, same)) = self.steps.get(i)?.as_ref().filter(|(a, v)| !a.use_.off.get() && !v.use_.off.get()) else {
+            self.n.uncompiled.set(self.n.uncompiled.get() + 1);
+            return None;
+        };
+        let _run = self.fn_memo.then(|| ev.plan_scope());
+        let run = |p: &PredPlan| {
+            let cx = Cx { ev, f: &p.frame, cur: s, nxt: t, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: self.cache_always, meas: &self.meas, cur_ids: &[], out: None, vals: None, fpx: None, call: None };
+            pred_value(p, &cx, &self.n)
+        };
+        if run(act)? {
+            return Some((true, true));
+        }
+        Some((false, run(same)?))
     }
     fn run_pred(&self, p: &Option<PredPlan>, ev: &Evaluator, s: &StateData, nv: usize) -> Option<bool> {
         let p = match p {

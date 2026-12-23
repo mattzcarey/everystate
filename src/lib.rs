@@ -29,6 +29,7 @@ mod pcal;
 mod pprint;
 mod scopes;
 mod simulate;
+mod special;
 mod states;
 mod stdlib;
 mod stepcache;

@@ -324,6 +324,10 @@ impl StepMemo {
     fn still(&self, cur: &[Id], row: &[Id]) -> bool {
         self.sub.iter().all(|&k| cur[k as usize] == row[k as usize] && cur[k as usize] < NOT_INTERNED)
     }
+    /// Whether `known` would look the next step up.
+    pub(crate) fn asking(&self) -> bool {
+        self.pause == 0
+    }
     /// Whether the step from the state with ids `cur` to the one with ids `row` is known to satisfy the
     /// property.
     pub(crate) fn known(&mut self, cur: &[Id], row: &[Id]) -> bool {
@@ -452,6 +456,14 @@ pub(crate) fn conjuncts(ev: &Evaluator, e: N, ctx: &C, depth: u32, out: &mut Vec
         },
         _ => out.push((e, ctx.clone())),
     }
+}
+
+/// The variables that evaluating `e`, which has no context, may read in the current state. None: it may
+/// read the next one, or it cannot be told, or it might not give the same every time.
+pub(crate) fn state_reads(ev: &Evaluator, e: N, nvars: usize) -> Option<Vec<u32>> {
+    let mut r = Reads { ev, seen: HashSet::new(), under: HashMap::new(), keep: vec![], bound: vec![], entry: false, params: (&[], vec![]), out: [vec![false; nvars], vec![false; nvars]], left: 100_000 };
+    let ok = r.expr(e, false, &None) && !r.out[1].contains(&true);
+    ok.then(|| (0..nvars as u32).filter(|&i| r.out[0][i as usize]).collect())
 }
 
 /// Which variables evaluating an expression on a step may read: `out[0]` in the first state, `out[1]`

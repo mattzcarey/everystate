@@ -63,6 +63,9 @@ pub struct Def {
     pub over: Cell<Option<&'static Def>>, // config replacement (Op <- Other)
     refs: RefCell<Option<(Refs, usize)>>, // cache of def_refs
     pub enabled_only: RefCell<Vec<Option<bool>>>,
+    /// It is no definition of the text but what is substituted for a declared name of an instance
+    /// (`special.rs`): a plan evaluates it once in a state.
+    pub subst: bool,
 }
 impl Def {
     pub fn new(name: Name, params: Vec<Param>, body: Option<N>, module: Name, loc: Loc) -> Def {
@@ -81,6 +84,7 @@ impl Def {
             over: Cell::new(None),
             refs: RefCell::new(None),
             enabled_only: RefCell::new(Vec::new()),
+            subst: false,
         }
     }
     #[inline]
@@ -1717,7 +1721,8 @@ pub fn tail_fn(n: N) -> bool {
                     d = inst.orig.resolved();
                 }
                 match d.body.get() {
-                    Some(b) if d.builtin.get().is_none() => tail_fn(b),
+                    // (what is substituted for a declared name is built, as the name does it)
+                    Some(b) if d.builtin.get().is_none() && !d.subst => tail_fn(b),
                     _ => false,
                 }
             }

@@ -1053,7 +1053,10 @@ impl Rows {
     /// which a memo can only be asked by ids (`stepmemo`). False, and `out` is not the row, when the
     /// successor has no such value.
     pub fn interned(&self, i: usize, nv: usize, out: &mut Vec<Id>) -> bool {
-        let Some(row) = self.row(i, nv) else { return false };
+        self.row(i, nv).is_some_and(|row| self.interned_row(row, out))
+    }
+    /// `interned` for the row `row`.
+    pub fn interned_row(&self, row: &[Id], out: &mut Vec<Id>) -> bool {
         if row.iter().all(|&x| x < NOT_INTERNED) {
             return false;
         }
