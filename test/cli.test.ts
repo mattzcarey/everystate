@@ -771,7 +771,7 @@ test('an invariant that names an earlier one is reported as when both are evalua
   const fs = await import('node:fs'), os = await import('node:os');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-inv-'));
   fs.writeFileSync(path.join(dir, 'Shared.tla'), [
-    '---- MODULE Shared ----', 'EXTENDS Naturals', 'VARIABLE f', 'TypeOK == f \\in [0..1 -> 0..2] /\\ DOMAIN f \\subseteq 0..1', 'Inv == TypeOK /\\ f[0] + f[1] < 4', 'Wide == TypeOK /\\ f[0] + f[1] < 5',
+    '---- MODULE Shared ----', 'EXTENDS Naturals, Sequences', 'VARIABLE f', 'TypeOK == f \\in [0..1 -> 0..2] /\\ SelectSeq(<<f[0]>>, LAMBDA x : x = 3) = <<>>', 'Inv == TypeOK /\\ f[0] + f[1] < 4', 'Wide == TypeOK /\\ f[0] + f[1] < 5',
     'Loose == f[0] + f[1] < 5', 'Bad == TypeOK /\\ f[f[0] + f[1]] >= 0', 'Init == f = [i \\in 0..1 |-> 0]', "Next == \\E i \\in 0..1 : f[i] < 2 /\\ f' = [f EXCEPT ![i] = @ + 1]",
     'Every == f \\in [0..1 -> 0..2]', 'Stay == UNCHANGED f', '====', ''].join('\n'));
   const run = (model: string, invs: string, env: Record<string, string> = {}, args: string[] = []) => {
@@ -796,7 +796,7 @@ test('an invariant that names an earlier one is reported as when both are evalua
       assert.equal(report(r.stdout), report(tree.stdout), `${invs} ${args.join(' ')} ${JSON.stringify(env)}`);
     }
   }
-  // (TypeOK was not evaluated again: its `\subseteq` is handed to the tree-walker each time, and that
+  // (TypeOK was not evaluated again: its `SelectSeq` is handed to the tree-walker each time, and that
   // happens as often with Wide after it as with Loose, which is Wide without TypeOK; twice as often
   // with Wide before it. Else this test compares the old path with itself.)
   const handed = (model: string, invs: string) => Number(/(\d+) fallback expressions/.exec(run(model, invs, { EVERYSTATE_EVAL_STATS: '1' }).stderr)![1]);

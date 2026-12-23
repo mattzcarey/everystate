@@ -5868,12 +5868,12 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     let mut actions = vec![];
     let reaches: Rc<RefCell<std::collections::HashMap<usize, bool>>> = Default::default();
     // (what reaches an instance is compiled from a copy without it)
-    let special = RefCell::new(crate::special::Special::new(crate::eval::ev()));
-    let written_in = |e: N, ctx: &C| special.borrow_mut().of(e, ctx).unwrap_or_else(|| (e, ctx.clone()));
+    let special = [true, false].map(|actions| RefCell::new(crate::special::Special::new(crate::eval::ev(), actions)));
+    let written_in = |e: N, ctx: &C, action: bool| special[!action as usize].borrow_mut().of(e, ctx).unwrap_or_else(|| (e, ctx.clone()));
     let kept = Rc::new(KeptAll { nvars: model.vars.len(), ..Default::default() });
     for a in &model.actions {
         let mut seen = HashSet::new();
-        let (ae, actx) = written_in(a.e, &a.ctx);
+        let (ae, actx) = written_in(a.e, &a.ctx, true);
         let mut c = Comp::new(cache_on, plan_id);
         c.reaches = reaches.clone();
         c.kept = kept.clone();
@@ -5956,7 +5956,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     let mut held = vec![];
     let mut invariants = vec![];
     let plain_pred = |p: &crate::model::Pred| {
-        let (e, ctx) = written_in(p.e, &p.ctx);
+        let (e, ctx) = written_in(p.e, &p.ctx, false);
         crate::model::Pred { name: String::new(), e, ctx }
     };
     for p in &model.invariants {

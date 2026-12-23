@@ -33,6 +33,8 @@ type Env0 = Option<Rc<Env>>;
 
 pub struct Special<'a> {
     ev: &'a Evaluator,
+    /// the copies are entered as actions, where `UNCHANGED e` assigns by what `e` is written as
+    actions: bool,
     envs: HashMap<usize, Option<Rc<Env>>>,
     /// the environments of instances inside instances, by the substitutions and the outer one
     inner: HashMap<(usize, usize), C>,
@@ -43,8 +45,8 @@ pub struct Special<'a> {
 }
 
 impl<'a> Special<'a> {
-    pub fn new(ev: &'a Evaluator) -> Special<'a> {
-        Special { ev, envs: HashMap::new(), inner: HashMap::new(), defs: HashMap::new(), needs: Default::default() }
+    pub fn new(ev: &'a Evaluator, actions: bool) -> Special<'a> {
+        Special { ev, actions, envs: HashMap::new(), inner: HashMap::new(), defs: HashMap::new(), needs: Default::default() }
     }
 
     /// `e` in `ctx` as an expression without instances, with its context. None: it reaches none, or
@@ -305,6 +307,36 @@ impl<'a> Special<'a> {
     fn fields(&mut self, fs: &'static [(StrId, Node)], env: &Env0) -> Option<Vec<(StrId, Node)>> {
         fs.iter().map(|(f, e)| Some((*f, self.node(e, env)?))).collect()
     }
+    /// Is there a name in `UNCHANGED e` that TLC does not look behind, so that it compares the value instead
+    /// of assigning the variables in it (`Evaluator::enum_unchanged`): an operator of an instance, or a
+    /// declared name with an expression substituted for it? One that is a variable is assigned.
+    fn hides(&mut self, e: N, env: &Env0) -> bool {
+        match &e.e {
+            E::Op(K::Tuple, a) => a.iter().any(|x| self.hides(x, env)),
+            E::App { args, r, .. } if args.is_empty() => match r.get() {
+                Res::Def(d) if d.resolved().inst.is_none() => d.resolved().body.get().is_some_and(|b| matches!(b.e, E::Op(K::Tuple, _) | E::App { .. }) && self.hides(b, env)),
+                Res::Def(_) | Res::Decl(_) => {
+                    let mut n = match self.node(e, env) {
+                        Some(n) => leak(n) as N,
+                        None => return true,
+                    };
+                    while let E::App { args, r, .. } = &n.e {
+                        match r.get() {
+                            Res::Decl(d) => return !d.is_var,
+                            Res::Def(d) if args.is_empty() => match d.resolved().body.get() {
+                                Some(b) => n = b,
+                                None => return true,
+                            },
+                            _ => return true,
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
     fn node(&mut self, n: N, env: &Env0) -> Option<Node> {
         check_stack().ok()?;
         let e = match &n.e {
@@ -341,6 +373,7 @@ impl<'a> Special<'a> {
                 match k {
                     K::Always | K::Eventually | K::LeadsTo | K::Guarantee | K::Wf | K::Sf | K::Cdot => return None,
                     K::Enabled if env.is_some() => return None,
+                    K::Unchanged if self.actions && self.hides(&a[0], env) => return None,
                     _ => {}
                 }
                 E::Op(*k, self.nodes(a, env)?)
