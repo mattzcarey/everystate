@@ -198,6 +198,8 @@ pub struct Closure {
     pub body: N,
     pub ctx: C,
     pub name: Name,
+    /// compiled code to apply it by, in place of the rest
+    pub native: Option<Rc<crate::compile::NativeOp>>,
 }
 pub struct DefRef {
     pub def: &'static Def,
@@ -1157,7 +1159,9 @@ impl Evaluator {
     /// not be taken for a constant (or for a value of this state alone, when `n` has primes) and reused in
     /// another state.
     fn count_delayed(&self, n: N, ctx: &C) -> i8 {
-        let lvl = self.delayed_level_of(n, ctx);
+        self.count_delayed_level(self.delayed_level_of(n, ctx))
+    }
+    fn count_delayed_level(&self, lvl: i8) -> i8 {
         if self.prime_depth.get() > 0 {
             if lvl > 0 {
                 self.pr_touch.set(self.pr_touch.get() + 1);
@@ -1437,7 +1441,7 @@ impl Evaluator {
                     _ => unreachable!(),
                 },
             },
-            Looked::LetOp(d, head) => Value::Closure(Rc::new(Closure { params: &d.params, body: &d.body, ctx: Some(head), name: d.name })),
+            Looked::LetOp(d, head) => Value::Closure(Rc::new(Closure { params: &d.params, body: &d.body, ctx: Some(head), name: d.name, native: None })),
             Looked::LetInst(d, head) => Value::DefRef(Rc::new(DefRef { def: d, base: Some(head) })),
         })
     }
@@ -1615,7 +1619,7 @@ impl Evaluator {
             E::Num(v) => return Ok(Value::Int(*v)),
             E::Str(..) => return self.eval(n, ctx),
             E::Bool(b) => return Ok(Value::Bool(*b)),
-            E::Lambda { params, body } => return Ok(Value::Closure(Rc::new(Closure { params, body, ctx: ctx.clone(), name: self.lambda }))),
+            E::Lambda { params, body } => return Ok(Value::Closure(Rc::new(Closure { params, body, ctx: ctx.clone(), name: self.lambda, native: None }))),
             E::Dot { e, field } => {
                 // m.f where m is a local name bound to a record that has the field: the value is at hand,
                 // no thunk is needed (anything else, including a missing field, stays delayed)
@@ -1761,7 +1765,7 @@ impl Evaluator {
                     }
                 }
                 Looked::LetOp(d, head) => {
-                    let b = Value::Closure(Rc::new(Closure { params: &d.params, body: &d.body, ctx: Some(head), name: d.name }));
+                    let b = Value::Closure(Rc::new(Closure { params: &d.params, body: &d.body, ctx: Some(head), name: d.name, native: None }));
                     res = self.expand_op(&b, &self.mk_args(args, ctx)?)?;
                 }
                 Looked::LetInst(d, head) => {
@@ -1811,6 +1815,9 @@ impl Evaluator {
         match op {
             Value::DefRef(d) => self.expand_def(d.def, thunks, &d.base),
             Value::Closure(c) => {
+                if c.native.is_some() {
+                    return crate::compile::bail();
+                }
                 if c.params.len() != thunks.len() {
                     return eval_err(format!("The operator {} expects {} arguments but was given {}.", c.name, c.params.len(), thunks.len()));
                 }
@@ -1866,7 +1873,11 @@ impl Evaluator {
                     return self.call_builtin(bi, &a);
                 }
             }
-            Value::Closure(_) => {}
+            Value::Closure(c) => {
+                if let Some(op) = &c.native {
+                    return op.apply(args);
+                }
+            }
             _ => return eval_err(format!("Attempted to apply a non-operator value {} as an operator.", fmt(op))),
         }
         match self.expand_op(op, args)? {
@@ -2049,7 +2060,7 @@ impl Evaluator {
                     Looked::LetLazy(node, head) => return self.force_let(&node, head, false),
                     Looked::LetOp(d, head) => {
                         if args.is_empty() && !d.params.is_empty() {
-                            return Ok(Value::Closure(Rc::new(Closure { params: &d.params, body: &d.body, ctx: Some(head), name: d.name })));
+                            return Ok(Value::Closure(Rc::new(Closure { params: &d.params, body: &d.body, ctx: Some(head), name: d.name, native: None })));
                         }
                         if d.params.len() != args.len() {
                             return eval_err(format!("The operator {} expects {} arguments but was given {}.", d.name, d.params.len(), args.len()));
@@ -2618,20 +2629,7 @@ impl Evaluator {
             E::SetFilter { bound, pred } => {
                 let s = self.eval_set(bound.set.as_ref().unwrap(), ctx)?;
                 if !s.reducible() {
-                    // The predicate is not evaluated now, so the reads it will make are not counted yet. Count
-                    // them here: a cell or definition holding this set must not be taken for a constant (or for
-                    // a value of this state alone, when the predicate has primes) and reused in another state.
-                    if self.count_delayed(pred, ctx) > 0 {
-                        self.lazy_made.set(self.lazy_made.get() + 1);
-                    }
-                    // the predicate may depend on the state: capture it for later (lazy) evaluation
-                    return Ok(Value::Set(Rc::new(SetV::new(SetK::Filter(Box::new(FilterSet {
-                        s,
-                        node: n,
-                        ctx: ctx.clone(),
-                        cur: self.cur.borrow().clone(),
-                        nxt: self.nxt.borrow().clone(),
-                    }))))));
+                    return Ok(self.lazy_filter(n, s, ctx.clone(), None));
                 }
                 let es = s.elems()?;
                 let mut out = Vec::new();
@@ -2737,7 +2735,7 @@ impl Evaluator {
                 }
                 self.fail(format!("Attempted to select field '{}' from the non-record value {}", str_of(*field), fmt(&r)), n)
             }
-            E::Lambda { params, body } => Ok(Value::Closure(Rc::new(Closure { params, body, ctx: ctx.clone(), name: self.lambda }))),
+            E::Lambda { params, body } => Ok(Value::Closure(Rc::new(Closure { params, body, ctx: ctx.clone(), name: self.lambda, native: None }))),
             E::At => match self.lookup(ctx, self.at)? {
                 Looked::Val(v) => Ok(v),
                 _ => unreachable!(),
@@ -3531,6 +3529,30 @@ impl Evaluator {
     }
 
     // ---------- lazy filtered sets ----------
+    /// The set that `n`, a filter, makes of `s`, which is not one to be gone through now. `native`: its
+    /// predicate as compiled code, and the level of that.
+    pub(crate) fn lazy_filter(&self, n: N, s: Rc<SetV>, ctx: C, native: Option<(crate::compile::FilterFrame, i8)>) -> Value {
+        // The predicate is not evaluated now, so the reads it will make are not counted yet. Count
+        // them here: a cell or definition holding this set must not be taken for a constant (or for
+        // a value of this state alone, when the predicate has primes) and reused in another state.
+        let lvl = match (&native, &n.e) {
+            (Some((_, lvl)), _) => self.count_delayed_level(*lvl),
+            (None, E::SetFilter { pred, .. }) => self.count_delayed(pred, &ctx),
+            _ => unreachable!(),
+        };
+        if lvl > 0 {
+            self.lazy_made.set(self.lazy_made.get() + 1);
+        }
+        // the predicate may depend on the state: capture it for later (lazy) evaluation
+        Value::Set(Rc::new(SetV::new(SetK::Filter(Box::new(FilterSet {
+            s,
+            node: n,
+            ctx,
+            cur: self.cur.borrow().clone(),
+            nxt: self.nxt.borrow().clone(),
+            native: native.map(|x| x.0),
+        })))))
+    }
     fn in_state<T>(&self, f: &FilterSet, g: impl FnOnce() -> R<T>) -> R<T> {
         let c0 = self.cur.replace(f.cur.clone());
         let n0 = self.nxt.replace(f.nxt.clone());
@@ -3540,6 +3562,9 @@ impl Evaluator {
         r
     }
     fn filter_pred(&self, f: &FilterSet, v: &Value) -> R<bool> {
+        if let Some(b) = f.native.as_ref().and_then(|p| p.test(self, f, v)) {
+            return Ok(b);
+        }
         let (bound, pred) = match &f.node.e {
             E::SetFilter { bound, pred } => (bound, &**pred),
             _ => unreachable!(),
@@ -3603,8 +3628,13 @@ impl Evaluator {
     pub fn eval_angle(&self, a: N, v: N, ctx: &C) -> R<bool> {
         Ok(!self.unchanged_val(v, ctx)? && self.eval_bool(a, ctx)?)
     }
+    /// The next state being assigned.
+    pub(crate) fn next_state(&self) -> StateRef {
+        self.nxt.borrow().clone().expect("a next state")
+    }
+    /// Is there a way through the action that `run` takes?
     #[allow(clippy::type_complexity)]
-    fn enabled_by(&self, ctx: &C, run: &mut dyn FnMut(&C, &mut dyn FnMut() -> R<()>) -> R<()>) -> R<bool> {
+    pub(crate) fn enabled_by(&self, ctx: &C, run: &mut dyn FnMut(&C, &mut dyn FnMut() -> R<()>) -> R<()>) -> R<bool> {
         let marked: C;
         let mut ctx = ctx;
         let base = base_of(ctx);

@@ -7,6 +7,7 @@ use crate::eval::*;
 use crate::intern::*;
 use crate::model::*;
 use crate::value::{make_record, TupleV, Value};
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -125,9 +126,45 @@ enum AtomKind {
 struct Atom {
     kind: AtomKind,
     ctx: C,
+    plan: Rc<AtomPlan>,
+}
+/// The compiled form of an atom. It is made at the `COMPILE_AT`th evaluation (None: it has none), so that
+/// a formula with many atoms on a small graph does not cost more to compile than to evaluate.
+#[derive(Default)]
+struct AtomPlan {
+    runs: Cell<u32>,
+    plan: OnceCell<Option<crate::compile::CondPlan>>,
+}
+const COMPILE_AT: u32 = 16;
+impl Atom {
+    fn new(kind: AtomKind, ctx: &C) -> Atom {
+        Atom { kind, ctx: ctx.clone(), plan: Default::default() }
+    }
+    /// Its value by compiled code. None for the evaluator to decide.
+    fn compiled(&self, c: &Checker, s: &StateRef, t: Option<&StateRef>) -> Option<bool> {
+        let p = &*self.plan;
+        if p.runs.get() < COMPILE_AT {
+            p.runs.set(p.runs.get() + 1);
+            return None;
+        }
+        use crate::compile::Cond;
+        let plan = p.plan.get_or_init(|| {
+            let cond = match self.kind {
+                AtomKind::Expr(e) if t.is_some() => Cond::Step(e),
+                AtomKind::Expr(e) => Cond::State(e),
+                AtomKind::Angle(a, v) => Cond::Angle(a, v),
+                AtomKind::EnabledAngle(a, v) => Cond::Enabled(a, v),
+            };
+            c.cond_plan(&cond, &self.ctx)
+        });
+        c.eval_cond(plan.as_ref()?, s, t)
+    }
 }
 
 fn eval_atom(c: &Checker, a: &Atom, s: &StateRef, t: Option<&StateRef>) -> R<bool> {
+    if let Some(b) = a.compiled(c, s, t) {
+        return Ok(b);
+    }
     // (for <<A>>_v and its ENABLED the evaluator is prepared exactly as for a predicate)
     let prime = || {
         let ev = c.ev;
@@ -445,7 +482,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             None => {
                 let id = self.atoms.len();
                 self.atom_ids.insert(key, id);
-                self.atoms.push(Atom { kind: AtomKind::Expr(e), ctx: ctx.clone() });
+                self.atoms.push(Atom::new(AtomKind::Expr(e), ctx));
                 id
             }
         };
@@ -458,7 +495,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
             None => {
                 let id = self.atoms.len();
                 self.atom_ids.insert(key, id);
-                self.atoms.push(Atom { kind: AtomKind::Angle(act, v), ctx: ctx.clone() });
+                self.atoms.push(Atom::new(AtomKind::Angle(act, v), ctx));
                 id
             }
         };
@@ -466,7 +503,7 @@ impl<'a, 'b> Liveness<'a, 'b> {
     }
     fn fresh_atom(&mut self, kind: AtomKind, ctx: &C, l: u8) -> L {
         let id = self.atoms.len();
-        self.atoms.push(Atom { kind, ctx: ctx.clone() });
+        self.atoms.push(Atom::new(kind, ctx));
         Rc::new(LE::Atom { id, lvl: l })
     }
 

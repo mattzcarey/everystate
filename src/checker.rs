@@ -990,6 +990,8 @@ pub struct Checker<'a> {
     nxt_spare: Cell<Option<StateRef>>,
     /// the compiled actions and invariants (see compile.rs); None with EVERYSTATE_EVAL=tree
     plans: Option<crate::compile::Plans>,
+    /// the same for the predicates of the temporal properties, compiled as they are met (`eval_cond`)
+    conds: RefCell<Option<crate::compile::CondPlans>>,
     /// Flat and one worker: states are kept as rows of value ids (`IdStore`), successors are found as
     /// rows of ids, and a state is rebuilt as values only to be expanded or checked. `states` then holds
     /// the placeholder `empty` for every state.
@@ -1119,6 +1121,7 @@ impl<'a> Checker<'a> {
             cur_level: 0,
             empty,
             plans: if crate::compile::enabled() { Some(crate::compile::compile(model, ext.is_none())) } else { None },
+            conds: RefCell::new(None),
             act_now: Cell::new(0),
             vals_needed: Cell::new(false),
             nxt_spare: Cell::new(None),
@@ -2058,6 +2061,21 @@ impl<'a> Checker<'a> {
         let mut tr = self.trace_to(sid);
         tr.push(TraceStep { state: t.clone(), action: Some(a), id });
         tr
+    }
+
+    /// The plan of a predicate of a temporal property, if it can have one.
+    pub(crate) fn cond_plan(&self, c: &crate::compile::Cond, ctx: &C) -> Option<crate::compile::CondPlan> {
+        self.plans.as_ref()?;
+        self.conds.borrow_mut().get_or_insert_with(|| crate::compile::CondPlans::new(self.ev, self.nvars)).compile(c, ctx)
+    }
+    /// Runs it on the state `s`, or the step from it to `t`. None for the tree-walker to decide.
+    pub(crate) fn eval_cond(&self, p: &crate::compile::CondPlan, s: &StateRef, t: Option<&StateRef>) -> Option<bool> {
+        let ev = self.ev;
+        ev.set_state(s, t);
+        ev.reset_top();
+        let conds = self.conds.borrow();
+        let run = || conds.as_ref()?.run(ev, p, s, t.map(|t| &**t), self.nvars);
+        if t.is_some() { ev.with_pair(run) } else { run() }
     }
 
     pub fn eval_pred(&self, p: &Pred, s: &StateRef, t: Option<&StateRef>) -> R<bool> {

@@ -121,6 +121,8 @@ pub struct FilterSet {
     pub ctx: Option<Rc<Ctx>>,
     pub cur: StateRef,
     pub nxt: Option<StateRef>,
+    /// the predicate as compiled code, with the values of the names it uses
+    pub native: Option<crate::compile::FilterFrame>,
 }
 
 pub enum SetK {
