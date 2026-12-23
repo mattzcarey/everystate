@@ -119,8 +119,9 @@ and giving each check a fresh instance in a worker thread.
 | `src/hashcons.rs` | Hash-consing: one node per distinct value in a per-thread table, and a dense id for it (Booleans and small integers are immediate ids); the word and shape of a value by id; letting go of a node whose id stays (`release`, `sweep`). See "Value ids". |
 | `src/intern.rs` | Interned names and strings (see "String order"), the error types (`Fail`, `R<T>`), the worker-thread "impure" flag. |
 | `src/eval.rs` | The tree-walking evaluator and enumerator: `eval`, `enumerate`, ENABLED, lazy values. The reference semantics. |
-| `src/compile.rs` | Actions, invariants and state constraints compiled to closures; the step cache's recording and its on/off policy. |
+| `src/compile.rs` | Actions, action properties, invariants and state constraints compiled to closures; the step cache's recording and its on/off policy. |
 | `src/compile/primes.rs` | Which plans are dropped because of a prime behind a parameter or a LET name. |
+| `src/special.rs` | Copies of expressions with the substitutions of an INSTANCE and the constants that the configuration replaces written in, for the compiler only. |
 | `src/stepcache.rs` | The step cache: its set-associative table of templates and leaves keyed on value ids, the entry format (successors as ids, or as changes with their words), and the memos of changes applied (`Applied`, `Words`, `Located`). |
 | `src/stepmemo.rs` | Action properties, invariants and state constraints in a search on ids: which variables a predicate reads (`Reads`), the conjuncts of an invariant, and the memo of the value combinations a predicate was found to hold for (`StepMemo`). See "The flat path". |
 | `src/stdlib.rs` | The standard modules (Naturals, Sequences, FiniteSets, Bags, TLC, TLCExt, ...) and the hot community operators, in Rust. |
@@ -456,7 +457,7 @@ at every evaluation, as before): a chain of 2001 states whose invariant is `x \i
 \cup {2 * i + 1 : i \in 0..1000}`, 1.75 G instructions before and 22 M after.
 
 **2. Compiled plans (`compile.rs`, the default).** Before the search `compile` turns each action, each
-invariant and each state constraint (CONSTRAINT; the search and its workers evaluate one through
+action property `[A]_v`, each invariant and each state constraint (CONSTRAINT; the search and its workers evaluate one through
 `Checker::eval_constraint`) into a tree of closures over a frame of slots: names are resolved to a
 variable index, a slot or a constant; definitions with value parameters are inlined; which conjunct
 assigns which variable is decided once. Three rules keep it equal to the tree-walker:
@@ -468,7 +469,33 @@ assigns which variable is decided once. Three rules keep it equal to the tree-wa
   their wording are the tree-walker's.
 - For that to be sound, an action that may reach an operator with an effect (printing, `TLCSet`, random
   choice, I/O, a new string) is not compiled at all (`impure`). Only the modules listed in `pure_module`
-  are taken as free of effects.
+  and the operators and modules in `pure_builtin` are taken as free of effects. An error is not an effect,
+  so `Assert` is.
+
+The compiler knows no context in which a declared name stands for something else, which is what an INSTANCE
+and `C <- Def` in the configuration make for the tree-walker. So an expression that reaches one is first
+copied with what is substituted written in (`special.rs`), and the copy is compiled. The model keeps the
+original, which is what the tree-walker evaluates when the plan fails. Three things the copy must not lose:
+
+- A declared name with a function constructor substituted for it builds the whole function where it is
+  applied, and so finds an error at another point; a definition that is one does not (`Def::subst`).
+- `UNCHANGED I!T`, `T` a tuple, does not assign the variables in it, while `UNCHANGED T` does. In an action
+  such an expression gives no copy (`Special::hides`).
+- What `special.rs` does not understand gives no copy: an instance with parameters or in a LET, a LAMBDA
+  substituted for an operator, ENABLED inside an instance.
+
+`e'` for an `e` other than a variable is compiled as `e` and run with the two states changed over
+(`Comp::prime`), as the tree-walker does it. Where every variable has a value (`Comp::assigns`) the rest of a
+conjunction is a condition on the two states, and is compiled as an expression instead of as an action.
+Code that reads the next state while the step cache records has to note what that value came from: a variable
+assigned as a change of the parent's value, or left `UNCHANGED`, was not read for it
+(`written-in-unchanged-read-by-the-step-cache` in `test/regress/cases.mjs`).
+
+The plan of an action property has two parts, `A` and `UNCHANGED v`, and evaluates each definition without
+parameters once per run. For the values that a refinement gives the variables of the other specification
+it also keeps the last two results by the values of the variables read (`Kept`): the steps from one state
+all ask for the same one, and most lead to a state in which it is the same again. Two values count as the
+same only by identity, and only a value with nothing left to evaluate is kept.
 
 The compiler goes by the text of an expression, where a parameter or a LET name counts as a constant, also
 `a` in `LET a == x'`. So a finished plan is checked (`compile/primes.rs`) and dropped, which leaves the
@@ -537,6 +564,11 @@ body is a function constructor, is not built: it stays a `LazyFcn`, as in the tr
 point by point by a compiled copy of the constructor's body where it has no context (`FnPt`, `apply_lazy`).
 Such a function is the value of `f` in `f[x]` only: any other use of the parameter evaluates the argument
 in full (`by_name` with `whole`), and a definition that reads the next state is left to the tree-walker.
+A recursive function, `SA[b \in S] == ... SA[c] ...`, is compiled in the frame of the code around it (`LoopFn`,
+`loop_app`): an application inside its body saves the slots of the body and puts them back. In an action
+the enumerator enters the body of a function that is applied as a condition and goes on once for every way
+of satisfying it, so there the compiled body counts the ways (`LoopBody::Ways`; also for a function that is
+not recursive).
 A recursive definition that takes the elements of a set one at a time,
 `Op(.., S, ..) == IF S = {} THEN base ELSE LET x == CHOOSE x \in S : TRUE IN item + Op(.., S \ {x}, ..)`
 with the call on either side and for `+` any operator of two values that a standard module implements
@@ -635,7 +667,7 @@ context, because under the substitution of an instance the same definition means
 tree-walker evaluates everything, so an invariant without a plan, or whose plan failed or is switched
 off, is not affected, nor are simulation and conformance, which evaluate invariants with the tree-walker.
 `[S -> T]` and `SUBSET S` are compiled as the symbolic sets the tree-walker makes, so that
-`x \in [S -> T]` in a plan asks membership without a fallback. `x \in {e1, ..., en}` with only
+`x \in [S -> T]` in a plan asks membership without a fallback, and so does `x \subseteq S`. `x \in {e1, ..., en}` with only
 literals for elements keeps their values from its first evaluation.
 
 The enumeration of the initial states (`Checker::each_init`, `InitEnum`) takes the steps
@@ -749,7 +781,7 @@ the property's context stand for; it gives up on ENABLED, on the parameter of a 
 operator under a prime, and on an operator that does not give the same every time), and `StepMemo`
 keeps, by the ids of those values, the combinations for which `A` was found true, and those for
 which it was found false while `v` had a value. A step with a known combination is not evaluated (`Checker::step_holds_ids`);
-any other is, in the two parts of `[A]_v` and in TLC's order (`A` first, so an error in `A` is
+any other is, by its plan (`Plans::run_step`) in the two parts of `[A]_v` and in TLC's order (`A` first, so an error in `A` is
 reported also on a step that leaves `v` alone). A step that does not satisfy the property is
 evaluated once more by the code that reports it. A memo that knows fewer than one step in eight is
 dropped and tried again later, at doubling intervals. The combinations of a memo all have the same
@@ -757,7 +789,7 @@ number of ids, so they are kept side by side in arrays with a table of their num
 (`Keys`: four bytes per id and eight to sixteen for the table; at most 2^18 per set for the properties
 together, taken by need, and at least 2^10 for each: `stepmemo::Room`). Every worker has its own
 memos. A property without a memo is evaluated on every step, as on rows of values (`step_holds`). With debug assertions every known step is evaluated
-too, and must hold.
+too, and must hold, and the tree-walker must agree with every plan of an action property.
 
 What that costs in memory: such a model is searched on ids like one without the property, where
 before #83 it was searched on values and kept its states as encodings. So it takes what the search on

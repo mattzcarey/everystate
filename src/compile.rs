@@ -2644,6 +2644,9 @@ impl Comp {
                     if matches!(x, Value::Undef) || matches!(y, Value::Undef) {
                         return bail();
                     }
+                    if cx.rec_on.get() {
+                        cx.rec.borrow_mut().reads.push((Loc::Whole(i), x.clone()));
+                    }
                     if !val_eq(&y, &x)? {
                         return Ok(Value::Bool(false));
                     }

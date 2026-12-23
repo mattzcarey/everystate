@@ -249,27 +249,27 @@
   "generated": 2,
   "distinct": 2
  },
-"issue228-init-argument-chain": {
+ "issue228-init-argument-chain": {
   "exit": 0,
   "generated": 8,
   "distinct": 4
  },
-"issue228-init-let-chain": {
+ "issue228-init-let-chain": {
   "exit": 0,
   "generated": 6,
   "distinct": 3
  },
-"issue228-init-argument-after-assignment": {
+ "issue228-init-argument-after-assignment": {
   "exit": 0,
   "generated": 6,
   "distinct": 3
  },
-"issue228-init-let-after-assignment": {
+ "issue228-init-let-after-assignment": {
   "exit": 0,
   "generated": 10,
   "distinct": 5
  },
-"issue228-init-let-register": {
+ "issue228-init-let-register": {
   "exit": 0,
   "generated": 6,
   "distinct": 3
@@ -6358,5 +6358,100 @@
   "exit": 0,
   "generated": 3,
   "distinct": 3
+ },
+ "written-in-step-of-instance": {
+  "exit": 0,
+  "generated": 26,
+  "distinct": 20
+ },
+ "written-in-step-of-instance-and-own": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 5
+ },
+ "written-in-refines": {
+  "exit": 0,
+  "generated": 26,
+  "distinct": 20
+ },
+ "written-in-refines-by-expression": {
+  "exit": 0,
+  "generated": 8,
+  "distinct": 8
+ },
+ "written-in-refines-not": {
+  "exit": 13,
+  "generated": 8,
+  "distinct": 8
+ },
+ "written-in-refines-not-by-expression": {
+  "exit": 13,
+  "generated": 8,
+  "distinct": 8
+ },
+ "written-in-invariant-of-instance": {
+  "exit": 0,
+  "generated": 8,
+  "distinct": 8
+ },
+ "written-in-invariant-of-instance-fails": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "written-in-condition-after-steps": {
+  "exit": 0,
+  "generated": 403,
+  "distinct": 58
+ },
+ "written-in-unchanged-after-steps": {
+  "exit": 0,
+  "generated": 19,
+  "distinct": 5
+ },
+ "written-in-unchanged-read-by-the-step-cache": {
+  "exit": 0,
+  "generated": 17,
+  "distinct": 15
+ },
+ "written-in-next-value-of-unchanged": {
+  "exit": 0,
+  "generated": 16,
+  "distinct": 8
+ },
+ "written-in-implication-in-step": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 7
+ },
+ "written-in-function-applied-to-next-value": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 6
+ },
+ "written-in-subset-and-union": {
+  "exit": 0,
+  "generated": 36,
+  "distinct": 10
+ },
+ "written-in-fold-in-step": {
+  "exit": 0,
+  "generated": 50,
+  "distinct": 16
+ },
+ "written-in-union-of-non-set": {
+  "exit": 75,
+  "generated": 5,
+  "distinct": 4
+ },
+ "written-in-subset-of-non-set": {
+  "exit": 75,
+  "generated": 4,
+  "distinct": 4
+ },
+ "written-in-assert-in-step": {
+  "exit": 14,
+  "generated": 6,
+  "distinct": 6
  }
 }

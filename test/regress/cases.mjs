@@ -1589,4 +1589,42 @@ Inv == x = 2 * y`) },
     'step-domain-of-element': "x' = x + 1 /\\ DOMAIN <<1, [i \\in {1} |-> E]>>[2] = {1}",
   }).map(([n, next]) => ({ name: 'unbuilt-' + n, cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n',
     tla: m('Unbuilt', 'Integers, Sequences, FiniteSets', `VARIABLE x\nInit == x = 0\nE == <<1>>[x + 2]\nNext == x \\in 0..1 /\\ ${next}`) })),
+  // what the compiler takes over from the tree-walker with instances, replaced constants and what is
+  // substituted written in (src/special.rs), as the next-state relation, an invariant or a property
+  ...Object.entries({
+    'step-of-instance': ['I!Next /\\ UNCHANGED b'],
+    'step-of-instance-and-own': ["I!Up /\\ b' = Cardinality(s')"],
+    'refines': ["I!Next /\\ UNCHANGED b", 'PROPERTY Refines'],
+    'refines-by-expression': ["Own", 'PROPERTY RefinesE'],
+    'refines-not': ["Own \\/ (a = 2 /\\ a' = 0 /\\ UNCHANGED <<b, s>>)", 'PROPERTY Refines'],
+    'refines-not-by-expression': ["Own \\/ (a = 2 /\\ a' = 0 /\\ s' = {1} /\\ UNCHANGED b)", 'PROPERTY RefinesE'],
+    'invariant-of-instance': ['Own', 'INVARIANT InvI'],
+    'invariant-of-instance-fails': ["Own \\/ (s' = {} /\\ a' = 3 /\\ b' = 2)", 'INVARIANT InvI'],
+    // (once every variable has a value, what follows is a condition on the two states)
+    'condition-after-steps': ["\\E x \\in 0..3, y \\in 0..1 : a' = x /\\ b' = y /\\ s' = s \\cup {x} /\\ (a' > b' \\/ a' = 0) /\\ s' # {b} /\\ \\E z \\in s' : z >= a"],
+    'unchanged-after-steps': ["\\E x \\in 0..3 : a' = x /\\ UNCHANGED <<b, s>> /\\ (a = x \\/ b = 0) /\\ UNCHANGED b", 'INVARIANT InvI'],
+    // (`UNCHANGED a` reads a, which nothing else here does)
+    'unchanged-read-by-the-step-cache': ["(s' = s \\cup {0} /\\ b' = b /\\ a' = b /\\ UNCHANGED a) \\/ (a < 3 /\\ a' = a + 1 /\\ UNCHANGED <<b, s>>)"],
+    'next-value-of-unchanged': ["(UNCHANGED a /\\ s' = s /\\ b' = a' % 2) \\/ (a < 3 /\\ a' = a + 1 /\\ UNCHANGED <<b, s>>)"],
+    'implication-in-step': ["\\E x \\in 0..3 : (x > a => x = a + 1) /\\ a' = x /\\ (b = 1 => s = {}) /\\ (a = 0 => s' = {x}) /\\ (a # 0 => s' = s) /\\ b' = 0"],
+    'function-applied-to-next-value': ["\\E x \\in 0..3 : a' = x /\\ s' = {x} /\\ b' = <<1, 0, 1, 0>>[a' + 1] /\\ Head(<<s', s>>) # s"],
+    'subset-and-union': ["\\E x \\in SUBSET (0..2) : s \\subseteq x /\\ s' = UNION {x, s, {b}} /\\ a' = Cardinality(s') /\\ UNCHANGED b", 'INVARIANT InvS'],
+    'fold-in-step': ["\\E x \\in 0..2 : s' = s \\cup {x} /\\ a' = FoldSet(LAMBDA p, q : p + q, 0, s') /\\ UNCHANGED b"],
+    'union-of-non-set': ["a < 2 /\\ a' = a + 1 /\\ s' = UNION {s, IF a = 1 THEN 7 ELSE {}} /\\ UNCHANGED b"],
+    'subset-of-non-set': ["a < 2 /\\ a' = a + 1 /\\ UNCHANGED b /\\ s' = {a} /\\ s' \\subseteq (IF a = 1 THEN 7 ELSE 0..2)"],
+    'assert-in-step': ["a < 3 /\\ Assert(a < 2, \"a\") /\\ a' = a + 1 /\\ UNCHANGED <<b, s>>"],
+  }).map(([n, [next, check = '']]) => ({ name: 'written-in-' + n, also: ['WrittenInner.tla'],
+    cfg: `INIT Init\nNEXT Next\nCONSTANT N <- Three\nCHECK_DEADLOCK FALSE\n${check}\n`,
+    tla: m('W', 'Naturals, FiniteSets, Sequences, TLC, FiniteSetsExt', `CONSTANT N
+VARIABLES a, b, s
+Three == 1 + 2
+I == INSTANCE WrittenInner WITH K <- N, v <- a, w <- s
+E == INSTANCE WrittenInner WITH K <- N, v <- Cardinality(s), w <- {x \\in 0..N : x \\in s}
+Init == a = 0 /\\ b \\in 0..1 /\\ s = {}
+Own == a < N /\\ a' = a + 1 /\\ s' = s \\cup {a} /\\ b' = b
+Refines == [][I!Next]_(I!T)
+RefinesE == [][E!Up]_(E!T)
+InvI == I!Small /\\ b < 2
+InvS == s \\subseteq 0..N /\\ a <= Cardinality(UNION {s, {b}})
+Next == ${next}`) })),
 ];
