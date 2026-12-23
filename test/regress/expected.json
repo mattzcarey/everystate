@@ -6774,6 +6774,56 @@
   "generated": 21,
   "distinct": 4
  },
+ "generated-function-or": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-late": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-exists": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-recursive": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-literal": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-operator": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-assigns": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
+ },
+ "generated-function-assigns-recursive": {
+  "exit": 0,
+  "generated": 7,
+  "distinct": 3
+ },
+ "generated-function-primed": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
+ },
  "generated-function-except": {
   "exit": 0,
   "generated": 1,

@@ -362,16 +362,8 @@ struct LoopFn {
     dom: usize,
     /// the slots of `e`: from `x` up to this one
     end: Cell<usize>,
-    body: OnceCell<LoopBody>,
-    counts: bool,
+    body: OnceCell<CE>,
     known: RefCell<Vec<(Value, Value)>>,
-}
-enum LoopBody {
-    Value(CE),
-    /// `e` in an action (`counts`), where the enumerator enters it (`Evaluator::enumerate`): it goes on once for
-    /// every way of satisfying it. It assigns nothing, so the ways are counted (as for `\A`), and the
-    /// number is what is found for an argument.
-    Ways(AE),
 }
 impl LoopFn {
     /// (a function over more arguments than these keeps the values of the first)
@@ -409,15 +401,7 @@ impl LoopFn {
         }
         cx.f.set(self.x, arg.clone());
         let v = match self.body.get() {
-            Some(LoopBody::Value(e)) => e(cx)?,
-            Some(LoopBody::Ways(e)) => {
-                let mut n: i64 = 0;
-                e(cx, &mut || {
-                    n += 1;
-                    Ok(())
-                })?;
-                Value::Int(n)
-            }
+            Some(e) => e(cx)?,
             None => return bail(),
         };
         if matches!(v, Value::LazyFcn(_)) {
@@ -2743,9 +2727,9 @@ impl Comp {
         Some((inner, clear))
     }
 
-    /// `f[args]` for a recursive function (`LoopFn`): what evaluates the application, or in an action
-    /// (`ways`) counts the ways of satisfying it. None: `f` is not such a function.
-    fn loop_app(&mut self, f: N, args: &'static [Node], sc: &Rc<Sc>, ways: bool) -> Option<CE> {
+    /// `f[args]` for a recursive function (`LoopFn`): what evaluates the application. None: `f` is not
+    /// such a function.
+    fn loop_app(&mut self, f: N, args: &'static [Node], sc: &Rc<Sc>) -> Option<CE> {
         let E::App { name, args: none, r, .. } = &f.e else { return None };
         let [arg] = args else { return None };
         if !none.is_empty() {
@@ -2754,15 +2738,8 @@ impl Comp {
         let (fd, base): (N, Rc<Sc>) = match r.get() {
             Res::Local => match lookup(sc, *name) {
                 Found::Fn(f) => {
-                    if ways && !f.counts {
-                        return None;
-                    }
                     let arg = self.expr(arg, sc);
-                    return Some(Box::new(move |cx| match f.again(cx, arg(cx)?)? {
-                        // (a condition in `e`: it holds when there is a way of satisfying it)
-                        Value::Int(n) if f.counts && !ways => Ok(Value::Bool(n > 0)),
-                        v => Ok(v),
-                    }));
+                    return Some(Box::new(move |cx| f.again(cx, arg(cx)?)));
                 }
                 Found::Let(def_sc, head) => match &def_sc.k {
                     ScK::Let { d, .. } if d.params.is_empty() && !crate::modules::let_closed(d) => (&d.body, head),
@@ -2782,16 +2759,16 @@ impl Comp {
         let E::FnDef { bounds, body, is_rec, recname: Some(rn) } = &fd.e else { return None };
         let id = fd as *const Node as usize;
         let (x, set) = simple_bound(bounds)?;
-        if !(is_rec.get() || ways) || level_of(fd) > 1 || tail_fn(body) || mentions(set, *rn) || self.stack.contains(&id) || self.stack.len() > 40 {
+        if !is_rec.get() || level_of(fd) > 1 || tail_fn(body) || mentions(set, *rn) || self.stack.contains(&id) || self.stack.len() > 40 {
             return None;
         }
         self.stack.push(id);
         let arg = self.expr(arg, sc);
         let set = self.expr(set, &base);
         let (dom, slot) = (self.slot(), self.slot());
-        let f = Rc::new(LoopFn { node: fd, name: *rn, x: slot, dom, end: Cell::new(0), body: OnceCell::new(), counts: ways, known: RefCell::default() });
+        let f = Rc::new(LoopFn { node: fd, name: *rn, x: slot, dom, end: Cell::new(0), body: OnceCell::new(), known: RefCell::default() });
         let inner = push(&push(&base, ScK::Fn { f: f.clone() }), ScK::Slot { name: x, slot });
-        let body = if ways { LoopBody::Ways(self.act_inner(body, &inner)) } else { LoopBody::Value(self.expr(body, &inner)) };
+        let body = self.expr(body, &inner);
         f.end.set(self.nslots);
         let _ = f.body.set(body);
         self.stack.pop();
@@ -3339,7 +3316,7 @@ impl Comp {
                 })
             }
             E::FnApp { f, args } => {
-                if let Some(ce) = self.loop_app(f, args, sc, false) {
+                if let Some(ce) = self.loop_app(f, args, sc) {
                     return ce;
                 }
                 if let Some(fce) = self.lazy_operand(f, sc) {
@@ -4928,21 +4905,9 @@ impl Comp {
                     Res::None => fb_act(n, sc),
                 }
             }
-            // the enumerator enters the body of a lazily evaluated function; a state variable is not one
-            E::FnApp { f, .. } if var_of(f).is_some() => self.guard(n, sc),
-            E::FnApp { f, args } => match self.loop_app(f, args, sc, true) {
-                Some(ways) => {
-                    self.primes.parts = Some(primes::Assigns::Nothing);
-                    Box::new(move |cx, k| {
-                        let Value::Int(n) = ways(cx)? else { return bail() };
-                        for _ in 0..n {
-                            k()?;
-                        }
-                        Ok(())
-                    })
-                }
-                None => fb_act(n, sc),
-            },
+            // the enumerator enters the body of a function only where that reads the next state
+            E::FnApp { f, .. } if primes::level([(&**f, sc)]) < 2 => self.guard(n, sc),
+            E::FnApp { .. } => fb_act(n, sc),
             _ => self.guard(n, sc),
         }
     }

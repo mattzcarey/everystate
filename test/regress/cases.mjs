@@ -970,7 +970,8 @@ Inv == TRUE`) },
 ASSUME \\A i \\in 1..${k} : AssertError("The first argument of Assert evaluated to FALSE; the second argument was:\\n\\"boom\\"", ${e})`) })),
   // How often an action goes on, which is what "states generated" counts. `x' \in S` takes the elements of S
   // as TLC enumerates it: a UNION, a \cup and what is made from them piece by piece, an element that is in two
-  // pieces twice, unless something made S an enumeration before.
+  // pieces twice, unless something made S an enumeration before. A function applied as a condition goes on
+  // once, in however many ways it is TRUE (TLC since 2026-12-14), unless its body reads the next state.
   ...Object.entries({
     'union-initial': "a' = b /\\ b' = 0",
     'union-overlap': "a' \\in UNION {0..1, 0..2} /\\ b' = 0",
@@ -990,10 +991,27 @@ ASSUME \\A i \\in 1..${k} : AssertError("The first argument of Assert evaluated 
     'union-functions': "a' \\in [0..1 -> UNION {0..1, 0..2}] /\\ b' = 0",
     'union-records': "a' \\in [q : UNION {0..1, 0..2}, r : {1}] /\\ b' = 0",
     'union-product': "a' \\in (UNION {0..1, 0..2}) \\X {1} /\\ b' = 0",
+    'function-or': "F[0] /\\ a' = 1 /\\ b' = 0",
+    'function-late': "a' = 1 /\\ F[b] /\\ b' = 0",
+    'function-exists': "X[0] /\\ a' = 1 /\\ b' = 0",
+    'function-recursive': "R[2] /\\ a' = 1 /\\ b' = 0",
+    'function-let': "(LET G[n \\in 0..2] == a = n \\/ b = n IN G[0]) /\\ a' = 1 /\\ b' = 0",
+    'function-literal': "[n \\in 0..2 |-> a = n \\/ b = n][0] /\\ a' = 1 /\\ b' = 0",
+    'function-operator': "O(0) /\\ a' = 1 /\\ b' = 0",
+    'function-assigns': "A[0] /\\ b' = 0",
+    'function-assigns-recursive': "Q[1] /\\ b' = 0",
+    'function-primed': "b' = 0 /\\ P[0] /\\ a' = 1",
     'function-except': "[W EXCEPT ![0] = FALSE][0] /\\ a' = 1 /\\ b' = 0",
   }).map(([n, next]) => ({ name: 'generated-' + n, cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('Generated', 'Naturals, FiniteSets, TLC', `VARIABLES a, b
 U == UNION {0..1, 0..2}
+F[n \\in 0..2] == a = n \\/ b = n
+X[n \\in 0..2] == \\E z \\in b..2 : z >= n
+R[n \\in 0..2] == IF n = 0 THEN a = 0 \\/ b = 0 ELSE R[n - 1] \\/ R[n - 1]
+A[n \\in 0..2] == a' = n \\/ a' = 1
+Q[n \\in 0..2] == IF n = 0 THEN a' = 1 \\/ a' = 2 ELSE Q[n - 1]
+P[n \\in 0..2] == b' = n \\/ b' = 0
 W[n \\in Nat] == a = n \\/ b = n
+O(n) == F[n]
 Init == ${n === 'union-initial' ? 'a \\in UNION {0..1, {0}}' : 'a = 0'} /\\ b = 0
 Next == ${next}`) })),
   // [f EXCEPT ![k] = v] on a recursive function that is not enumerated: inside the body the name is still f,

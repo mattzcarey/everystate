@@ -126,7 +126,7 @@ fn used_by<'a>(exprs: impl IntoIterator<Item = Expr<'a>>, enabled: bool) -> Vec<
     used
 }
 /// The highest level of the expressions and of what their local names stand for.
-fn level<'a>(exprs: impl IntoIterator<Item = Expr<'a>>) -> i8 {
+pub(super) fn level<'a>(exprs: impl IntoIterator<Item = Expr<'a>>) -> i8 {
     let mut own = 0;
     let used = used_by(exprs.into_iter().inspect(|e| own = own.max(level_of(e.0))), false);
     used.iter().map(|l| level_of(l.expr.0)).fold(own, i8::max)

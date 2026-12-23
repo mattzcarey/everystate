@@ -4035,8 +4035,10 @@ impl Evaluator {
                 }
             }
             E::FnApp { f, args } => {
-                // TLC enters the body of a function that is not built, except at an argument EXCEPT gave
-                // a value for
+                // TLC enters the body of a function that is not built. In an action it does so only where
+                // the body reads the next state, and else goes on once if the value is TRUE, in however many
+                // ways it is (since its build of 2026-12-14; tlaplus issue 1532). A value that EXCEPT
+                // gave is taken as it is.
                 let fv = if self.kl.get() != 0 { self.fn_operand_kl(f, ctx)? } else { self.eval_fn_operand(f, ctx)? };
                 if let Value::LazyFcn(lf) = &fv {
                     let arg = if args.len() == 1 {
@@ -4048,7 +4050,7 @@ impl Evaluator {
                         }
                         Value::Tuple(TupleV::rc(t))
                     };
-                    if lf.overrides(&arg)? {
+                    if lf.overrides(&arg)? || !self.init_mode.get() && self.delayed_level_of(lf.body(), &lf.ctx) < 2 {
                         return match lf.apply(self, &arg, false)? {
                             Value::Bool(true) => k(),
                             Value::Bool(false) => Ok(()),

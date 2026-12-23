@@ -565,10 +565,12 @@ point by point by a compiled copy of the constructor's body where it has no cont
 Such a function is the value of `f` in `f[x]` only: any other use of the parameter evaluates the argument
 in full (`by_name` with `whole`), and a definition that reads the next state is left to the tree-walker.
 A recursive function, `SA[b \in S] == ... SA[c] ...`, is compiled in the frame of the code around it (`LoopFn`,
-`loop_app`): an application inside its body saves the slots of the body and puts them back. In an action
-the enumerator enters the body of a function that is applied as a condition and goes on once for every way
-of satisfying it, so there the compiled body counts the ways (`LoopBody::Ways`; also for a function that is
-not recursive).
+`loop_app`): an application inside its body saves the slots of the body and puts them back.
+
+A function applied as a condition in an action, `F[x]`, is a value there and the action goes on once, in
+however many ways its body is TRUE. Only where the body reads the next state (it may assign) does the
+enumerator enter it, as for an operator. That is TLC since its build of 2026-12-14 (commit 350f5ea, issue
+1532); before, and still for initial states, it enters the body of every function that is not built.
 
 `x' \in S` goes on once for every element that TLC's enumeration of `S` gives, and that is not the number
 of elements where `S` is a `UNION`, a `\cup` or a `\cap`, `\`, filter, product, set of records or of functions
