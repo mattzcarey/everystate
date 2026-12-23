@@ -4989,7 +4989,7 @@ fn counted(body: CE) -> CE {
     })
 }
 /// Can evaluating the body of `d` apply `d` again?
-fn recursive(d: &'static Def) -> bool {
+pub fn recursive(d: &'static Def) -> bool {
     fn reach(n: N, target: usize, seen: &mut HashSet<usize>) -> bool {
         if let E::App { r, .. } = &n.e {
             let x = match r.get() {

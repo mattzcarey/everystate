@@ -224,6 +224,8 @@ pub struct LazyFcn {
     /// It has been applied. TLC keeps what a name stands for as it was first asked for: a function that was
     /// applied first is not built for its DOMAIN.
     used: Cell<bool>,
+    /// It could not be built: some value of it is an error.
+    broken: Cell<bool>,
     /// The states a function that is a value without being built was made in (`Evaluator::tie`). None: the
     /// states the evaluator is in, for one applied where it is made and for one that reads no state.
     tie: Option<Tie>,
@@ -325,7 +327,7 @@ impl LazyFcn {
         Ok(c)
     }
     pub fn new(node: N, ctx: C) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false, used: Cell::new(false), tie: None })
+        Rc::new(LazyFcn { node, ctx, memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(None), kl: false, used: Cell::new(false), broken: Cell::new(false), tie: None })
     }
     /// `eval` with the evaluator in the states the function is tied to (`Evaluator::tie`).
     #[inline]
@@ -374,7 +376,7 @@ impl LazyFcn {
         self.with(over, self.tie.clone())
     }
     fn with(self: &Rc<Self>, over: Vec<(Value, Value)>, tie: Option<Tie>) -> Rc<LazyFcn> {
-        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl, used: Cell::new(true), tie })
+        Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl, used: Cell::new(true), broken: Cell::new(false), tie })
     }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
@@ -485,6 +487,7 @@ impl LazyFcn {
         let dom = d.elems()?;
         let mut vals = Vec::with_capacity(dom.len());
         let mark = !self.is_rec() && (sourced || !self.kl);
+        let used = self.used.get();
         // (TLC builds a function in the mode it was made in: keep-lazy for one made so)
         let k0 = ev.kl.get();
         if self.kl {
@@ -499,6 +502,8 @@ impl LazyFcn {
             let v = if mark { v.map_err(in_fcn) } else { v };
             if v.is_err() {
                 ev.kl.set(k0);
+                self.used.set(used); // (built, or not: that is no application of it)
+                self.broken.set(true);
             }
             vals.push(v?);
         }
@@ -759,11 +764,12 @@ pub fn ev() -> &'static Evaluator {
 /// What a name stands for in `Evaluator::sany`: a level, the level of what an instance substitutes for a
 /// declaration, or a LET operator with the names around its definition
 #[derive(Clone)]
-enum SanyB {
+pub enum SanyB {
     Lv(i8),
     Decl(i8),
     Op(&'static DefNode, Rc<Vec<(Name, SanyB)>>),
 }
+pub type SanyEnv = Vec<(Name, SanyB)>;
 type SanyMemo = HashMap<(usize, Vec<i8>), i8>;
 fn sany_memo(memo: &mut SanyMemo, at: usize, key: &[i8], f: impl FnOnce(&mut SanyMemo) -> i8) -> i8 {
     let key = (at, key.to_vec());
@@ -906,6 +912,8 @@ pub struct Evaluator {
     pub kl: Cell<u8>,
     /// ... and while `fn_app_unbuilt` does: what compares values builds the functions in them (`built_in`).
     kl_try: Cell<bool>,
+    /// The DOMAIN whose function failed last when it was built (null once `fn_app_unbuilt` is done).
+    dom_fail: Cell<*const Node>,
     pub(crate) at: Name,
     lambda: Name,
     enabled_mark: Name,
@@ -970,6 +978,7 @@ impl Evaluator {
             gen_found: Cell::new(false),
             kl: Cell::new(0),
             kl_try: Cell::new(false),
+            dom_fail: Cell::new(std::ptr::null()),
             at: name("@"),
             lambda: name("LAMBDA"),
             enabled_mark: name("\u{0}enabled"),
@@ -1247,6 +1256,22 @@ impl Evaluator {
     pub fn sany_level(&self, n: N, ctx: &C) -> i8 {
         self.sany(n, &mut Vec::new(), Some(ctx), &mut HashMap::new())
     }
+    /// The level SANY gives `n` inside the LET definitions `lets` (`sany_lets`), wherever it is evaluated.
+    pub fn sany_level_in(&self, n: N, lets: &mut SanyEnv) -> i8 {
+        self.sany(n, lets, None, &mut HashMap::new())
+    }
+    /// Adds the definitions of a LET to `env`.
+    pub fn sany_lets(&self, defs: &'static [LetDef], env: &mut SanyEnv) {
+        self.sany_let(defs, env, None, &mut HashMap::new())
+    }
+    fn sany_let(&self, defs: &'static [LetDef], env: &mut SanyEnv, top: Option<&C>, memo: &mut SanyMemo) {
+        for d in defs.iter() {
+            if let LetDef::Def(d) = d {
+                let b = if d.params.is_empty() { SanyB::Lv(self.sany(&d.body, env, top, memo)) } else { SanyB::Op(d, Rc::new(env.clone())) };
+                env.push((d.name, b));
+            }
+        }
+    }
     /// `env`: what names stand for inside a definition being looked into; `top`: the context the names
     /// that are not in `env` are bound in (None inside a definition of a module); `memo`: definitions by
     /// the levels of their arguments, also while they are being looked into (a recursive one meets itself).
@@ -1298,12 +1323,7 @@ impl Evaluator {
             E::TQuant { .. } => return 3,
             E::Let { defs, body } => {
                 let k = env.len();
-                for d in defs.iter() {
-                    if let LetDef::Def(d) = d {
-                        let b = if d.params.is_empty() { SanyB::Lv(self.sany(&d.body, env, top, memo)) } else { SanyB::Op(d, Rc::new(env.clone())) };
-                        env.push((d.name, b));
-                    }
-                }
+                self.sany_let(defs, env, top, memo);
                 l = self.sany(body, env, top, memo);
                 env.truncate(k);
                 return l;
@@ -1339,6 +1359,15 @@ impl Evaluator {
             };
             return al.iter().enumerate().filter(|(i, _)| !skip.contains(i)).map(|(_, v)| *v).max().unwrap_or(0);
         };
+        // (SANY looks into an operator that applies itself no further than its declaration, which says
+        // nothing of how it uses its parameters: all of them count)
+        let all = al.iter().copied().max().unwrap_or(0);
+        if all > 0 && crate::compile::recursive(d) {
+            return all.max(self.sany_def_body(d, body, &vec![0; al.len()], decls, memo));
+        }
+        self.sany_def_body(d, body, al, decls, memo)
+    }
+    fn sany_def_body(&self, d: &'static Def, body: N, al: &[i8], decls: Vec<(Name, SanyB)>, memo: &mut SanyMemo) -> i8 {
         let mut key = al.to_vec();
         for (x, b) in &decls {
             if let SanyB::Decl(v) = b {
@@ -1363,6 +1392,32 @@ impl Evaluator {
         }
     }
 
+    /// Does `n` apply an operator with a definition (an operator argument has one too), and one that is
+    /// not recursive, unless `rec`? (The value of a parameter is none: its name stands for an expression.)
+    pub fn names_operator(&self, n: N, ctx: &C, rec: bool) -> bool {
+        let E::App { name, r, .. } = &n.e else { return false };
+        let ok = |d: &'static Def| rec || !crate::compile::recursive(d);
+        let of = |v: &Value| match v {
+            Value::Closure(_) => true,
+            Value::DefRef(d) => d.def.resolved().builtin.get().is_none() && ok(d.def.resolved()),
+            _ => false,
+        };
+        match r.get() {
+            Res::Local => match self.lookup(ctx, *name) {
+                Ok(Looked::LetOp(d, _)) => rec || d.rec.is_none(),
+                Ok(Looked::LetLazy(node, _)) => matches!(&node.val, Bind::LetLazy { d, .. } if (rec || d.rec.is_none())),
+                Ok(Looked::LetInst(d, _)) => ok(d),
+                Ok(Looked::Val(v)) => of(&v),
+                Err(_) => false,
+            },
+            Res::Def(d) => d.resolved().builtin.get().is_none() && ok(d.resolved()),
+            Res::Decl(d) => match self.env_lookup(&base_of(ctx), *name) {
+                Some(v) => of(&v),
+                None => d.subst.get().is_some_and(|d| ok(d.resolved())),
+            },
+            Res::None => false,
+        }
+    }
     pub fn lookup_value(&self, ctx: &C, name: Name, n: Option<N>) -> R<Value> {
         Ok(match self.lookup(ctx, name)? {
             Looked::Val(v) => v,
@@ -2795,8 +2850,13 @@ impl Evaluator {
                 let f = self.eval_fn_operand(&a[0], ctx)?;
                 if let Value::LazyFcn(lf) = &f {
                     // (TLC builds the function first, unless it was made to be applied)
-                    if self.kl.get() != 2 && !lf.kl && !lf.is_rec() && !lf.used.get() {
-                        lf.force(self)?;
+                    // (what the attempt that `fn_app_unbuilt` repeats has marked as used is not, here)
+                    let again = self.kl_try.get() && self.dom_fail.get() == n as *const Node;
+                    if self.kl.get() != 2 && !lf.kl && !lf.is_rec() && (!lf.used.get() || again) {
+                        if let Err(e) = lf.force(self) {
+                            self.dom_fail.set(n);
+                            return Err(e);
+                        }
                     }
                     return Ok(Value::Set(lf.domain(self)?));
                 }
@@ -2962,6 +3022,15 @@ impl Evaluator {
                             let top = def.params.is_empty() && def.inst.is_none() && base_of(ctx).is_none();
                             if top {
                                 if let Some(v) = def.cache.borrow().as_ref() {
+                                    if let Value::LazyFcn(f) = v {
+                                        if f.broken.get() {
+                                            // (no constant to TLC, which evaluates it at every use: a new
+                                            // function, not applied yet)
+                                            let g = f.with(f.over.clone(), f.tie.clone());
+                                            g.used.set(false);
+                                            return Ok(Value::LazyFcn(g));
+                                        }
+                                    }
                                     return Ok(v.clone());
                                 }
                             }
@@ -3104,6 +3173,7 @@ impl Evaluator {
         self.kl_try.set(true);
         let r = self.fn_app_kl(n, f, args, ctx);
         self.kl_try.set(false);
+        self.dom_fail.set(std::ptr::null());
         self.kl.set(0);
         match r {
             Ok(v @ Value::LazyFcn(_)) => Ok(v),
@@ -3159,7 +3229,7 @@ impl Evaluator {
                 sets.push(s.clone());
             }
         }
-        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true, used: Cell::new(false), tie: None })))
+        Ok(Value::LazyFcn(Rc::new(LazyFcn { node: n, ctx: ctx.clone(), memo: Rc::new(RefCell::new(HashMap::new())), forced: RefCell::new(None), over: Vec::new(), origin: None, doms: RefCell::new(Some(Rc::new(sets))), kl: true, used: Cell::new(false), broken: Cell::new(false), tie: None })))
     }
     /// `x = y` under `kl`: TLC asks `x.equals(y)`, so a `kl` function on the left is built by itself,
     /// and so is one on the right of it; on the right of anything else it is built by that value

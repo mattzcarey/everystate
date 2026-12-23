@@ -29,6 +29,22 @@ fn lvl(x: &LE) -> u8 {
         LE::Always(_) | LE::Eventually(_) => 3,
     }
 }
+/// What `Liveness::translate` makes of a formula: a constant, a predicate that stays one expression, with its
+/// level (1 or 2), or a formula with temporal parts.
+enum T {
+    Bool(bool),
+    Pred(N, C, i8),
+    Live(L),
+}
+impl T {
+    fn level(&self) -> i8 {
+        match self {
+            T::Bool(_) => 0,
+            T::Pred(_, _, l) => *l,
+            T::Live(_) => 3,
+        }
+    }
+}
 fn mk_bool(b: bool) -> L {
     Rc::new(LE::Bool(b))
 }
@@ -472,73 +488,128 @@ impl<'a, 'b> Liveness<'a, 'b> {
     }
 
     fn to_live(&mut self, e: N, ctx: &C) -> R<L> {
+        let t = self.translate(e, ctx)?;
+        Ok(self.live(t))
+    }
+
+    /// The translated formula with its predicates made atoms. (Not before it is known which expression
+    /// is the atom: every atom is evaluated in the search.)
+    fn live(&mut self, t: T) -> L {
+        match t {
+            T::Bool(b) => mk_bool(b),
+            T::Pred(e, ctx, l) => {
+                if l == 2 {
+                    // `<<A>>_v`, also behind LETs, is TLC's LNAction with a subscript: a stuttering step is
+                    // not a step of it, and A is not evaluated there (not so behind an operator's name,
+                    // which TLC takes as one action)
+                    let (mut x, mut c) = (e, ctx.clone());
+                    while let E::Let { defs, body } = &x.e {
+                        c = self.model.ev.bind_let(defs, &c);
+                        x = body;
+                    }
+                    if let E::Op(K::AngleAct, a) = &x.e {
+                        return self.angle_atom(x, &a[0], &a[1], &c);
+                    }
+                }
+                self.atom(e, &ctx, l)
+            }
+            T::Live(l) => l,
+        }
+    }
+
+    /// `e`, whose parts have at most the level `l` of an action, as one predicate. When they are all
+    /// constant it goes by the level of `e` itself (`level_bound`): a constant
+    /// has its value here, and an error in it is one of the formula.
+    fn predicate(&mut self, e: N, ctx: &C, l: i8) -> R<T> {
+        let ev = self.model.ev;
+        let l = if l == 0 { level_bound(ev, e, ctx).min(2) } else { l };
+        if l > 0 {
+            return Ok(T::Pred(e, ctx.clone(), l));
+        }
+        // (TLCGet("level") is no constant, nor is Trace: TLC has them at the level of a state predicate,
+        // getLevelBound with the `minLevel` of their Java implementations)
+        if crate::compile::reads_tlc_state(e, ctx) {
+            let b = if self.tlc_level() { None } else { self.const_eval(e, ctx) };
+            return Ok(b.map_or(T::Pred(e, ctx.clone(), 1), T::Bool));
+        }
+        ev.set_state(&StateData::blank(0), None);
+        ev.init_mode.set(false);
+        match ev.eval(e, ctx)? {
+            Value::Bool(b) => Ok(T::Bool(b)),
+            _ => Ok(T::Pred(e, ctx.clone(), 1)),
+        }
+    }
+
+    /// A formula as TLC translates it (Liveness.astToLive): through operators, LET, quantifiers and the
+    /// connectives whatever its level is. What has a temporal part becomes a formula of its parts; the
+    /// rest is one predicate, but a quantifier over an empty set is FALSE or TRUE, and an IF whose guard
+    /// has a value in no state is the branch it chooses.
+    fn translate(&mut self, e: N, ctx: &C) -> R<T> {
         check_stack()?;
         let ev = self.model.ev;
-        let l = expr_level(ev, e, ctx);
-        if l == 0 {
-            // (TLCGet("level") is no constant: TLC has TLCGet at the level of a state predicate,
-            // Spec.getLevelBound with the `minLevel` of TLCGetSet.TLCGetEval)
-            if self.tlc_level() && crate::compile::reads_level(e, ctx) {
-                return Ok(self.atom(e, ctx, 1));
-            }
-            if let Some(v) = self.const_eval(e, ctx) {
-                return Ok(mk_bool(v));
-            }
-            return Ok(self.atom(e, ctx, 1));
-        }
-        if l <= 2 {
-            if l == 2 {
-                // `<<A>>_v`, also behind LETs, is TLC's LNAction with a subscript: a stuttering step is
-                // not a step of it, and A is not evaluated there (not so behind an operator's name,
-                // which TLC takes as one action)
-                let (mut x, mut c) = (e, ctx.clone());
-                while let E::Let { defs, body } = &x.e {
-                    c = ev.bind_let(defs, &c);
-                    x = body;
-                }
-                if let E::Op(K::AngleAct, a) = &x.e {
-                    return Ok(self.angle_atom(x, &a[0], &a[1], &c));
-                }
-            }
-            return Ok(self.atom(e, ctx, l));
-        }
         match &e.e {
             E::App { .. } => {
-                if let Some((b, c)) = ev.expand_app(e, ctx)? {
-                    return self.to_live(b, &c);
+                let l = expr_level(ev, e, ctx);
+                // (what a parameter stands for is evaluated, not translated: it cannot be temporal. A recursive
+                // operator is one predicate unless it is temporal.)
+                if ev.names_operator(e, ctx, l > 2) {
+                    if let Some((b, c)) = ev.expand_app(e, ctx)? {
+                        match self.translate(b, &c) {
+                            Ok(t) if t.level() > 2 => return Ok(t),
+                            Ok(t) => return self.predicate(e, ctx, t.level()),
+                            Err(x) if l > 2 || !matches!(*x, Fail::Tla(_)) => return Err(x),
+                            Err(_) => {} // (TLC goes by the level then)
+                        }
+                    }
+                }
+                if l <= 2 {
+                    return self.predicate(e, ctx, l);
                 }
             }
-            E::Let { defs, body } => return self.to_live(body, &ev.bind_let(defs, ctx)),
+            E::Let { defs, body } => return self.translate(body, &ev.bind_let(defs, ctx)),
             E::Quant { forall, bounds, body } => {
-                let mut ctxs: Vec<C> = vec![];
-                ev.set_state(&StateData::blank(0), None);
-                ev.for_bindings(bounds, ctx, &mut |c| {
-                    ctxs.push(c.clone());
-                    Ok(false)
-                })?;
-                let mut parts = vec![];
-                for c in &ctxs {
-                    parts.push(self.to_live(body, c)?);
+                let l = expr_level(ev, e, ctx);
+                match self.quantifier(*forall, bounds, body, ctx, l) {
+                    Ok(Ok(t)) => return Ok(t),
+                    Ok(Err(m)) => return self.predicate(e, ctx, m),
+                    Err(x) if l > 2 || !matches!(*x, Fail::Tla(_)) => return Err(x),
+                    Err(_) => return self.predicate(e, ctx, l),
                 }
-                return Ok(mk_list(*forall, parts));
             }
             E::Op(k, a) => match k {
                 K::And | K::Or => {
                     let mut parts = vec![];
                     for x in a {
-                        parts.push(self.to_live(x, ctx)?);
+                        parts.push(self.translate(x, ctx)?);
                     }
-                    return Ok(mk_list(*k == K::And, parts));
+                    let l = parts.iter().map(|t| t.level()).max().unwrap_or(0);
+                    if l <= 2 {
+                        return self.predicate(e, ctx, l);
+                    }
+                    let parts = parts.into_iter().map(|t| self.live(t)).collect();
+                    return Ok(T::Live(mk_list(*k == K::And, parts)));
                 }
-                K::Not => return Ok(mk_not(&self.to_live(&a[0], ctx)?)),
+                K::Not => {
+                    let x = self.translate(&a[0], ctx)?;
+                    if x.level() <= 2 {
+                        return self.predicate(e, ctx, x.level());
+                    }
+                    return Ok(T::Live(mk_not(&self.live(x))));
+                }
                 K::Imp => {
-                    let x = mk_not(&self.to_live(&a[0], ctx)?);
-                    let y = self.to_live(&a[1], ctx)?;
-                    return Ok(mk_list(false, vec![x, y]));
+                    let x = self.translate(&a[0], ctx)?;
+                    let y = self.translate(&a[1], ctx)?;
+                    let l = x.level().max(y.level());
+                    if l <= 2 {
+                        return self.predicate(e, ctx, l);
+                    }
+                    let x = mk_not(&self.live(x));
+                    let y = self.live(y);
+                    return Ok(T::Live(mk_list(false, vec![x, y])));
                 }
-                K::Eqv => {
+                K::Eqv if expr_level(ev, e, ctx) > 2 => {
                     let (x, y) = (self.to_live(&a[0], ctx)?, self.to_live(&a[1], ctx)?);
-                    return Ok(mk_list(false, vec![mk_list(true, vec![x.clone(), y.clone()]), mk_list(true, vec![mk_not(&x), mk_not(&y)])]));
+                    return Ok(T::Live(mk_list(false, vec![mk_list(true, vec![x.clone(), y.clone()]), mk_list(true, vec![mk_not(&x), mk_not(&y)])])));
                 }
                 K::If => {
                     if expr_level(ev, &a[0], ctx) <= 2 {
@@ -550,44 +621,53 @@ impl<'a, 'b> Liveness<'a, 'b> {
                             self.const_eval(&a[0], ctx)
                         };
                         if let Some(gv) = gv {
-                            return self.to_live(if gv { &a[1] } else { &a[2] }, ctx);
+                            return self.translate(if gv { &a[1] } else { &a[2] }, ctx);
                         }
                     }
-                    let g = self.to_live(&a[0], ctx)?;
-                    let t = self.to_live(&a[1], ctx)?;
-                    let f = self.to_live(&a[2], ctx)?;
-                    return Ok(mk_list(false, vec![mk_list(true, vec![g.clone(), t]), mk_list(true, vec![mk_not(&g), f])]));
+                    let g = self.translate(&a[0], ctx)?;
+                    let t = self.translate(&a[1], ctx)?;
+                    let f = self.translate(&a[2], ctx)?;
+                    let l = g.level().max(t.level()).max(f.level());
+                    if l <= 2 {
+                        return self.predicate(e, ctx, l);
+                    }
+                    let (g, t, f) = (self.live(g), self.live(t), self.live(f));
+                    return Ok(T::Live(mk_list(false, vec![mk_list(true, vec![g.clone(), t]), mk_list(true, vec![mk_not(&g), f])])));
                 }
                 K::Always => {
                     let x = self.to_live(&a[0], ctx)?;
-                    return Ok(mk_always(x));
+                    return Ok(T::Live(mk_always(x)));
                 }
                 K::Eventually => {
                     let x = self.to_live(&a[0], ctx)?;
-                    return Ok(mk_eventually(x));
+                    return Ok(T::Live(mk_eventually(x)));
                 }
                 K::LeadsTo => {
                     let x = mk_not(&self.to_live(&a[0], ctx)?);
                     let y = self.to_live(&a[1], ctx)?;
                     let y = mk_eventually(y);
-                    return Ok(mk_always(mk_list(false, vec![x, y])));
+                    return Ok(T::Live(mk_always(mk_list(false, vec![x, y]))));
                 }
                 K::Wf | K::Sf => {
                     let en = self.fresh_atom(AtomKind::EnabledAngle(&a[1], &a[0]), ctx, 1);
                     let act = self.fresh_atom(AtomKind::Angle(&a[1], &a[0]), ctx, 2);
                     if *k == K::Wf {
                         let x = mk_eventually(mk_list(false, vec![mk_not(&en), act]));
-                        return Ok(mk_always(x));
+                        return Ok(T::Live(mk_always(x)));
                     }
                     let x = mk_always(mk_not(&en));
                     let x = mk_eventually(x);
                     let y = mk_eventually(act);
                     let y = mk_always(y);
-                    return Ok(mk_list(false, vec![x, y]));
+                    return Ok(T::Live(mk_list(false, vec![x, y])));
                 }
                 _ => {}
             },
             _ => {}
+        }
+        let l = expr_level(ev, e, ctx);
+        if l <= 2 {
+            return self.predicate(e, ctx, l);
         }
         config_err(format!(
             "TLC cannot handle the temporal formula at line {}, col {} to line {}, col {} of module {}",
@@ -597,6 +677,40 @@ impl<'a, 'b> Liveness<'a, 'b> {
             e.loc[3],
             e.module_str().unwrap_or_else(|| "?".into())
         ))
+    }
+
+    /// A quantifier of level `l`: the formula it is, or the level of its instances when it is one predicate.
+    fn quantifier(&mut self, forall: bool, bounds: &'static [Bound], body: N, ctx: &C, l: i8) -> R<Result<T, i8>> {
+        let ev = self.model.ev;
+        ev.set_state(&StateData::blank(0), None);
+        if l > 2 {
+            let mut ctxs: Vec<C> = vec![];
+            ev.for_bindings(bounds, ctx, &mut |c| {
+                ctxs.push(c.clone());
+                Ok(false)
+            })?;
+            let mut parts = vec![];
+            for c in &ctxs {
+                parts.push(self.translate(body, c)?);
+            }
+            if parts.is_empty() {
+                return Ok(Ok(T::Bool(forall)));
+            }
+            let m = parts.iter().map(|t| t.level()).max().unwrap_or(0);
+            if m <= 2 {
+                return Ok(Err(m));
+            }
+            let parts = parts.into_iter().map(|t| self.live(t)).collect();
+            return Ok(Ok(T::Live(mk_list(forall, parts))));
+        }
+        // (the instances only tell the level: none is needed after one that has the level of the whole)
+        let mut m: Option<i8> = None;
+        ev.for_bindings(bounds, ctx, &mut |c| {
+            let t = self.translate(body, c)?.level();
+            m = Some(m.map_or(t, |m| m.max(t)));
+            Ok(t >= l)
+        })?;
+        Ok(m.map_or(Ok(T::Bool(forall)), Err))
     }
 
     // Push negations inward, down to the predicates.
