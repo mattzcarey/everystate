@@ -4586,7 +4586,7 @@ impl Comp {
                                     return r;
                                 }
                                 let s = as_set(rhs(cx)?)?;
-                                let es = s.walk()?;
+                                let es = s.pass()?;
                                 ev.n_assigned.set(ev.n_assigned.get() + 1);
                                 let mut r = Ok(());
                                 match es {

@@ -378,6 +378,15 @@ impl LazyFcn {
     fn with(self: &Rc<Self>, over: Vec<(Value, Value)>, tie: Option<Tie>) -> Rc<LazyFcn> {
         Rc::new(LazyFcn { node: self.node, ctx: self.ctx.clone(), memo: self.memo.clone(), forced: RefCell::new(None), over, origin: Some(self.origin.as_ref().unwrap_or(self).clone()), doms: RefCell::new(self.doms.borrow().clone()), kl: self.kl, used: Cell::new(true), broken: Cell::new(false), tie })
     }
+    /// Is the value at `arg` one that EXCEPT gave?
+    fn overrides(&self, arg: &Value) -> R<bool> {
+        for (k, _) in &self.over {
+            if val_eq(k, arg)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     /// `lazy`: the caller keeps a function-valued result unevaluated (it is applied right away)
     pub fn apply(self: &Rc<Self>, ev: &Evaluator, arg: &Value, lazy: bool) -> R<Value> {
         self.used.set(true);
@@ -2133,8 +2142,11 @@ impl Evaluator {
     pub fn eval_bool(&self, n: N, ctx: &C) -> R<bool> {
         match self.eval(n, ctx)? {
             Value::Bool(b) => Ok(b),
-            v => self.fail(format!("Attempted to evaluate an expression as a boolean, but it was the non-boolean value:\n{}", fmt(&v)), n),
+            v => self.not_bool(&v, n),
         }
+    }
+    fn not_bool<T>(&self, v: &Value, n: N) -> R<T> {
+        self.fail(format!("Attempted to evaluate an expression as a boolean, but it was the non-boolean value:\n{}", fmt(v)), n)
     }
     /// A new number in `plan_run` while the guard lives, and the one before back after it: a plan run
     /// inside another one (through the tree-walker), in another state, leaves the outer one's values be.
@@ -3916,7 +3928,7 @@ impl Evaluator {
                             let test = s.unbuilt_filter();
                             let es = match test {
                                 Some(f) => f.s.walk()?,
-                                None => s.walk()?,
+                                None => s.pass()?,
                             };
                             self.n_assigned.set(self.n_assigned.get() + 1);
                             let mut r = Ok(());
@@ -4023,7 +4035,8 @@ impl Evaluator {
                 }
             }
             E::FnApp { f, args } => {
-                // TLC enters the body of a lazily evaluated (recursive) function
+                // TLC enters the body of a function that is not built, except at an argument EXCEPT gave
+                // a value for
                 let fv = if self.kl.get() != 0 { self.fn_operand_kl(f, ctx)? } else { self.eval_fn_operand(f, ctx)? };
                 if let Value::LazyFcn(lf) = &fv {
                     let arg = if args.len() == 1 {
@@ -4035,6 +4048,13 @@ impl Evaluator {
                         }
                         Value::Tuple(TupleV::rc(t))
                     };
+                    if lf.overrides(&arg)? {
+                        return match lf.apply(self, &arg, false)? {
+                            Value::Bool(true) => k(),
+                            Value::Bool(false) => Ok(()),
+                            v => self.not_bool(&v, e),
+                        };
+                    }
                     let c = lf.bind(self, &arg)?;
                     return self.enumerate(lf.body(), &c, k);
                 }

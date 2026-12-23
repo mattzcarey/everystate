@@ -569,6 +569,13 @@ A recursive function, `SA[b \in S] == ... SA[c] ...`, is compiled in the frame o
 the enumerator enters the body of a function that is applied as a condition and goes on once for every way
 of satisfying it, so there the compiled body counts the ways (`LoopBody::Ways`; also for a function that is
 not recursive).
+
+`x' \in S` goes on once for every element that TLC's enumeration of `S` gives, and that is not the number
+of elements where `S` is a `UNION`, a `\cup` or a `\cap`, `\`, filter, product, set of records or of functions
+made from one, and TLC keeps it as such: it goes through the parts one after the other, and an element of
+two parts comes twice (`SetV::pass`, against `walk`, which gives each once and in order, as `\E` does in
+TLC too). TLC makes such a set an enumeration when it compares it, which it does to sort a set it is in:
+all but the first element of `{A, B}` are compared (`Later::compared`).
 A recursive definition that takes the elements of a set one at a time,
 `Op(.., S, ..) == IF S = {} THEN base ELSE LET x == CHOOSE x \in S : TRUE IN item + Op(.., S \ {x}, ..)`
 with the call on either side and for `+` any operator of two values that a standard module implements

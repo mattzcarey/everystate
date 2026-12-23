@@ -968,6 +968,34 @@ Inv == TRUE`) },
     'deep': ['RECURSIVE Deep(_)\nDeep(n) == IF n = 0 THEN Assert(FALSE, "boom") ELSE Deep(n - 1)', 70, 'Deep(100)'],
   }).map(([n, [def, k, e]]) => ({ name: 'caught-error-call-depth-' + n, cfg: '', tla: m('CaughtDepth', 'TLC, TLCExt, Naturals', `${def}
 ASSUME \\A i \\in 1..${k} : AssertError("The first argument of Assert evaluated to FALSE; the second argument was:\\n\\"boom\\"", ${e})`) })),
+  // How often an action goes on, which is what "states generated" counts. `x' \in S` takes the elements of S
+  // as TLC enumerates it: a UNION, a \cup and what is made from them piece by piece, an element that is in two
+  // pieces twice, unless something made S an enumeration before.
+  ...Object.entries({
+    'union-initial': "a' = b /\\ b' = 0",
+    'union-overlap': "a' \\in UNION {0..1, 0..2} /\\ b' = 0",
+    'union-state': "a' \\in UNION {2..3, 0..(b + 2)} /\\ b' = 0",
+    'union-of-enumerations': "a' \\in UNION {{0, 1}, {0, 1, b + 2}} /\\ b' = 0",
+    'union-definition': "a' \\in U /\\ b' = 0",
+    'union-let-used-before': "LET S == UNION {0..1, 0..(b + 2)} IN Cardinality(S) = 3 /\\ a' \\in S /\\ b' = 0",
+    'union-exists': "\\E x \\in UNION {0..1, 0..2} : a' = x /\\ b' = 0",
+    'union-tlceval': "a' \\in TLCEval(UNION {0..1, 0..2}) /\\ b' = 0",
+    'union-nested': "a' \\in UNION {{1}, UNION {0..1, 0..2}} /\\ b' = 0",
+    'union-nested-first': "a' \\in UNION {UNION {0..1, 0..2}, 0..1} /\\ b' = 0",
+    'union-compared': "\\E S \\in {{7}, UNION {0..1, 0..2}} : a' \\in S /\\ b' = 0",
+    'union-cup': "a' \\in ({1} \\cup UNION {0..1, 0..2}) /\\ b' = 0",
+    'union-cap': "a' \\in ((UNION {0..1, 0..2}) \\cap {0, 1}) /\\ b' = 0",
+    'union-diff': "a' \\in ((UNION {0..1, 0..2}) \\ {1}) /\\ b' = 0",
+    'union-filter': "a' \\in {y \\in UNION {0..1, 0..2} : y > b} /\\ b' = 0",
+    'union-functions': "a' \\in [0..1 -> UNION {0..1, 0..2}] /\\ b' = 0",
+    'union-records': "a' \\in [q : UNION {0..1, 0..2}, r : {1}] /\\ b' = 0",
+    'union-product': "a' \\in (UNION {0..1, 0..2}) \\X {1} /\\ b' = 0",
+    'function-except': "[W EXCEPT ![0] = FALSE][0] /\\ a' = 1 /\\ b' = 0",
+  }).map(([n, next]) => ({ name: 'generated-' + n, cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n', tla: m('Generated', 'Naturals, FiniteSets, TLC', `VARIABLES a, b
+U == UNION {0..1, 0..2}
+W[n \\in Nat] == a = n \\/ b = n
+Init == ${n === 'union-initial' ? 'a \\in UNION {0..1, {0}}' : 'a = 0'} /\\ b = 0
+Next == ${next}`) })),
   // [f EXCEPT ![k] = v] on a recursive function that is not enumerated: inside the body the name is still f,
   // whichever of the two is applied first.
   ...Object.entries({

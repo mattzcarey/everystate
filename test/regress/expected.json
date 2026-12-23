@@ -6688,5 +6688,100 @@
   "exit": 77,
   "generated": null,
   "distinct": null
+ },
+ "generated-union-overlap": {
+  "exit": 0,
+  "generated": 16,
+  "distinct": 3
+ },
+ "generated-union-state": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 4
+ },
+ "generated-union-of-enumerations": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-definition": {
+  "exit": 0,
+  "generated": 16,
+  "distinct": 3
+ },
+ "generated-union-let-used-before": {
+  "exit": 0,
+  "generated": 16,
+  "distinct": 3
+ },
+ "generated-union-exists": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-tlceval": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-nested": {
+  "exit": 0,
+  "generated": 13,
+  "distinct": 3
+ },
+ "generated-union-nested-first": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 3
+ },
+ "generated-union-compared": {
+  "exit": 0,
+  "generated": 17,
+  "distinct": 4
+ },
+ "generated-union-cup": {
+  "exit": 0,
+  "generated": 19,
+  "distinct": 3
+ },
+ "generated-union-cap": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
+ },
+ "generated-union-diff": {
+  "exit": 0,
+  "generated": 7,
+  "distinct": 2
+ },
+ "generated-union-filter": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-functions": {
+  "exit": 0,
+  "generated": 251,
+  "distinct": 10
+ },
+ "generated-union-records": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 4
+ },
+ "generated-union-product": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 4
+ },
+ "generated-function-except": {
+  "exit": 0,
+  "generated": 1,
+  "distinct": 1
+ },
+ "generated-union-initial": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
  }
 }
