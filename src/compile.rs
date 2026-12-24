@@ -1082,7 +1082,7 @@ fn eval_debug() -> bool {
 /// EVERYSTATE_EVAL_DEBUG: each fallback site reports itself the first time it runs.
 fn debug_fb(seen: &Cell<bool>, what: &str, node: N) {
     if !seen.replace(true) && eval_debug() {
-        eprintln!("fallback {} at line {} col {} to line {} col {}", what, node.loc[0], node.loc[1], node.loc[2], node.loc[3]);
+        eprintln!("fallback {} at line {} col {} to line {} col {} of module {}", what, node.loc[0], node.loc[1], node.loc[2], node.loc[3], node.module.get().map_or("?".into(), |m| m.to_string()));
     }
 }
 /// Nothing reachable from `n` primes, assigns, or asks what is enabled.
@@ -1442,10 +1442,13 @@ fn named(body: N, b: CE) -> CE {
     if !tail_fn(body) {
         return b;
     }
-    Box::new(move |cx: &Cx| match b(cx)? {
-        Value::LazyFcn(f) => f.named(cx.ev),
+    Box::new(move |cx: &Cx| named_value(cx.ev, body, b(cx)?))
+}
+fn named_value(ev: &Evaluator, body: N, v: Value) -> R<Value> {
+    match v {
+        Value::LazyFcn(f) if tail_fn(body) => f.named(ev),
         v => Ok(v),
-    })
+    }
 }
 fn a_name(a: N) -> Name {
     match &a.e {
@@ -1486,6 +1489,37 @@ fn visible(sc: &Rc<Sc>) -> Option<Vec<usize>> {
     slots.dedup();
     Some(slots)
 }
+/// The value of a definition of a constant, by its body, from a plan of its own: it is evaluated once, so it
+/// is compiled only then. None for the tree-walker to find.
+fn constant(ev: &'static Evaluator, body: N) -> Option<Value> {
+    thread_local! {
+        // (with the evaluator it is for: a process may check one model after another)
+        static PREDS: RefCell<Option<(&'static Evaluator, PredComp)>> = const { RefCell::new(None) };
+    }
+    let nvars = ev.nvars.get();
+    let plan = PREDS.with(|p| {
+        let mut p = p.try_borrow_mut().ok()?;
+        if p.as_ref().is_some_and(|(of, _)| !std::ptr::eq(*of, ev)) {
+            *p = None;
+        }
+        let (_, p) = p.get_or_insert_with(|| (ev, PredComp::new(ev, nvars)));
+        let e = p.plain(body, &None);
+        p.plan(&e, &[], Part::Whole)
+    })?;
+    let _run = ev.plan_scope();
+    let none = StateData::blank(0);
+    let at = APART.with(|a| a.clone());
+    let cx = at.cx(ev, &plan.frame, &none, &none);
+    (plan.run)(&cx).ok()
+}
+thread_local! {
+    static APART: Rc<Apart> = Default::default();
+}
+impl Apart {
+    fn cx<'a>(&'a self, ev: &'a Evaluator, f: &'a StateData, cur: &'a StateData, nxt: &'a StateData) -> Cx<'a> {
+        Cx { ev, f, cur, nxt, nv: ev.nvars.get() as i64, fallbacks: &self.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: false, meas: self.meas.get_or_init(Meas::new), cur_ids: &[], out: None, vals: None, fpx: None, call: None }
+    }
+}
 /// What a predicate is run with outside any run of a plan.
 #[derive(Default)]
 struct Apart {
@@ -1522,7 +1556,7 @@ impl FilterFrame {
         }
         let none = NONE.with(|n| n.clone());
         let nxt = f.nxt.as_deref().unwrap_or(&none);
-        let cx = Cx { ev, f: &self.frame, cur: &f.cur, nxt, nv: ev.nvars.get() as i64, fallbacks: &at.fallbacks, cache: None, rec_on: &at.rec_on, rec: &at.rec, cache_always: false, meas: at.meas.get_or_init(Meas::new), cur_ids: &[], out: None, vals: None, fpx: None, call: None };
+        let cx = at.cx(ev, &self.frame, &f.cur, nxt);
         let r = op.pat.bind(&self.frame, v).and_then(|_| (op.pred)(&cx)).and_then(truth);
         if r.is_err() {
             op.off.set(true);
@@ -2315,7 +2349,60 @@ struct FlatB {
     slots: Vec<usize>,
     tuple: bool,
 }
+impl FlatB {
+    #[inline(always)]
+    fn bind(&self, cx: &Cx, v: &Value) -> R<()> {
+        if self.tuple {
+            match v {
+                Value::Tuple(t) if t.len() == self.slots.len() => {
+                    for (j, &s) in self.slots.iter().enumerate() {
+                        cx.f.set(s, t[j].clone());
+                    }
+                }
+                _ => return bail(),
+            }
+        } else {
+            cx.f.set(self.slots[0], v.clone());
+        }
+        Ok(())
+    }
+}
 impl Bnds {
+    /// `[x \in S, <<y, z>> \in T |-> body]`, as `Evaluator::eval_fn_def` builds it: the first name is the
+    /// outermost. None: a function that is not to be built.
+    fn function(&self, cx: &Cx, body: &CE) -> R<Option<Value>> {
+        let sets = self.sets.iter().map(|s| as_set(s(cx)?)).collect::<R<Vec<_>>>()?;
+        if sets.iter().any(|s| !s.enumerable() || s.long_pass()) {
+            return Ok(None);
+        }
+        for s in &sets {
+            s.counted()?;
+            s.elems()?;
+        }
+        fn rec(b: &Bnds, sets: &[Rc<SetV>], cx: &Cx, body: &CE, at: &mut Vec<Value>, dom: &mut Vec<Value>, vals: &mut Vec<Value>) -> R<()> {
+            let Some(fb) = b.flat.get(at.len()) else {
+                if at.len() > 1 {
+                    dom.push(Value::Tuple(TupleV::rc(at.clone())));
+                }
+                vals.push(body(cx).map_err(in_fcn)?);
+                return Ok(());
+            };
+            for v in sets[fb.set].elems()? {
+                fb.bind(cx, v)?;
+                at.push(v.clone());
+                rec(b, sets, cx, body, at, dom, vals)?;
+                at.pop();
+            }
+            Ok(())
+        }
+        let (mut dom, mut vals) = (vec![], vec![]);
+        rec(self, &sets, cx, body, &mut vec![], &mut dom, &mut vals)?;
+        if self.flat.len() == 1 {
+            // (one tuple pattern: the domain is the set)
+            return Ok(Some(sets[0].fcn_shape()?.make(vals)));
+        }
+        Ok(Some(make_fcn(&dom, vals)))
+    }
     /// Calls `f` for every binding, in the tree-walker's order (the first name varies fastest), until it
     /// returns true; all the sets are evaluated and enumerated before the first binding. With `walk`, for a
     /// caller that keeps nothing per binding, a set too large to keep is not built: its elements are made
@@ -2324,22 +2411,6 @@ impl Bnds {
         #[inline(always)]
         fn elems(s: &SetV, walk: bool) -> R<Elems<'_>> {
             if walk { s.walk() } else { Ok(Elems::Kept(s.elems()?)) }
-        }
-        #[inline(always)]
-        fn bind(fb: &FlatB, cx: &Cx, v: &Value) -> R<()> {
-            if fb.tuple {
-                match v {
-                    Value::Tuple(t) if t.len() == fb.slots.len() => {
-                        for (j, &s) in fb.slots.iter().enumerate() {
-                            cx.f.set(s, t[j].clone());
-                        }
-                    }
-                    _ => return bail(),
-                }
-            } else {
-                cx.f.set(fb.slots[0], v.clone());
-            }
-            Ok(())
         }
         let mut sets: Vec<Rc<SetV>> = Vec::with_capacity(self.sets.len());
         for s in &self.sets {
@@ -2356,13 +2427,13 @@ impl Bnds {
                 Elems::Kept(es) => es,
                 made => {
                     return made.until(&mut |v| {
-                        bind(fb, cx, v)?;
+                        fb.bind(cx, v)?;
                         rec(b, sets, i - 1, cx, walk, &mut *f)
                     })
                 }
             };
             for v in es {
-                bind(fb, cx, v)?;
+                fb.bind(cx, v)?;
                 if rec(b, sets, i - 1, cx, walk, f)? {
                     return Ok(true);
                 }
@@ -2419,7 +2490,7 @@ fn var_of(n: N) -> Option<usize> {
 
 impl Comp {
     fn new(cache: bool, plan_id: u32) -> Comp {
-        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![], primes: Default::default(), substs: [Some(vec![]), None], kept: Default::default(), frozen: false, frozen_plan: false, done: 0, apart: Default::default(), enabling: false, assigned: Default::default() }
+        Comp { nslots: 0, stack: vec![], budget: 20_000, unstable: false, shape: None, shape_ok: false, dshape: None, dshape_ok: false, cache, top: false, descend: false, cache_slots: vec![], top_slots: vec![], units: 0, unit_stats: vec![], plan_id, skel: None, skel_out: None, quick: vec![], quick_open: false, recs: Default::default(), reaches: Default::default(), fnpts: Default::default(), rec_seen: false, nfb: 0, held: vec![], primes: Default::default(), substs: [Some(vec![]), None], kept: Default::default(), frozen: false, frozen_plan: false, done: 0, apart: APART.with(|a| a.clone()), enabling: false, assigned: Default::default() }
     }
     /// The compiled bounds of a quantifier and the scope of its body. None when a bound has no set.
     fn bounds(&mut self, bounds: &'static [Bound], sc: &Rc<Sc>) -> Option<(Bnds, Rc<Sc>)> {
@@ -2964,7 +3035,12 @@ impl Comp {
         }
         match &f.e {
             // (what `Head(s)` gives, say, is a value)
-            E::App { args, r, .. } if !args.is_empty() => matches!(r.get(), Res::Def(d) if d.resolved().builtin.get().is_some_and(|b| b.ops == 0 && !b.lazy)),
+            E::App { name, args, r, .. } if !args.is_empty() => match r.get() {
+                Res::Def(d) => d.resolved().builtin.get().is_none_or(|b| !b.lazy),
+                Res::Local => matches!(lookup(sc, *name), Found::Let(d, _) if matches!(&d.k, ScK::Let { d, .. } if !tail_fn(&d.body))),
+                _ => false,
+            },
+            E::At => true,
             E::App { name, r, .. } => match r.get() {
                 Res::Local => match lookup(sc, *name) {
                     Found::Slot(_) | Found::Const(_) => true,
@@ -3116,6 +3192,10 @@ impl Comp {
                         _ => self.fallback(n, sc),
                     },
                     Res::Decl(d) => {
+                        if let Some(by) = d.subst.get().filter(|_| !d.is_var) {
+                            // (the function that a name stands for is built, as `named` does it)
+                            return self.def_app(n, by, args, sc);
+                        }
                         if !args.is_empty() || d.subst.get().is_some() {
                             return self.fallback(n, sc);
                         }
@@ -3372,6 +3452,15 @@ impl Comp {
             E::FnDef { bounds, body, is_rec, .. } => {
                 let (nm, set) = match simple_bound(bounds) {
                     Some(x) if !is_rec.get() => x,
+                    None if !is_rec.get() => {
+                        let Some((b, inner)) = self.bounds(bounds, sc) else { return self.fallback(n, sc) };
+                        let body = self.expr(body, &inner);
+                        let lazy = self.fallback(n, sc);
+                        return Box::new(move |cx| match b.function(cx, &body)? {
+                            Some(f) => Ok(f),
+                            None => lazy(cx),
+                        });
+                    }
                     _ => return self.fallback(n, sc),
                 };
                 let set = self.expr(set, sc);
@@ -3417,6 +3506,18 @@ impl Comp {
                         }
                     };
                     Ok(Value::Record(Rc::new(RecordV::new(sh.names.clone(), vals))))
+                })
+            }
+            E::RecSet(fields) => {
+                let ces: Vec<CE> = fields.iter().map(|(_, e)| self.expr(e, sc)).collect();
+                let mut idx: Vec<usize> = (0..fields.len()).collect();
+                idx.sort_by_key(|&i| fields[i].0 .0);
+                let names = Rc::new(idx.iter().map(|&i| fields[i].0).collect());
+                Box::new(move |cx| {
+                    // (evaluated in the order written, kept in that of the names)
+                    let sets = ces.iter().map(|c| as_set(c(cx)?)).collect::<R<Vec<_>>>()?;
+                    let sets = idx.iter().map(|&i| sets[i].clone()).collect();
+                    Ok(Value::Set(Rc::new(SetV::new(SetK::RecSet(Rc::clone(&names), sets)))))
                 })
             }
             E::Except { base, updates } => {
@@ -3816,7 +3917,8 @@ impl Comp {
                 if let Some(v) = cell.get() {
                     return Ok(v.clone());
                 }
-                let v = cx.ev.eval(n, &None)?;
+                let v = cx.ev.eval_plain_def(d, body, &|_| constant(crate::eval::ev(), body))?;
+                let v = named_value(cx.ev, body, v)?;
                 if d.cache.borrow().is_some() && plain(&v) {
                     let _ = cell.set(v.clone());
                 }
@@ -4889,12 +4991,17 @@ impl Comp {
                         Some(idx) => {
                             let rhs = self.expr(&a[1], sc);
                             let dprog = self.dshape.take().filter(|d| d.var == idx && self.cache && *k == K::Eq).map(|d| d.prog);
-                            let assigned = fb_act(n, sc);
                             let is_eq = *k == K::Eq;
                             Box::new(move |cx, k| {
                                 if !cx.nxt.is_undef(idx) {
                                     // already assigned: a condition on the next state
-                                    return assigned(cx, k);
+                                    if cx.rec_on.get() {
+                                        // (not something an entry of the step cache describes)
+                                        cx.rec.borrow_mut().bad = true;
+                                    }
+                                    let (x, v) = (cx.nxt.get(idx), rhs(cx)?);
+                                    let holds = if is_eq { val_eq(&x, &v)? } else { as_set(v)?.contains(&x)? };
+                                    return if holds { k() } else { Ok(()) };
                                 }
                                 let ev = cx.ev;
                                 if let (Some(prog), true) = (&dprog, cx.rec_on.get()) {
@@ -6111,6 +6218,8 @@ pub struct Plans {
 pub struct InitPlans {
     fn_memo: bool,
     list: Vec<(usize, PredPlan)>,
+    /// what a variable is given in it (`e` in `x = e` and `x \in e`), by node
+    given: Vec<(usize, PredPlan)>,
     pub n: Counters,
     blank: StateRef,
     rec_on: Cell<bool>,
@@ -6192,6 +6301,10 @@ struct PredComp {
     kept: Rc<KeptAll>,
 }
 impl PredComp {
+    fn new(ev: &'static Evaluator, nvars: usize) -> PredComp {
+        let kept = Rc::new(KeptAll { nvars, ..Default::default() });
+        PredComp { plan_id: 0, reaches: Default::default(), special: RefCell::new(crate::special::Special::new(ev, false)), kept }
+    }
     /// `e` in `ctx` without instances, where that can be had.
     fn plain(&self, e: N, ctx: &C) -> crate::model::Pred {
         let (e, ctx) = self.special.borrow_mut().of(e, ctx).unwrap_or_else(|| (e, ctx.clone()));
@@ -6262,9 +6375,8 @@ pub struct CondPlans {
 }
 impl CondPlans {
     pub fn new(ev: &'static Evaluator, nvars: usize) -> CondPlans {
-        let kept = Rc::new(KeptAll { nvars, ..Default::default() });
         CondPlans {
-            preds: PredComp { plan_id: 0, reaches: Default::default(), special: RefCell::new(crate::special::Special::new(ev, false)), kept },
+            preds: PredComp::new(ev, nvars),
             n: Counters::default(),
             blank: StateData::blank(nvars),
             rec_on: Cell::new(false),
@@ -6430,7 +6542,15 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
     for p in model.inits.iter().filter(|p| p.ctx.is_none()) {
         parts(p.e, &mut nodes);
     }
+    let mut given = vec![];
     for e in nodes {
+        if let E::Op(K::Eq | K::In, a) = &e.e {
+            if crate::eval::plain_var(&a[0], &None).is_some() {
+                if let Some(plan) = preds.plan(&crate::model::Pred { name: String::new(), e: &a[1], ctx: None }, &[], Part::Whole) {
+                    given.push((&a[1] as *const Node as usize, plan));
+                }
+            }
+        }
         if let Some(plan) = preds.plan(&crate::model::Pred { name: String::new(), e, ctx: None }, &[], Part::Whole) {
             inits.push((e as *const Node as usize, plan));
         }
@@ -6443,7 +6563,7 @@ pub fn compile(model: &crate::model::Model, cache: bool) -> Plans {
         constraints,
         steps,
         fn_memo,
-        inits: Rc::new(InitPlans { fn_memo, list: inits, n: Counters::default(), blank: StateData::blank(model.vars.len()), rec_on: Cell::new(false), rec: RefCell::new(Rec::default()), meas: Meas::new() }),
+        inits: Rc::new(InitPlans { fn_memo, list: inits, given, n: Counters::default(), blank: StateData::blank(model.vars.len()), rec_on: Cell::new(false), rec: RefCell::new(Rec::default()), meas: Meas::new() }),
         n: Counters::default(),
         blank: StateData::blank(model.vars.len()),
         cache: if with_cache { Some(RefCell::new(Table::new(cache_budget()))) } else { None },
@@ -6482,12 +6602,29 @@ impl InitPlans {
             return None;
         }
         let _run = self.fn_memo.then(|| ev.plan_scope());
-        let cx = Cx { ev, f: &p.frame, cur: s, nxt: &self.blank, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: false, meas: &self.meas, cur_ids: &[], out: None, vals: None, fpx: None, call: None };
+        let cx = self.cx(ev, p, s, nv);
         pred_value(p, &cx, &self.n)
+    }
+    /// The value of `e`, what a variable is given in the initial predicate, in the state `s` as far as it
+    /// is made; None for the tree-walker to find.
+    pub fn run_given(&self, ev: &Evaluator, e: N, s: &StateData, nv: usize) -> Option<Value> {
+        let key = e as *const Node as usize;
+        let p = &self.given.iter().find(|(k, _)| *k == key)?.1;
+        if p.use_.off.get() {
+            return None;
+        }
+        let _run = self.fn_memo.then(|| ev.plan_scope());
+        let f0 = self.n.fallbacks.get();
+        let r = (p.run)(&self.cx(ev, p, s, nv));
+        p.use_.note(self.n.fallbacks.get() - f0);
+        r.ok()
+    }
+    fn cx<'a>(&'a self, ev: &'a Evaluator, p: &'a PredPlan, s: &'a StateData, nv: usize) -> Cx<'a> {
+        Cx { ev, f: &p.frame, cur: s, nxt: &self.blank, nv: nv as i64, fallbacks: &self.n.fallbacks, cache: None, rec_on: &self.rec_on, rec: &self.rec, cache_always: false, meas: &self.meas, cur_ids: &[], out: None, vals: None, fpx: None, call: None }
     }
     /// Whether some part of the initial predicate has a plan.
     pub fn has_inits(&self) -> bool {
-        !self.list.is_empty()
+        !self.list.is_empty() || !self.given.is_empty()
     }
 }
 

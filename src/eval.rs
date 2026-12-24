@@ -144,6 +144,8 @@ impl StateData {
 }
 
 // ---------- contexts ----------
+/// What may find the value of an expression in place of the evaluator.
+pub(crate) type Find<'a> = dyn Fn(N) -> Option<Value> + 'a;
 pub type C = Option<Rc<Ctx>>;
 pub enum Bind {
     Val(Value),
@@ -1984,22 +1986,7 @@ impl Evaluator {
         if def.params.is_empty() && def.inst.is_none() {
             let body = def.body.get().unwrap();
             if base.is_none() {
-                if let Some(v) = def.cache.borrow().as_ref() {
-                    return Ok(v.clone());
-                }
-                check_stack()?;
-                let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
-                // (the strings a constant definition makes have their place in TLC's order: `intern::arm_late`)
-                let _in_const = (late_waits() && crate::modules::def_level(def) == 0).then(InConst::enter);
-                let v = self.eval(body, &None)?;
-                // (only a definition TLC takes for a constant is one, `def_constant`: reads that a delayed
-                // value will make later are not counted yet)
-                // (nor what a worker evaluates while the state goes back to the sequential search: it may hold
-                // a string id private to the worker, `intern::slow_id`)
-                if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_constant(def) && self.kl.get() == 0 && !impure_pending() {
-                    *def.cache.borrow_mut() = Some(v.clone());
-                }
-                return Ok(v);
+                return self.eval_plain_def(def, body, &|_| None);
             }
             check_stack()?;
             return self.eval(body, &base);
@@ -2172,7 +2159,31 @@ impl Evaluator {
     /// (Not inside an instance, where a constant stands for what the instance substitutes for it, and
     /// not a set whose evaluation read a register after all or left something to evaluate later, as
     /// for `member_set`.)
-    fn init_set(&self, n: N, ctx: &C) -> R<Rc<SetV>> {
+    /// The value of the definition `def` without parameters, in no instance; one that TLC takes for a constant
+    /// is evaluated once. `find`: what may find the value of the body before the evaluator is asked.
+    pub(crate) fn eval_plain_def(&self, def: &'static Def, body: N, find: &Find) -> R<Value> {
+        if let Some(v) = def.cache.borrow().as_ref() {
+            return Ok(v.clone());
+        }
+        check_stack()?;
+        let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
+        // (the strings a constant definition makes have their place in TLC's order: `intern::arm_late`)
+        let _in_const = (late_waits() && crate::modules::def_level(def) == 0).then(InConst::enter);
+        let v = match find(body) {
+            Some(v) => v,
+            None => self.eval(body, &None)?,
+        };
+        // (only a definition TLC takes for a constant is one, `def_constant`: reads that a delayed
+        // value will make later are not counted yet)
+        // (nor what a worker evaluates while the state goes back to the sequential search: it may hold
+        // a string id private to the worker, `intern::slow_id`)
+        if self.st_touch.get() == s0 && self.pr_touch.get() == p0 && crate::modules::def_constant(def) && self.kl.get() == 0 && !impure_pending() {
+            *def.cache.borrow_mut() = Some(v.clone());
+        }
+        Ok(v)
+    }
+    /// `find`: what may find its value before the evaluator is asked.
+    fn init_set(&self, n: N, ctx: &C, find: &Find) -> R<Rc<SetV>> {
         if !self.init_mode.get() || base_of(ctx).is_some() {
             return self.eval_set(n, ctx);
         }
@@ -2183,7 +2194,10 @@ impl Evaluator {
             }
         }
         let (s0, p0) = (self.st_touch.get(), self.pr_touch.get());
-        let s = self.eval_set(n, ctx)?;
+        let s = match find(n) {
+            Some(Value::Set(s)) => s,
+            _ => self.eval_set(n, ctx)?,
+        };
         let mut m = self.init_sets.borrow_mut();
         if !m.contains_key(&key) {
             let same = crate::modules::closed(n) && self.st_touch.get() == s0 && self.pr_touch.get() == p0 && !delayed(&Value::Set(s.clone()));
@@ -3812,6 +3826,68 @@ impl Evaluator {
         }
     }
 
+    /// The variable `tgt`, which has no value, is given that of `rhs` (`eq`: `x = rhs`), or each element of it
+    /// in turn (`x \in rhs`).
+    pub(crate) fn assign(&self, eq: bool, rhs: N, tgt: usize, ctx: &C, find: &Find, k: &mut dyn FnMut() -> R<()>) -> R<()> {
+        let arr = self.target_state();
+        if eq {
+            let v = match find(rhs) {
+                Some(v) => v,
+                None => self.eval(rhs, ctx)?,
+            };
+            let v = self.settle(v)?;
+            arr.set(tgt, v);
+            self.n_assigned.set(self.n_assigned.get() + 1);
+            let r = k();
+            arr.set(tgt, Value::Undef);
+            self.n_assigned.set(self.n_assigned.get() - 1);
+            return r;
+        }
+        let s = self.init_set(rhs, ctx, find)?;
+        if self.generating() {
+            return self.gen_assign(&arr, tgt, &s, k);
+        }
+        // The filter of a set that is never built is not built here either, as in TLC
+        // (SetPredValue.elements): each element of that set is tested as it comes,
+        // with the variable unassigned as it is when a filter is enumerated first.
+        let test = s.unbuilt_filter();
+        let es = match test {
+            Some(f) => f.s.walk()?,
+            None => s.pass()?,
+        };
+        self.n_assigned.set(self.n_assigned.get() + 1);
+        let mut r = Ok(());
+        match (es, test) {
+            (Elems::Kept(es), None) => {
+                for x in es {
+                    arr.set(tgt, self.settle(x.clone())?);
+                    r = k();
+                    if r.is_err() {
+                        break;
+                    }
+                }
+            }
+            (es, _) => {
+                r = es
+                    .until(&mut |x| {
+                        if let Some(f) = test {
+                            arr.set(tgt, Value::Undef);
+                            if !self.filter_test(f, x)? {
+                                return Ok(false);
+                            }
+                        }
+                        arr.set(tgt, self.settle(x.clone())?);
+                        k()?;
+                        Ok(false)
+                    })
+                    .map(|_| ())
+            }
+        }
+        arr.set(tgt, Value::Undef);
+        self.n_assigned.set(self.n_assigned.get() - 1);
+        r
+    }
+
     /// Enumerate all ways of satisfying `e`, assigning unassigned target variables (primed variables in
     /// next-state mode, unprimed variables in init mode). Calls k for each satisfying (partial) assignment.
     pub fn enumerate(&self, e: N, ctx: &C, k: &mut dyn FnMut() -> R<()>) -> R<()> {
@@ -3925,73 +4001,10 @@ impl Evaluator {
                 K::If => {
                     return if self.eval_bool(&a[0], ctx)? { self.enumerate(&a[1], ctx, k) } else { self.enumerate(&a[2], ctx, k) };
                 }
-                K::Eq => {
+                K::Eq | K::In => {
                     let tgt = self.target_var(&a[0], ctx)?;
-                    if tgt >= 0 {
-                        let arr = self.target_state();
-                        let tgt = tgt as usize;
-                        if arr.is_undef(tgt) {
-                            let v = self.eval(&a[1], ctx)?;
-                            let v = self.settle(v)?;
-                            arr.set(tgt, v);
-                            self.n_assigned.set(self.n_assigned.get() + 1);
-                            let r = k();
-                            arr.set(tgt, Value::Undef);
-                            self.n_assigned.set(self.n_assigned.get() - 1);
-                            return r;
-                        }
-                    }
-                }
-                K::In => {
-                    let tgt = self.target_var(&a[0], ctx)?;
-                    if tgt >= 0 {
-                        let arr = self.target_state();
-                        let tgt = tgt as usize;
-                        if arr.is_undef(tgt) {
-                            let s = self.init_set(&a[1], ctx)?;
-                            if self.generating() {
-                                return self.gen_assign(&arr, tgt, &s, k);
-                            }
-                            // The filter of a set that is never built is not built here either, as in TLC
-                            // (SetPredValue.elements): each element of that set is tested as it comes,
-                            // with the variable unassigned as it is when a filter is enumerated first.
-                            let test = s.unbuilt_filter();
-                            let es = match test {
-                                Some(f) => f.s.walk()?,
-                                None => s.pass()?,
-                            };
-                            self.n_assigned.set(self.n_assigned.get() + 1);
-                            let mut r = Ok(());
-                            match (es, test) {
-                                (Elems::Kept(es), None) => {
-                                    for x in es {
-                                        arr.set(tgt, self.settle(x.clone())?);
-                                        r = k();
-                                        if r.is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                                (es, _) => {
-                                    r = es
-                                        .until(&mut |x| {
-                                            if let Some(f) = test {
-                                                arr.set(tgt, Value::Undef);
-                                                if !self.filter_test(f, x)? {
-                                                    return Ok(false);
-                                                }
-                                            }
-                                            arr.set(tgt, self.settle(x.clone())?);
-                                            k()?;
-                                            Ok(false)
-                                        })
-                                        .map(|_| ())
-                                }
-                            }
-                            arr.set(tgt, Value::Undef);
-                            self.n_assigned.set(self.n_assigned.get() - 1);
-                            return r;
-                        }
+                    if tgt >= 0 && self.target_state().is_undef(tgt as usize) {
+                        return self.assign(*kind == K::Eq, &a[1], tgt as usize, ctx, &|_| None, k);
                     }
                 }
                 K::Unchanged => {

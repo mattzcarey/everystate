@@ -2139,6 +2139,12 @@ impl<'a> Checker<'a> {
                 _ => a.e.loc,
             };
             let at = loc_str(&loc, &a.module.to_string());
+            // (one that fails, or does not hold, is the evaluator's to report)
+            let plan = self.cond_plan(&crate::compile::Cond::State(a.e), &None);
+            if plan.is_some_and(|p| self.eval_cond(&p, &self.empty, None) == Some(true)) {
+                continue;
+            }
+            ev.set_state(&self.empty, None);
             match ev.eval(a.e, &None) {
                 Err(e) => {
                     let mut r = match *e {
@@ -3894,11 +3900,19 @@ impl InitEnum<'_> {
             // enumeration goes on from it, with the values given so far, and reads no variable given later
             _ if ctx.is_none() => {
                 let parts = self.given(e);
+                // (what a variable is given has a plan too)
+                let go = |k: &mut dyn FnMut() -> R<()>| match &e.e {
+                    E::Op(op @ (K::Eq | K::In), a) => match crate::eval::plain_var(&a[0], ctx) {
+                        Some(i) if self.buf.is_undef(i as usize) => ev.assign(*op == K::Eq, &a[1], i as usize, ctx, &|n| plans.run_given(ev, n, self.buf, self.nvars), k),
+                        _ => ev.enumerate(e, ctx, k),
+                    },
+                    _ => ev.enumerate(e, ctx, k),
+                };
                 // (most models: no invariant has such a part)
                 if parts.is_empty() {
-                    return ev.enumerate(e, ctx, k);
+                    return go(k);
                 }
-                ev.enumerate(e, ctx, &mut || {
+                go(&mut || {
                     let n = ev.init_held.borrow().len();
                     ev.init_held.borrow_mut().extend_from_slice(&parts);
                     let r = k();
