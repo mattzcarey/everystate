@@ -97,6 +97,7 @@ fn locals(sc: &Rc<Sc>) -> impl Iterator<Item = Local<'_>> {
     std::iter::successors(Some(sc), |s| s.next.as_ref()).filter_map(move |s| match &s.k {
         // (every compiled use holds a reference to `ce`)
         ScK::Arg { name, node, sc, bd: ArgBd::ByName { ce, cache, .. } } => Some(Local { id: Rc::as_ptr(s), name: *name, expr: (node, sc), param: true, kept: cache.is_some() && Rc::strong_count(ce) > 1 }),
+        ScK::OpArg { name, node, sc } => Some(Local { id: Rc::as_ptr(s), name: *name, expr: (node, sc), param: true, kept: false }),
         ScK::Let { d, ce, head, root, .. } => {
             if !in_root && (*head || *root) {
                 (group, in_root) = (s, *root);
@@ -126,10 +127,14 @@ fn used_by<'a>(exprs: impl IntoIterator<Item = Expr<'a>>, enabled: bool) -> Vec<
     used
 }
 /// The highest level of the expressions and of what their local names stand for.
-fn level<'a>(exprs: impl IntoIterator<Item = Expr<'a>>) -> i8 {
+pub(super) fn level<'a>(exprs: impl IntoIterator<Item = Expr<'a>>) -> i8 {
     let mut own = 0;
     let used = used_by(exprs.into_iter().inspect(|e| own = own.max(level_of(e.0))), false);
     used.iter().map(|l| level_of(l.expr.0)).fold(own, i8::max)
+}
+/// Does a local name used in `e` stand for something that reads the next state?
+pub(super) fn reads_next(e: N, sc: &Rc<Sc>) -> bool {
+    used_by([(e, sc)], true).iter().any(|l| level_of(l.expr.0) >= 2)
 }
 /// May the left side `e` be a primed variable, or a name for one (`Evaluator::target_var`)?
 pub(super) fn assignable(mut e: Expr) -> bool {

@@ -6688,5 +6688,575 @@
   "exit": 77,
   "generated": null,
   "distinct": null
+ },
+ "generated-union-overlap": {
+  "exit": 0,
+  "generated": 16,
+  "distinct": 3
+ },
+ "generated-union-state": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 4
+ },
+ "generated-union-of-enumerations": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-definition": {
+  "exit": 0,
+  "generated": 16,
+  "distinct": 3
+ },
+ "generated-union-let-used-before": {
+  "exit": 0,
+  "generated": 16,
+  "distinct": 3
+ },
+ "generated-union-exists": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-tlceval": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-nested": {
+  "exit": 0,
+  "generated": 13,
+  "distinct": 3
+ },
+ "generated-union-nested-first": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 3
+ },
+ "generated-union-compared": {
+  "exit": 0,
+  "generated": 17,
+  "distinct": 4
+ },
+ "generated-union-cup": {
+  "exit": 0,
+  "generated": 19,
+  "distinct": 3
+ },
+ "generated-union-cap": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
+ },
+ "generated-union-diff": {
+  "exit": 0,
+  "generated": 7,
+  "distinct": 2
+ },
+ "generated-union-filter": {
+  "exit": 0,
+  "generated": 10,
+  "distinct": 3
+ },
+ "generated-union-functions": {
+  "exit": 0,
+  "generated": 251,
+  "distinct": 10
+ },
+ "generated-union-records": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 4
+ },
+ "generated-union-product": {
+  "exit": 0,
+  "generated": 21,
+  "distinct": 4
+ },
+ "generated-function-or": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-late": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-exists": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-recursive": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-let": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-literal": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-operator": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 2
+ },
+ "generated-function-assigns": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
+ },
+ "generated-function-assigns-recursive": {
+  "exit": 0,
+  "generated": 7,
+  "distinct": 3
+ },
+ "generated-function-primed": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
+ },
+ "generated-function-except": {
+  "exit": 0,
+  "generated": 1,
+  "distinct": 1
+ },
+ "generated-union-initial": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 2
+ },
+ "compiled-assigned-twice": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "compiled-assigned-twice-in-or": {
+  "exit": 0,
+  "generated": 8,
+  "distinct": 5
+ },
+ "compiled-constant-definition": {
+  "exit": 12,
+  "generated": null,
+  "distinct": null
+ },
+ "compiled-constant-definition-action": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 2
+ },
+ "compiled-constant-definition-error": {
+  "exit": 76,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-constant-definition-error-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-constant-definition-error-primed": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-constant-definition-primed": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-enabled": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-enabled-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-enabled-angle": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-enabled-angle-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-enabled-bound": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-enabled-bound-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-enabled-in-filter": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-enabled-in-filter-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-enabled-of-invariant": {
+  "exit": 12,
+  "generated": null,
+  "distinct": null
+ },
+ "compiled-enabled-of-invariant-action": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 2
+ },
+ "compiled-fairness-angle": {
+  "exit": 0,
+  "generated": 113,
+  "distinct": 40
+ },
+ "compiled-fairness-enabled": {
+  "exit": 0,
+  "generated": 113,
+  "distinct": 40
+ },
+ "compiled-fairness-leads-to": {
+  "exit": 0,
+  "generated": 113,
+  "distinct": 40
+ },
+ "compiled-fairness-strong": {
+  "exit": 0,
+  "generated": 113,
+  "distinct": 40
+ },
+ "compiled-fairness-strong-needed": {
+  "exit": 13,
+  "generated": 113,
+  "distinct": 40
+ },
+ "compiled-fairness-weak": {
+  "exit": 0,
+  "generated": 113,
+  "distinct": 40
+ },
+ "compiled-fairness-weak-fails": {
+  "exit": 13,
+  "generated": 113,
+  "distinct": 40
+ },
+ "compiled-filter-error": {
+  "exit": 76,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-filter-error-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-filter-error-primed": {
+  "exit": 255,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-filter-functions": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-filter-functions-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-filter-functions-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-filter-subset": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-filter-subset-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-filter-subset-choose": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-filter-subset-choose-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-filter-subset-choose-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-filter-subset-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-filter-tuple-pattern": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-filter-tuple-pattern-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-filter-tuple-pattern-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-fold-lambda": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-fold-lambda-action": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-fold-lambda-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-fold-operator": {
+  "exit": 12,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-fold-operator-action": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-fold-operator-primed": {
+  "exit": 0,
+  "generated": 3,
+  "distinct": 3
+ },
+ "compiled-fold-seq": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-fold-seq-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-fold-seq-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-function-of-tuple": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-function-of-tuple-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-function-of-tuple-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-function-of-two": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-function-of-two-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-function-of-two-except": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-function-of-two-except-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-function-of-two-except-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-function-of-two-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-function-operand": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-function-operand-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-function-operand-primed": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-initial-error": {
+  "exit": 75,
+  "generated": 1,
+  "distinct": 1
+ },
+ "compiled-initial-filter": {
+  "exit": 0,
+  "generated": 18,
+  "distinct": 18
+ },
+ "compiled-initial-filter-depends": {
+  "exit": 0,
+  "generated": 22,
+  "distinct": 17
+ },
+ "compiled-initial-functions": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 3
+ },
+ "compiled-initial-records": {
+  "exit": 0,
+  "generated": 8,
+  "distinct": 4
+ },
+ "compiled-initial-twice": {
+  "exit": 0,
+  "generated": 2,
+  "distinct": 1
+ },
+ "compiled-operator-argument": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-operator-argument-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-operator-argument-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-operator-of-operator": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-operator-of-operator-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-operator-of-operator-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-record-set": {
+  "exit": 12,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-record-set-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-record-set-member": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-record-set-member-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-record-set-member-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
+ },
+ "compiled-record-set-primed": {
+  "exit": 0,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-replaced-constant": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-replaced-constant-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-replaced-constant-primed": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-select-seq": {
+  "exit": 12,
+  "generated": 5,
+  "distinct": 5
+ },
+ "compiled-select-seq-action": {
+  "exit": 0,
+  "generated": 6,
+  "distinct": 6
+ },
+ "compiled-select-seq-primed": {
+  "exit": 0,
+  "generated": 4,
+  "distinct": 4
  }
 }

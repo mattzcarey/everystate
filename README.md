@@ -461,7 +461,7 @@ Checked against it:
 
 - [tlaplus/Examples](https://github.com/tlaplus/Examples), models up to 5 s: 122 of 122 match on
   result and exact state counts.
-- TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 392 of 414 match.
+- TLC's own `test-model` suite, run side by side with `tla2tools.jar`: 391 of 414 match.
 - pstack `statechart` corpus: 33 of 33 outputs byte-identical.
 - [FuzzTLA](https://github.com/tlaplus/model-checker-hardening): in a campaign of 3000 random modules, run with both checkers, everystate agrees with TLC on all 2996 that FuzzTLA compares. FuzzTLA leaves out the 4 where TLC crashes: both checkers crash on 2, and on the other 2 TLC reports an extra error and exits 255 where everystate exits 12 (a known difference). See CONFORMANCE.md.
 

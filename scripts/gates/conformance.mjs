@@ -26,6 +26,16 @@ for (const d of fs.readdirSync(path.join(root, 'specifications'))) {
 }
 const kind = s => ({ ok: 'success', invariant: 'safety failure', 'invariant-init': 'safety failure', 'action-property': 'liveness failure',
   'implied-init': 'liveness failure', deadlock: 'deadlock failure', liveness: 'liveness failure', assumption: 'assumption failure' }[s] ?? s);
+// TLC has since changed what these count as generated, and everystate follows it. The manifest's number
+// is replaced only while it is the one named here.
+const recounted = {
+  // a function applied as a condition goes on once (tlaplus 350f5ea of 2026-12-14, issue 1532)
+  'specifications/byzpaxos/VoteProof.cfg': { was: 318877, now: 27727 },
+};
+for (const c of cases) {
+  const r = recounted[path.relative(root, c.cfg)];
+  if (r && c.exp.totalStates === r.was) c.exp = { ...c.exp, totalStates: r.now };
+}
 const results = [];
 let next = 0;
 async function worker() {

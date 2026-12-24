@@ -20,6 +20,8 @@ argument and otherwise finds it under `$EVERYSTATE_REFS`.
 Models whose upstream runtime is 5 seconds or less: **122 of 122** match on result kind and exact
 generated and distinct state counts.
 
+- `byzpaxos/VoteProof` is held to 27,727 states generated, which is what TLC gives since its build of
+  2026-12-14, and not to the manifest's 318,877 (`recounted` in the script). The distinct states are the same.
 - State depth is not compared: the upstream numbers were recorded with several workers.
 - The script passes `-Dtlc2.tool.impl.Tool.cdot=true`, as the Examples CI does for TLC; two models
   need action composition.
@@ -38,7 +40,7 @@ generated and distinct state counts.
 Each model is run with TLC and with everystate; outcome, state counts and trace length are
 compared. TLC's results are kept in `test/tlc/tlc-cache.json` (TLC 2026.11.06; without `--cache` every
 model is run with live TLC), and the models that do not match are listed in
-`test/tlc/expected-nonpass.txt`, which `npm run gates` enforces in both directions. **392 of 414** match.
+`test/tlc/expected-nonpass.txt`, which `npm run gates` enforces in both directions. **391 of 414** match.
 5 are skipped because TLC itself times out. `pcal/Detlefs` takes about 40 of the 60 seconds allowed and may time out on a
 slower machine; the expected list allows that.
 
@@ -49,6 +51,7 @@ slower machine; the expected list allows that.
 | Java class module override | 1 | `UserModuleOverride` |
 | SANY-only semantic errors | 4 | `suite/test212`, `213`, `214`, `217` |
 | Large assumption suites on TLC value internals (12 of 443 assumptions of `EmptySetEqAssume` and 3 of 510 of `ValueSemanticsAssume` still differ: sets built from values that are not sets, such as `[1 -> 2]`, a record compared with a tuple, error texts for `Seq` and for more than 2^31 elements) | 3 | `EmptySetEqAssume`, `ValueSemanticsAssume`, `KSubsetAssume` |
+| TLC has changed since: a function applied as a condition goes on once ([tlaplus#1532](https://github.com/tlaplus/tlaplus/issues/1532), 2026-12-14). TLC 7c00e6c gives everystate's 116,679 states generated, where the recorded TLC gave 2,337,457 | 1 | `VoteProof/MC` |
 | TLC normalizes sets lazily | 1 | `NormalizationAssume` |
 
 ## pstack `statechart` corpus

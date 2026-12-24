@@ -121,6 +121,8 @@ pub struct FilterSet {
     pub ctx: Option<Rc<Ctx>>,
     pub cur: StateRef,
     pub nxt: Option<StateRef>,
+    /// the predicate as compiled code, with the values of the names it uses
+    pub native: Option<crate::compile::FilterFrame>,
 }
 
 pub enum SetK {
@@ -162,6 +164,10 @@ struct Later {
     elems: OnceCell<Vec<Value>>,
     /// of the functions whose domain the set is (`fcn_shape`)
     shape: OnceCell<FcnShape>,
+    /// the elements as TLC's enumeration gives them, some more than once (`pass`)
+    repeats: OnceCell<Vec<Value>>,
+    /// TLC has made this set an enumeration to compare it (`sort_or_keep`)
+    compared: Cell<bool>,
 }
 
 /// A pass over `SUBSET S` (`SetV::walk`) builds the set while S has at most this many elements and
@@ -202,6 +208,25 @@ impl Elems<'_> {
             }
         }
         Ok(false)
+    }
+}
+/// Calls `emit` with every index vector below `lens`, the last index fastest (none is 0).
+fn odometer(lens: &[usize], mut emit: impl FnMut(&[usize])) {
+    let mut idx = vec![0usize; lens.len()];
+    loop {
+        emit(&idx);
+        let mut k = lens.len();
+        loop {
+            if k == 0 {
+                return;
+            }
+            k -= 1;
+            idx[k] += 1;
+            if idx[k] < lens[k] {
+                break;
+            }
+            idx[k] = 0;
+        }
     }
 }
 /// The elements of a set by position (`SetV::by_index`): of a set of functions, a set of records and
@@ -996,6 +1021,101 @@ impl SetV {
             _ => Ok(Elems::Kept(self.elems()?)),
         }
     }
+    /// The elements for `x' \in S`, each as often as TLC's enumeration of the set gives it (`elements` in
+    /// its UnionValue, SetCupValue and so on), which is how often the action goes on and counts a state as
+    /// generated. TLC makes a set of these kinds an enumeration, sorted and without repetition, only when
+    /// something else asks for that (`\E x \in S` does): until then `UNION {1..2, 2..3}` gives 2 twice.
+    pub fn pass(&self) -> R<Elems<'_>> {
+        if matches!(self.k, SetK::Enum(_) | SetK::Interval(..)) || !self.repeats() || !self.enumerable() {
+            return self.walk();
+        }
+        if self.later().compared.get() {
+            return self.walk();
+        }
+        if let Some(es) = self.later().repeats.get() {
+            return Ok(Elems::Kept(es));
+        }
+        let es = self.compute_pass()?;
+        Ok(Elems::Kept(self.later().repeats.get_or_init(|| es)))
+    }
+    /// Is this a set that TLC goes through piece by piece, so that an element can come more than once?
+    pub fn repeats(&self) -> bool {
+        match &self.k {
+            // (one set that is not sorted stands for a union of what is in it: `union_of`)
+            SetK::Union(ss) => !matches!(&ss[..], [x] if matches!(x.k, SetK::Raw(_))),
+            SetK::Cup(..) => true,
+            SetK::Cap(a, b) => Self::cap_sides(a, b).is_some_and(|(x, _)| x.repeats()),
+            SetK::Diff(a, _) => a.repeats(),
+            SetK::Filter(f) => f.s.repeats(),
+            SetK::FcnSet(_, r) => r.repeats(),
+            SetK::RecSet(_, ss) | SetK::Cross(ss) => ss.iter().any(|x| x.repeats()),
+            _ => false,
+        }
+    }
+    /// The elements of a set that `repeats` and is `enumerable`, in TLC's order.
+    fn compute_pass(&self) -> R<Vec<Value>> {
+        fn all(s: &SetV) -> R<Vec<Value>> {
+            let mut out = vec![];
+            s.pass()?.until(&mut |x| {
+                out.push(x.clone());
+                Ok(false)
+            })?;
+            Ok(out)
+        }
+        // a value for each choice of one element from every component, the last changing fastest
+        fn product(sets: &[&SetV], make: impl Fn(Vec<Value>) -> Value) -> R<Vec<Value>> {
+            let es = sets.iter().map(|s| all(s)).collect::<R<Vec<_>>>()?;
+            let lens: Vec<usize> = es.iter().map(|e| e.len()).collect();
+            if lens.iter().fold(1usize, |n, l| n.saturating_mul(*l)) > 50_000_000 {
+                return bound_err();
+            }
+            let mut out = vec![];
+            if !lens.contains(&0) {
+                odometer(&lens, |idx| out.push(make(idx.iter().zip(&es).map(|(&i, e)| e[i].clone()).collect())));
+            }
+            Ok(out)
+        }
+        let keep = |of: &SetV, test: &dyn Fn(&Value) -> R<bool>| -> R<Vec<Value>> {
+            let mut out = vec![];
+            for x in all(of)? {
+                if test(&x)? {
+                    out.push(x);
+                }
+            }
+            Ok(out)
+        };
+        match &self.k {
+            SetK::Union(ss) => Ok(ss.iter().map(|x| all(x)).collect::<R<Vec<_>>>()?.concat()),
+            SetK::Cup(a, b) => Ok([all(a)?, all(b)?].concat()),
+            SetK::Cap(a, b) => match Self::cap_sides(a, b) {
+                Some((x, y)) => keep(x, &|e| y.contains(e)),
+                None => self.not_enum(),
+            },
+            SetK::Diff(a, b) => keep(a, &|e| Ok(!b.contains(e)?)),
+            SetK::Filter(f) => keep(&f.s, &|e| ev().filter_test(f, e)),
+            SetK::FcnSet(d, r) => {
+                let shape = d.fcn_shape()?;
+                product(&vec![&**r; d.elems()?.len()], |vs| shape.make(vs))
+            }
+            SetK::RecSet(names, ss) => product(&ss.iter().map(|x| &**x).collect::<Vec<_>>(), |vs| Value::Record(Rc::new(RecordV::new(names.clone(), vs)))),
+            SetK::Cross(ss) => product(&ss.iter().map(|x| &**x).collect::<Vec<_>>(), |vs| Value::Tuple(TupleV::rc(vs))),
+            _ => Ok(self.elems()?.to_vec()),
+        }
+    }
+    /// The side of `a \cap b` that is enumerated, and the one that is asked for each element: of two
+    /// sets that can be enumerated, not the one that takes a pass over a set never built; and as TLC, which
+    /// intersects an enumeration or an interval with the other side when it meets one (Reducible.cap).
+    fn cap_sides<'a>(a: &'a Rc<SetV>, b: &'a Rc<SetV>) -> Option<(&'a Rc<SetV>, &'a Rc<SetV>)> {
+        if !a.reducible() && b.reducible() {
+            Some((b, a))
+        } else if a.enumerable() && !(b.enumerable() && a.long_pass()) {
+            Some((a, b))
+        } else if b.enumerable() {
+            Some((b, a))
+        } else {
+            None
+        }
+    }
     fn walk_subsets(&self) -> R<Elems<'_>> {
         Ok(match self.walked()? {
             Some((b, None)) => Elems::Made(Subsets::new(b, 0, b.len())),
@@ -1018,25 +1138,6 @@ impl SetV {
     }
 
     fn compute(&self) -> R<Vec<Value>> {
-        /// Calls `emit` with every index vector below `lens`, the last index fastest (none is 0).
-        fn odometer(lens: &[usize], mut emit: impl FnMut(&[usize])) {
-            let mut idx = vec![0usize; lens.len()];
-            loop {
-                emit(&idx);
-                let mut k = lens.len();
-                loop {
-                    if k == 0 {
-                        return;
-                    }
-                    k -= 1;
-                    idx[k] += 1;
-                    if idx[k] < lens[k] {
-                        break;
-                    }
-                    idx[k] = 0;
-                }
-            }
-        }
         match &self.k {
             SetK::Enum(_) => unreachable!(),
             SetK::Raw(es) => tlc_sort(es.clone()).map_err(|(e, _)| e),
@@ -1135,18 +1236,7 @@ impl SetV {
                 sort_dedup(out)
             }
             SetK::Cap(a, b) => {
-                // (of two sets that can be enumerated, not the one that takes a pass over a set never built)
-                // (and as TLC, which intersects an enumeration or an interval with the other side when
-                // it meets one: Reducible.cap)
-                let (x, y) = if !a.reducible() && b.reducible() {
-                    (b, a)
-                } else if a.enumerable() && !(b.enumerable() && a.long_pass()) {
-                    (a, b)
-                } else if b.enumerable() {
-                    (b, a)
-                } else {
-                    return self.not_enum();
-                };
+                let Some((x, y)) = Self::cap_sides(a, b) else { return self.not_enum() };
                 let mut out = Vec::new();
                 for e in x.elems()? {
                     if y.contains(e)? {
@@ -1997,6 +2087,17 @@ pub fn sort_dedup(a: Vec<Value>) -> R<Vec<Value>> {
 fn sort_or_keep(a: Vec<Value>, made: bool) -> Result<Vec<Value>, (Option<Box<Fail>>, Vec<Value>)> {
     if a.len() < 2 {
         return Ok(a);
+    }
+    // (TLC's sort compares each element but the first with those before it, and a set that is compared
+    // keeps the enumeration it makes of itself for that: `SetV::pass`)
+    if matches!(a[0], Value::Set(_)) {
+        for x in &a[1..] {
+            if let Value::Set(s) = x {
+                if !s.reducible() && s.repeats() {
+                    s.later().compared.set(true);
+                }
+            }
+        }
     }
     let (mut sorted, mut alike) = (true, true);
     for i in 1..a.len() {
