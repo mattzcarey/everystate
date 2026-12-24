@@ -1733,4 +1733,79 @@ Next == ${next}`) })),
     'ignored-operator-let-chain': 'Id(DropLet2(L)) => <>(x = 1)',
   }).map(([n, p]) => ({ name: 'translate-' + n, cfg: 'SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n',
     tla: m('Translate', 'Integers, Sequences', `VARIABLE x\nNone == {}\nErr == Head(<<>>) = x\nBad == Head(<<>>) = 1\nEmpty == \\E q \\in {} : x = q\nId(p) == p\nDropV(v) == FALSE\nL(p) == x\nDrop(P(_)) == FALSE\nDrop2(P(_)) == Drop(P)\nDropL(P(_)) == Drop(LAMBDA p : P(p))\nDropLet(P(_)) == LET Q(z) == P(z) IN FALSE\nDropLet2(P(_)) == LET Q == P(1)  R == Q IN FALSE\nRECURSIVE Down(_)\nDown(n) == IF n = 0 THEN x = 1 ELSE Down(n - 1)\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nProp == ${p}`) })),
+  // What the compiler took over after 0.4.14: each as an invariant, and most also as a condition of the action
+  ...Object.entries({
+    'enabled': 'ENABLED (a < 2 /\\ Up)',
+    'enabled-angle': 'ENABLED <<a\' \\in {a, 2} /\\ UNCHANGED <<s, f>>>>_a',
+    // (Small holds in every state, and not in every next state the ENABLED tries)
+    'enabled-of-invariant': '~ENABLED (a\' \\in {a, 7} /\\ UNCHANGED <<s, f>> /\\ ~Small\')',
+    'enabled-in-filter': '{i \\in 0..3 : ENABLED (a\' = i /\\ a\' > a /\\ UNCHANGED <<s, f>>)} # {3}',
+    'enabled-bound': '\\A i \\in 0..2 : ENABLED (a = i /\\ Up) => i < 2',
+    'fold-lambda': 'FoldSet(LAMBDA x, y : x + y + a, 0, s) < 6',
+    'fold-operator': 'FoldFunction(+, 0, f) + FoldFunctionOnSet(Mix, a, f, s \\cap {0, 1}) < 9',
+    'fold-seq': 'FoldLeft(LAMBDA x, y : x * 2 + y, a, <<f[0], a, 1>>) < 21',
+    'select-seq': 'LET Over(x) == x > a IN Len(SelectSeq(<<f[0], f[1], 2, 3>>, Over)) > 1',
+    'operator-argument': 'Twice(AddA, 1) + Twice(LAMBDA x : x + f[1], a) < 9',
+    'operator-of-operator': 'LET G(x) == x + a  H(x) == Twice(G, x) IN Twice(H, 0) < 8',
+    'filter-subset': '\\A t \\in {t \\in SUBSET (0..3) : Cardinality(t) = 2 /\\ a \\in t} : t # {a, a + 1} \\/ a < 2',
+    'filter-subset-choose': '(CHOOSE t \\in {t \\in SUBSET (0..3) : a \\in t /\\ Cardinality(t) > 1} : TRUE) # {2, 0}',
+    'filter-functions': '\\E g \\in {g \\in [0..1 -> 0..2] : g[0] + g[1] = a + 2} : g[0] > a',
+    'filter-tuple-pattern': 'Cardinality({<<x, y>> \\in (0..2) \\X (0..2) : x + y = a + 1}) # 2 \\/ a = 0',
+    'filter-error': '\\A t \\in {t \\in SUBSET (0..2) : IF t = {2} /\\ a = 2 THEN Head(<<>>) ELSE a \\in t} : t # {}',
+    'record-set': 'Cardinality([y : s, x : 0..a, w : {a}]) < 9',
+    'record-set-member': '[x |-> a, y |-> f[a % 2]] \\in [y : 0..3, x : 0..1]',
+    'function-of-two': '[x, y \\in 0..2 |-> x * y + a][a, 2] < 6',
+    'function-of-two-except': '[[x \\in 0..1, y \\in 0..2 |-> x + y] EXCEPT ![1, a] = @ + 2][1, a] < 5',
+    'function-of-tuple': '[<<x, y>> \\in {<<0, 1>>, <<1, a>>} |-> x + y][1, a] < 3',
+    'function-operand': 'Apply(Shift(a), 1) + Apply(f, a % 2) < 6',
+    'replaced-constant': 'K + Apply(KF, a) + KOp(a) < 9',
+    'constant-definition': 'Table[a] < 4',
+    'constant-definition-error': 'a < 2 \\/ Broken[1] = 1',
+  }).flatMap(([n, e]) => [
+    ['', `/\\ a < 2 /\\ Up`, e],
+    ['-action', `/\\ a < 2 /\\ Up /\\ (${e})`, 'TRUE'],
+    ['-primed', `/\\ a < 2 /\\ Up /\\ (Cond)'`, 'Small'],
+  ].filter(([k]) => !(k === '-primed' && e.includes('ENABLED'))).map(([k, next, inv]) => ({
+    name: 'compiled-' + n + k, cfg: INV + 'INVARIANT Small\nCONSTANTS\n  K <- KDef\n  KF <- KFDef\n  KOp <- KOpDef\n',
+    tla: m('Compiled', 'Integers, Sequences, FiniteSets, FiniteSetsExt, SequencesExt, Functions', `CONSTANTS K, KF, KOp(_)
+VARIABLES a, s, f
+KDef == 1 + 1
+KFDef == [i \\in 0..2 |-> i + 1]
+KOpDef(x) == x + 1
+Table == [i \\in 0..2 |-> Cardinality({t \\in SUBSET (0..2) : i \\in t /\\ Cardinality(t) > i})]
+Broken == [i \\in 1..2 |-> Head(<<>>)]
+Mix(x, y) == x + 2 * y
+AddA(x) == x + a
+Twice(Op(_), x) == Op(Op(x))
+Shift(k) == [i \\in 0..2 |-> f[i % 2] + k]
+Apply(g, x) == g[x]
+Small == a <= 2
+Up == a' = a + 1 /\\ s' = s \\cup {a} /\\ f' = [f EXCEPT ![a % 2] = a + 1]
+Init == a = 0 /\\ s \\in {{0}, {1, 2}} /\\ f = [i \\in 0..1 |-> i]
+Cond == ${e}
+Next == ${next}
+Inv == ${inv}`) }))),
+  // A variable given a value twice, and initial states from filters, record sets and functions of several names
+  ...Object.entries({
+    'assigned-twice': ['x = 0 /\\ y = 0', "x' \\in 0..2 /\\ x' \\in {x + 1, 5} /\\ y' = x' /\\ y' = (IF x > 0 THEN 2 ELSE 1)"],
+    'assigned-twice-in-or': ['x = 0 /\\ y = 0', "x' = (x + 1) % 3 /\\ (y' = 0 \\/ y' = 1) /\\ (x' = 1 \\/ y' = 1)"],
+    'initial-filter': ['x \\in {t \\in SUBSET (0..3) : Cardinality(t) = 2} /\\ y = Cardinality(x)', 'y > 0 /\\ y\' = y - 1 /\\ x\' = x'],
+    'initial-filter-depends': ['y \\in 0..2 /\\ x \\in {t \\in SUBSET (0..2) : y \\in t}', 'y > 0 /\\ y\' = y - 1 /\\ x\' = x'],
+    'initial-records': ['x \\in [n : 0..1, m : {2, 3}] /\\ y = x.n', 'x\' = [x EXCEPT !.n = 1 - @] /\\ y\' = x\'.n'],
+    'initial-functions': ['x = [i \\in 0..1, j \\in 0..1 |-> i + j] /\\ y \\in {x[1, 1], x[0, 1]}', 'x\' = [x EXCEPT ![0, 0] = 1] /\\ y\' = x\'[0, 0]'],
+    'initial-twice': ['x \\in 0..3 /\\ y = x + 1 /\\ x \\in {1, 2, 7} /\\ y = 3', 'UNCHANGED <<x, y>>'],
+    'initial-error': ['x \\in 0..1 /\\ y = (IF x = 1 THEN Head(<<>>) ELSE 0)', 'UNCHANGED <<x, y>>'],
+  }).map(([n, [init, next]]) => ({ name: 'compiled-' + n, cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n',
+    tla: m('CompiledInit', 'Integers, Sequences, FiniteSets', `VARIABLES x, y\nInit == ${init}\nNext == ${next}`) })),
+  // Fairness and temporal formulas: the conditions are compiled once they have been asked for a few times
+  ...Object.entries({
+    'weak': ['WF_vars(Up)', '<>(a = 4)'],
+    'weak-fails': ['WF_vars(a < 3 /\\ Up)', '<>(a = 4)'],
+    'strong': ['WF_vars(Flip) /\\ SF_vars(b = 1 /\\ Up)', '<>(a = 4)'],
+    'strong-needed': ['WF_vars(Flip) /\\ WF_vars(b = 1 /\\ Up)', '<>(a = 4)'],
+    'angle': ['WF_vars(Next)', '[]<><<Next>>_vars'],
+    'enabled': ['WF_vars(Up) /\\ WF_vars(Flip)', '[](ENABLED Up => <>~ENABLED (a < 3 /\\ Up))'],
+    'leads-to': ['WF_vars(Flip) /\\ WF_vars(Up)', '\\A i \\in 0..3 : (a = i /\\ Cardinality({t \\in SUBSET (0..2) : i \\in t}) > 0) ~> a > i'],
+  }).map(([n, [fair, prop]]) => ({ name: 'compiled-fairness-' + n, cfg: 'SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n',
+    tla: m('CompiledLive', 'Integers, FiniteSets', `VARIABLES a, b, c\nvars == <<a, b, c>>\nUp == a < 4 /\\ a' = a + 1 /\\ UNCHANGED <<b, c>>\nFlip == b' = 1 - b /\\ UNCHANGED <<a, c>>\nTick == c' = (c + 1) % 4 /\\ UNCHANGED <<a, b>>\nNext == Up \\/ Flip \\/ Tick\nInit == a = 0 /\\ b = 0 /\\ c = 0\nSpec == Init /\\ [][Next]_vars /\\ ${fair}\nProp == ${prop}`) })),
 ];

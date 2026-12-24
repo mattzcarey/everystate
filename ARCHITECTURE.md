@@ -491,6 +491,23 @@ Code that reads the next state while the step cache records has to note what tha
 assigned as a change of the parent's value, or left `UNCHANGED`, was not read for it
 (`written-in-unchanged-read-by-the-step-cache` in `test/regress/cases.mjs`).
 
+What is asked once per state or step outside the actions is compiled by itself (`PredComp`): the conditions
+of fairness and of temporal formulas (`CondPlans`; an atom of `liveness.rs` only from its 16th evaluation on,
+`COMPILE_AT`, since many are asked a handful of times), what the initial predicate gives a variable
+(`InitPlans::given`; the enumeration itself stays with `InitEnum`), an assumption, and the value of a constant
+definition (`constant`). An assumption's plan is believed only when it says TRUE.
+
+`ENABLED A` is a search for one successor with a next state of its own, stopped at the first
+(`Comp::enabled`). Inside it nothing holds that was known about the state outside: an invariant that this state
+satisfies says nothing of `Inv'` for a next state that `ENABLED` tries, so the invariants taken as TRUE
+(`held`) are put aside while it is compiled (`compiled-enabled-of-invariant` in `test/regress/cases.mjs`).
+
+An operator given as an argument, by name or as a LAMBDA, is compiled where a definition applies it
+(`ScK::OpArg`), and handed to the built-in operators that take one, `FoldSet`, `SelectSeq` and the others in
+`applies`, as a closure (`NativeOp`), which holds the frame only while that operator runs. A filter that is
+gone through later (`FilterSet`, over a `SUBSET` or a set of functions) outlives the run, so it gets a copy of
+the frame (`FilterFrame`), and decides by the tree-walker for good once its compiled predicate has failed.
+
 The plan of an action property has two parts, `A` and `UNCHANGED v`, and evaluates each definition without
 parameters once per run. For the values that a refinement gives the variables of the other specification
 it also keeps the last two results by the values of the variables read (`Kept`): the steps from one state
