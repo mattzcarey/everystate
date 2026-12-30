@@ -491,6 +491,23 @@ Code that reads the next state while the step cache records has to note what tha
 assigned as a change of the parent's value, or left `UNCHANGED`, was not read for it
 (`written-in-unchanged-read-by-the-step-cache` in `test/regress/cases.mjs`).
 
+What is asked once per state or step outside the actions is compiled by itself (`PredComp`): the conditions
+of fairness and of temporal formulas (`CondPlans`; an atom of `liveness.rs` only from its 16th evaluation on,
+`COMPILE_AT`, since many are asked a handful of times), what the initial predicate gives a variable
+(`InitPlans::given`; the enumeration itself stays with `InitEnum`), an assumption, and the value of a constant
+definition (`constant`). An assumption's plan is believed only when it says TRUE.
+
+`ENABLED A` is a search for one successor with a next state of its own, stopped at the first
+(`Comp::enabled`). Inside it nothing holds that was known about the state outside: an invariant that this state
+satisfies says nothing of `Inv'` for a next state that `ENABLED` tries, so the invariants taken as TRUE
+(`held`) are put aside while it is compiled (`compiled-enabled-of-invariant` in `test/regress/cases.mjs`).
+
+An operator given as an argument, by name or as a LAMBDA, is compiled where a definition applies it
+(`ScK::OpArg`), and handed to the built-in operators that take one, `FoldSet`, `SelectSeq` and the others in
+`applies`, as a closure (`NativeOp`), which holds the frame only while that operator runs. A filter that is
+gone through later (`FilterSet`, over a `SUBSET` or a set of functions) outlives the run, so it gets a copy of
+the frame (`FilterFrame`), and decides by the tree-walker for good once its compiled predicate has failed.
+
 The plan of an action property has two parts, `A` and `UNCHANGED v`, and evaluates each definition without
 parameters once per run. For the values that a refinement gives the variables of the other specification
 it also keeps the last two results by the values of the variables read (`Kept`): the steps from one state
@@ -565,10 +582,19 @@ point by point by a compiled copy of the constructor's body where it has no cont
 Such a function is the value of `f` in `f[x]` only: any other use of the parameter evaluates the argument
 in full (`by_name` with `whole`), and a definition that reads the next state is left to the tree-walker.
 A recursive function, `SA[b \in S] == ... SA[c] ...`, is compiled in the frame of the code around it (`LoopFn`,
-`loop_app`): an application inside its body saves the slots of the body and puts them back. In an action
-the enumerator enters the body of a function that is applied as a condition and goes on once for every way
-of satisfying it, so there the compiled body counts the ways (`LoopBody::Ways`; also for a function that is
-not recursive).
+`loop_app`): an application inside its body saves the slots of the body and puts them back.
+
+A function applied as a condition in an action, `F[x]`, is a value there and the action goes on once, in
+however many ways its body is TRUE. Only where the body reads the next state (it may assign) does the
+enumerator enter it, as for an operator. That is TLC since its build of 2026-12-14 (commit 350f5ea, issue
+1532); before, and still for initial states, it enters the body of every function that is not built.
+
+`x' \in S` goes on once for every element that TLC's enumeration of `S` gives, and that is not the number
+of elements where `S` is a `UNION`, a `\cup` or a `\cap`, `\`, filter, product, set of records or of functions
+made from one, and TLC keeps it as such: it goes through the parts one after the other, and an element of
+two parts comes twice (`SetV::pass`, against `walk`, which gives each once and in order, as `\E` does in
+TLC too). TLC makes such a set an enumeration when it compares it, which it does to sort a set it is in:
+all but the first element of `{A, B}` are compared (`Later::compared`).
 A recursive definition that takes the elements of a set one at a time,
 `Op(.., S, ..) == IF S = {} THEN base ELSE LET x == CHOOSE x \in S : TRUE IN item + Op(.., S \ {x}, ..)`
 with the call on either side and for `+` any operator of two values that a standard module implements

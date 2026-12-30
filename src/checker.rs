@@ -990,6 +990,8 @@ pub struct Checker<'a> {
     nxt_spare: Cell<Option<StateRef>>,
     /// the compiled actions and invariants (see compile.rs); None with EVERYSTATE_EVAL=tree
     plans: Option<crate::compile::Plans>,
+    /// the same for the predicates of the temporal properties, compiled as they are met (`eval_cond`)
+    conds: RefCell<Option<crate::compile::CondPlans>>,
     /// Flat and one worker: states are kept as rows of value ids (`IdStore`), successors are found as
     /// rows of ids, and a state is rebuilt as values only to be expanded or checked. `states` then holds
     /// the placeholder `empty` for every state.
@@ -1119,6 +1121,7 @@ impl<'a> Checker<'a> {
             cur_level: 0,
             empty,
             plans: if crate::compile::enabled() { Some(crate::compile::compile(model, ext.is_none())) } else { None },
+            conds: RefCell::new(None),
             act_now: Cell::new(0),
             vals_needed: Cell::new(false),
             nxt_spare: Cell::new(None),
@@ -2060,6 +2063,21 @@ impl<'a> Checker<'a> {
         tr
     }
 
+    /// The plan of a predicate of a temporal property, if it can have one.
+    pub(crate) fn cond_plan(&self, c: &crate::compile::Cond, ctx: &C) -> Option<crate::compile::CondPlan> {
+        self.plans.as_ref()?;
+        self.conds.borrow_mut().get_or_insert_with(|| crate::compile::CondPlans::new(self.ev, self.nvars)).compile(c, ctx)
+    }
+    /// Runs it on the state `s`, or the step from it to `t`. None for the tree-walker to decide.
+    pub(crate) fn eval_cond(&self, p: &crate::compile::CondPlan, s: &StateRef, t: Option<&StateRef>) -> Option<bool> {
+        let ev = self.ev;
+        ev.set_state(s, t);
+        ev.reset_top();
+        let conds = self.conds.borrow();
+        let run = || conds.as_ref()?.run(ev, p, s, t.map(|t| &**t), self.nvars);
+        if t.is_some() { ev.with_pair(run) } else { run() }
+    }
+
     pub fn eval_pred(&self, p: &Pred, s: &StateRef, t: Option<&StateRef>) -> R<bool> {
         self.eval_pred_at(p.e, &p.ctx, s, t)
     }
@@ -2121,6 +2139,12 @@ impl<'a> Checker<'a> {
                 _ => a.e.loc,
             };
             let at = loc_str(&loc, &a.module.to_string());
+            // (one that fails, or does not hold, is the evaluator's to report)
+            let plan = self.cond_plan(&crate::compile::Cond::State(a.e), &None);
+            if plan.is_some_and(|p| self.eval_cond(&p, &self.empty, None) == Some(true)) {
+                continue;
+            }
+            ev.set_state(&self.empty, None);
             match ev.eval(a.e, &None) {
                 Err(e) => {
                     let mut r = match *e {
@@ -3876,11 +3900,19 @@ impl InitEnum<'_> {
             // enumeration goes on from it, with the values given so far, and reads no variable given later
             _ if ctx.is_none() => {
                 let parts = self.given(e);
+                // (what a variable is given has a plan too)
+                let go = |k: &mut dyn FnMut() -> R<()>| match &e.e {
+                    E::Op(op @ (K::Eq | K::In), a) => match crate::eval::plain_var(&a[0], ctx) {
+                        Some(i) if self.buf.is_undef(i as usize) => ev.assign(*op == K::Eq, &a[1], i as usize, ctx, &|n| plans.run_given(ev, n, self.buf, self.nvars), k),
+                        _ => ev.enumerate(e, ctx, k),
+                    },
+                    _ => ev.enumerate(e, ctx, k),
+                };
                 // (most models: no invariant has such a part)
                 if parts.is_empty() {
-                    return ev.enumerate(e, ctx, k);
+                    return go(k);
                 }
-                ev.enumerate(e, ctx, &mut || {
+                go(&mut || {
                     let n = ev.init_held.borrow().len();
                     ev.init_held.borrow_mut().extend_from_slice(&parts);
                     let r = k();

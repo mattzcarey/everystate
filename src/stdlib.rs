@@ -844,7 +844,11 @@ pub fn build_stdlib() -> HashMap<Name, Rc<ModuleInfo>> {
     });
     m.val("Any", Value::Set(Rc::new(SetV::new(SetK::Any))));
     m.op("ToString", 1, |_, a| Ok(mk_str(&java_wrapped(fmt_checked(&a[0]), "public static tlc2.value.impl.Value tlc2.module.TLC.ToString(tlc2.value.impl.Value)")?)));
-    m.op("TLCEval", 1, |_, a| Ok(a[0].clone()));
+    // (TLCEval makes a set an enumeration, which has every element once: `SetV::pass`)
+    m.op("TLCEval", 1, |_, a| match &a[0] {
+        Value::Set(s) if s.repeats() && s.enumerable() => Ok(SetV::of(s.elems()?.to_vec())),
+        v => Ok(v.clone()),
+    });
     let tlc = m.done();
 
     let mut m = MB::new("TLCExt", &[]);
