@@ -955,11 +955,19 @@ pub fn build_model_unchecked(root_name: &str, resolve: SourceResolver, cfg: &Con
     for n in &cfg.constraints {
         let d = get_def(n, "constraint")?;
         late_args = late_args.or_else(|| with_args(d, "constraint", n));
+        match b.tlc_value(d, false) {
+            Some(Value::Bool(true)) | None => {}
+            Some(v) => return config_err(format!("The constraint of {} is equal to {}", n, fmt(&v))),
+        }
         constraints.push(Pred { name: n.clone(), e: mk_app(n, d), ctx: None });
     }
     for n in &cfg.action_constraints {
         let d = get_def(n, "action constraint")?;
         late_args = late_args.or_else(|| with_args(d, "action constraint", n));
+        match b.tlc_value(d, false) {
+            Some(Value::Bool(true)) | None => {}
+            Some(v) => return config_err(format!("The action constraint of {} is equal to {}", n, fmt(&v))),
+        }
         action_constraints.push(Pred { name: n.clone(), e: mk_app(n, d), ctx: None });
     }
     let view = match &cfg.view {

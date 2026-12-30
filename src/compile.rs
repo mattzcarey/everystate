@@ -5008,6 +5008,11 @@ impl Comp {
                                     // recording for the step cache: the new value as changes to the old one
                                     let mut ops = vec![];
                                     if prog(cx, &mut ops)? {
+                                        for op in ops.iter_mut() {
+                                            let (DOp::Bag { e: v, .. } | DOp::Set { e: v, .. } | DOp::Exc { v, .. }) = op;
+                                            let x = std::mem::replace(v, Value::Undef);
+                                            *v = ev.settle(x)?;
+                                        }
                                         if let Some(v) = apply_ops(cx, &cx.cur.get(idx), &ops, n) {
                                             cx.nxt.set(idx, v);
                                             cx.rec.borrow_mut().delta[idx] = Some(ops);
@@ -6015,7 +6020,7 @@ fn apply_lazy(cx: &Cx, lf: &Rc<LazyFcn>, arg: &Value, pts: &FnPts, last: &RefCel
     check_stack()?;
     let frame = pt.pool.borrow_mut().pop().unwrap_or_else(|| StateData::blank(pt.nslots.get().max(1)));
     let cx2 = Cx { f: &frame, call: None, ..*cx };
-    let doms = lf.doms_with(|| sets.iter().map(|s| as_set(s(&cx2)?)).collect())?;
+    let doms = lf.doms_with(cx.ev, || sets.iter().map(|s| as_set(s(&cx2)?)).collect())?;
     if let Some(m) = memo.filter(|m| !m.off.get()) {
         let mut d = m.dense.borrow_mut();
         if d.k == 0 && (place.is_some() || word.is_some()) {

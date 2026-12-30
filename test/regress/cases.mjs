@@ -1808,4 +1808,68 @@ Inv == ${inv}`) }))),
     'leads-to': ['WF_vars(Flip) /\\ WF_vars(Up)', '\\A i \\in 0..3 : (a = i /\\ Cardinality({t \\in SUBSET (0..2) : i \\in t}) > 0) ~> a > i'],
   }).map(([n, [fair, prop]]) => ({ name: 'compiled-fairness-' + n, cfg: 'SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n',
     tla: m('CompiledLive', 'Integers, FiniteSets', `VARIABLES a, b, c\nvars == <<a, b, c>>\nUp == a < 4 /\\ a' = a + 1 /\\ UNCHANGED <<b, c>>\nFlip == b' = 1 - b /\\ UNCHANGED <<a, c>>\nTick == c' = (c + 1) % 4 /\\ UNCHANGED <<a, b>>\nNext == Up \\/ Flip \\/ Tick\nInit == a = 0 /\\ b = 0 /\\ c = 0\nSpec == Init /\\ [][Next]_vars /\\ ${fair}\nProp == ${prop}`) })),
+  // A constraint that is constant: TRUE is dropped, FALSE is refused as an invariant's is
+  ...Object.entries({
+    'false': ['CONSTRAINT', 'FALSE'], 'false-computed': ['CONSTRAINT', '1 = 2'], 'true': ['CONSTRAINT', '1 = 1'], 'number': ['CONSTRAINT', '7'],
+    'state': ['CONSTRAINT', 'x < 1'], 'action-false': ['ACTION_CONSTRAINT', '5 = 6'], 'action-true': ['ACTION_CONSTRAINT', 'TRUE'],
+    'action-state': ['ACTION_CONSTRAINT', "x' < 2"],
+  }).map(([n, [kind, con]]) => ({ name: 'refused-constraint-' + n, cfg: `INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n${kind} Con\n`,
+    tla: m('RefusedConstraint', 'Integers', `VARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\nCon == ${con}`) })),
+  // TLC asks a set operator's second set only about elements of the first, so an empty one takes any value
+  ...Object.entries({
+    'subseteq': '{} \\subseteq 7', 'subseteq-interval': '(1..x - 9) \\subseteq x', 'subseteq-nonempty': '{1} \\subseteq 7',
+    'subseteq-left': '7 \\subseteq {}', 'cup': '({} \\cup 7) = 7 /\\ (x \\cup {}) = x', 'cap': '({} \\cap 7) = {} /\\ (7 \\cap {}) = {}',
+    'diff': '({} \\ 7) = {}', 'diff-left': '(7 \\ {}) = 7', 'cap-nonempty': '({x} \\cap 7) = {}', 'cup-nonempty': '({x} \\cup 7) = {}',
+  }).map(([n, inv]) => ({ name: 'empty-side-' + n, cfg: 'INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n',
+    tla: m('EmptySide', 'Integers', `VARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\nInv == ${inv}`) })),
+  // A function applied as a formula: an action enters the body of one that a LET operator gives, and an
+  // initial state has to build it, unless it is recursive or its domain is no enumeration
+  ...Object.entries({
+    'let-operator': ['x = 0 /\\ y = 0', "x < 2 /\\ y' = y /\\ LET K(p) == [i \\in {0} |-> p] IN K(x' = x + 1)[0]"],
+    'let-operator-branches': ['x = 0 /\\ y = 0', "x < 2 /\\ LET K(p) == [i \\in {0, 1} |-> p /\\ y' = i] IN \\E j \\in {0, 1} : K(x' = x + 1)[j]"],
+    'let-operator-nested': ['x = 0 /\\ y = 0', "x < 2 /\\ y' = y /\\ LET K(p) == [i \\in {0} |-> p]  M(p) == K(p) IN M(x' = x + 1)[0]"],
+    'let-operator-recursive': ['x = 0 /\\ y = 0', "x < 2 /\\ y' = y /\\ LET RECURSIVE K(_)  K(n) == IF n = 0 THEN [i \\in {0} |-> x' = x + 1] ELSE K(n - 1) IN K(2)[0]"],
+    'let-operator-operator': ['x = 0 /\\ y = 0', "x < 2 /\\ y' = y /\\ LET K(P(_)) == [i \\in {0, 1} |-> P(i)] IN \\E j \\in {0, 1} : K(LAMBDA z : x' = x + z + 1)[j]"],
+    'let-operator-out-of-domain': ['x = 0 /\\ y = 0', "x < 2 /\\ y' = y /\\ LET K(p) == [i \\in {0} |-> p] IN K(x' = x + 1)[1]"],
+    'initial': ['x \\in {1, 2} /\\ [i \\in {0} |-> y = i][0]', 'UNCHANGED <<x, y>>'],
+    'initial-assigned': ['x \\in {1, 2} /\\ y = 1 /\\ [i \\in {0, 1} |-> x = i][1]', 'UNCHANGED <<x, y>>'],
+    'initial-other-element-fails': ['x = 0 /\\ y = 0 /\\ [i \\in {0, 1} |-> IF i = 0 THEN TRUE ELSE 1 = "a"][0]', 'UNCHANGED <<x, y>>'],
+    'initial-other-element-fails-early': ['x = 0 /\\ [i \\in {0, 1} |-> i = 0 \\/ x = "a"][0] /\\ y = 0', 'UNCHANGED <<x, y>>'],
+    'initial-infinite': ['x \\in {1, 2} /\\ [i \\in Nat |-> y = i][0]', 'UNCHANGED <<x, y>>'],
+    'initial-recursive': ['x \\in {1, 2} /\\ LET f[i \\in {0, 1}] == IF i = 0 THEN y = 0 ELSE f[i - 1] IN f[1]', 'UNCHANGED <<x, y>>'],
+    'initial-subset': ['x \\in {1, 2} /\\ [i \\in SUBSET {1} |-> y = 0][{1}]', 'UNCHANGED <<x, y>>'],
+    'initial-except': ['x = 0 /\\ [[i \\in Nat |-> y = i] EXCEPT ![0] = TRUE][1]', 'UNCHANGED <<x, y>>'],
+  }).map(([n, [init, next]]) => ({ name: 'applied-formula-' + n, cfg: 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n',
+    tla: m('AppliedFormula', 'Integers', `VARIABLES x, y\nInit == ${init}\nNext == ${next}`) })),
+  // values that a compiled action left unevaluated: a recursive function that is used whole (one that is
+  // only applied is not built), and a lazy filter inside an EXCEPT or in the domain of a function
+  ...Object.entries({
+    'function-assigned': "Sums(s) == LET f[i \\in 1..2] == IF i = 1 THEN s[1] ELSE f[i - 1] + s[i] IN f\nStep == x' = Sums(x)",
+    'function-inside': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = [x EXCEPT ![1] = {f, <<1, 1>>}]",
+    'function-subsets': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nStep == x' = SUBSET {f}",
+    'function-bag': "f[i \\in 1..2] == IF i = 1 THEN y + 1 ELSE f[i - 1]\nStep == IsABag(f) /\\ x' = x",
+    'function-argument': "RECURSIVE S(_, _)\nS(g, n) == IF n = 0 THEN 0 ELSE g[n] + S(g, n - 1)\n"
+      + "Step == LET f[i \\in 0..100000] == IF i = 0 THEN y ELSE f[i - 1] IN x' = <<S(f, 2), 1>>",
+    'filter-in-except': "Step == x' = [x EXCEPT ![1] = {t \\in SUBSET {1, 2} : y' \\in t}]",
+    'filter-in-domain': "Step == x' = [k \\in {{t \\in SUBSET {1, 2} : y' \\in t}} |-> 1]",
+  }).map(([n, step]) => ({ name: 'unevaluated-' + n, cfg: INV,
+    tla: m('Unevaluated', 'Naturals, Bags', `VARIABLES x, y\n${step}\nInit == x = <<1, 1>> /\\ y = 0\nNext == y < 3 /\\ y' = y + 1 /\\ Step\nInv == TRUE`) })),
+  // a function that a name keeps has the domain of the state it is applied in
+  ...Object.entries({
+    'domain-grows': ["Same(f) == f[0] = 0 /\\ f' = f", '0', 'Same([i \\in 0..x |-> 0])'],
+    'domain-shrinks': ["f[i \\in 0..(2 - x)] == IF i = 0 THEN 0 ELSE f[i - 1]\nOp(g) == g[2] + g[2]'", 'Op(f)', "y' = 0"],
+    'domain-of-next-state': ["Op(f) == x' \\in 0..2 /\\ f[x'] = 2", '0', "ENABLED Op([i \\in 0..x' |-> i])"],
+  }).map(([n, [defs, y, step]]) => ({ name: 'lazy-function-' + n, cfg: 'INIT Init\nNEXT Next\nPROPERTY Prop\n',
+    tla: m('LazyFunction', 'Naturals', `VARIABLES x, y\n${defs}\nInit == x = 0 /\\ y = 0\nNext == x' \\in 0..2 /\\ y' = ${y}\nProp == [][${step}]_x`) })),
+  // names that stand for primed expressions
+  ...Object.entries({
+    'unshared-let': "f[i \\in 1..2] == IF i = 1 THEN x ELSE f[i - 1]\n"
+      + "Next == x < 3 /\\ x' = x + 1 /\\ LET r == {f} IN r # {} /\\ (x < 9 => \\E g \\in r : y' = (x - g[1])')",
+    'unshared-argument': "f[i \\in 1..2] == IF i = 1 THEN y ELSE f[i - 1]\nSend(q, v) == v.n >= 0 /\\ q' = v\nNext == y' = y /\\ Send(x, [a |-> f, n |-> y])",
+    'deep': "L0(a, b, c) == Len(SelectSeq(<<2>>, LAMBDA i : i = a + b + c))\n"
+      + Array.from({ length: 20 }, (_, i) => `L${i + 1}(a, b, c) == L${i}(a + 0, b + 0, c + 0)\n`).join('') + "Next == x' \\in 0..2 /\\ y' = L20(x', y, y)",
+    'domain-action': "Set(q, a, b) == q' = a + b\nOp(f) == x' \\in 0..2 /\\ Set(y, f[0], f'[x'])\nNext == Op([i \\in 0..x |-> i])",
+    'domain-expression': "Two(a, b) == Len(SelectSeq(<<a>>, LAMBDA i : i # b))\nOp(f) == x' \\in 0..2 /\\ y' = Two(f[0], f'[x'])\nNext == Op([i \\in 0..x |-> i])",
+  }).map(([n, next]) => ({ name: 'primed-name-' + n, cfg: INV,
+    tla: m('PrimedName', 'Naturals, Sequences', `VARIABLES x, y\nInit == x = 0 /\\ y = 0\n${next}\nInv == y = 0`) })),
 ];
