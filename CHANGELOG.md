@@ -1,5 +1,41 @@
 # everystate
 
+## 0.4.15
+
+### Patch Changes
+
+- f27ea2b: Checking is faster where the evaluation was still interpreted. Among the TLA+ Examples, 10 models run at least 1.4 times as fast as before, with the same results: Huang, SlidingPuzzles, MCFlashWithMutexLive and Disruptor 1.4 to 1.7 times, MCLiveWriteThroughCache and ReadersWriters about twice or more. Now compiled:
+  
+  - `ENABLED`, and the conditions of fairness and temporal properties
+  - operators and `LAMBDA`s passed to operators, such as `FoldSet`, `FoldFunction` and `SelectSeq`
+  - the conditions of filters over large sets, `{t \in SUBSET S : ...}`
+  - the values of initial states, assumptions and constant definitions
+  - sets of records, functions of several names, and constants replaced by the configuration inside other expressions
+- 61f81d1: Checking is faster for specifications that parts of the compiled evaluator did not cover. In the TLA+ Examples, 37 of 243 models run at least 1.1 times as fast as in 0.4.14 and 12 at least twice, with the same results. Now compiled:
+  
+  - operators of an `INSTANCE`, constants that the configuration replaces by a definition (`C <- Def`), and refinement properties `[][A]_v`
+  - actions that use operators of the community modules, or `Assert`
+  - primed expressions, and conditions that follow once every variable has its next value
+  - recursive functions, functions applied as conditions, `=>` in an action, `\subseteq` and `UNION`
+- 6ce9698: More models get TLC's verdict and exit status:
+  
+  - A `CONSTRAINT` or `ACTION_CONSTRAINT` that is constantly `FALSE` is refused ("The constraint of Con is equal to FALSE", exit status 151). It was accepted, and cut the search to the initial states, which looked like a pass.
+  - `{} \subseteq 7`, `{} \cup 7`, `{} \cap 7` and `{} \ 7` are no longer errors: an empty set takes any value on the other side.
+  - An action can apply a function that a `LET` operator with arguments returns, `LET K(p) == [i \in S |-> p] IN K(x' = 1)[i]`. It stopped with a false error.
+  - In an initial predicate, a function that is applied as a condition is built first, so `[i \in {0} |-> y = i][0]` can no longer give `y` its value, and where a variable has no value yet an error for any element of the domain is reported.
+  - A function whose domain reads a variable, `[i \in 0..x |-> 0]`, is given the domain of the state it is applied in. A name or an argument kept the domain of the first state, which could give a false error or miss one.
+  - A filtered set that reads a primed variable inside an `EXCEPT` or in the domain of a function no longer gives a false error.
+- f27ea2b: "States generated" is the number that TLC gives in two more cases. `x' \in S` with `S` a `UNION` of overlapping sets, or made from one, counts an element once for each set it is in. A function applied as a condition in an action, `F[x] /\ ...`, counts once however many of its disjuncts hold, as TLC does since its build of 14 December 2026. The distinct states and the verdicts were right before.
+  
+  `[f EXCEPT ![x] = e][x]` as a condition of an action, with `f` over an infinite set such as `Nat`, is now `e`.
+- 2320267: Temporal properties, assumptions and `DOMAIN` follow TLC in more cases, which changes the verdict or the exit status of some models:
+  
+  - An `ASSUME` or `AXIOM` that is not of constant level (`ASSUME TRUE \/ x = 0` with a variable `x`) is refused when the modules are read (exit status 150), as by SANY. It was evaluated, and accepted where its value did not depend on the state.
+  - In a temporal property, `\E` over an empty set is `FALSE`, `\A` over one is `TRUE`, and an `IF` whose condition is constant is the branch it chooses, also where the formula has no temporal operator: `(\E q \in {} : x = q) ~> P` no longer evaluates `P`, which could stop with a false error.
+  - An evaluation error in a constant part of a property (`(x = 5 /\ Head(<<>>) = 1) ~> P`) is reported whether or not that part is reached. It could be missed.
+  - A property is no longer refused for an operator argument that is only passed on to operators that do not use it, or is used in a `LET` definition that is not.
+  - An error in the body of a function constructor is reported when the `DOMAIN` of the function is asked for through a parameter, a `LET` name or a constant definition (`[t \in S |-> VariantTag(v)][1]`). It was missed when the evaluation was repeated.
+
 ## 0.4.14
 
 ### Patch Changes
